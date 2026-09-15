@@ -61,7 +61,7 @@ test("omits formatting whitespace under table structural elements", () => {
 });
 
 test("omits only decoded ASCII HTML whitespace under each table structural parent", () => {
-  for (const tag of ["table", "thead", "tbody", "tfoot", "tr"]) {
+  for (const tag of ["table", "thead", "tbody", "tfoot", "tr", "colgroup"]) {
     const html = `<${tag}>\t\n\f\r &#9;&#10;&#12;&#13;&#32;</${tag}>`;
     expect(render(htmlToReact(html, {}))).toBe(`<${tag}></${tag}>`);
   }
@@ -87,7 +87,7 @@ test("preserves whitespace inside cells, nested code, pre, and outside tables", 
 });
 
 test("preserves Unicode whitespace and malformed non-whitespace text under table parents", () => {
-  for (const tag of ["table", "thead", "tbody", "tfoot", "tr"]) {
+  for (const tag of ["table", "thead", "tbody", "tfoot", "tr", "colgroup"]) {
     for (const text of [" \n\u00a0 ", " \u2003\n", "\t\v ", " \nnot a cell\n "]) {
       const html = `<${tag}>${text}</${tag}>`;
       expect(render(htmlToReact(html, {}))).toBe(html);

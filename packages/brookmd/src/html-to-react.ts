@@ -36,7 +36,9 @@ const VOID = new Set([
   "link", "meta", "param", "source", "track", "wbr",
 ]);
 
-const TABLE_STRUCTURAL_PARENTS = new Set(["table", "thead", "tbody", "tfoot", "tr"]);
+// Every parent React's DOM-nesting validator rejects text under (select/option
+// accept text; head/html never reach this walker).
+const TABLE_STRUCTURAL_PARENTS = new Set(["table", "thead", "tbody", "tfoot", "tr", "colgroup"]);
 const HTML_WHITESPACE_ONLY = /^[\t\n\f\r ]*$/;
 
 // Attribute name → React prop name, for the handful that differ. Anything not
