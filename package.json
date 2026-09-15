@@ -14,7 +14,7 @@
     "test:gfm": "cd crates/brookmd-core && GFM_MIN_PASS=24 cargo test --release --test gfm_spec -- --nocapture",
     "test:components": "cd packages/brookmd && bun test",
     "build:web": "cd web && bun run build",
-    "deploy": "bun run build:wasm && bun run build:web && sudo rm -rf /var/www/md.hsingh.app/* && sudo cp -r web/dist/. /var/www/md.hsingh.app/ && sudo chown -R caddy:caddy /var/www/md.hsingh.app && echo deployed",
+    "deploy": "bun run build:wasm && (cd packages/brookmd && node scripts/build.mjs) && bun run build:web && sudo rm -rf /var/www/md.hsingh.app/* && sudo cp -r web/dist/. /var/www/md.hsingh.app/ && sudo chown -R caddy:caddy /var/www/md.hsingh.app && echo deployed",
     "smoke": "cd web && node data-studio.smoke.mjs"
   }
 }
