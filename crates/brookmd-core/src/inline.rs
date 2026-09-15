@@ -909,11 +909,12 @@ fn trailing_spaces_before_nl(bytes: &[u8], start: usize) -> bool {
 /// match-arm dispatch byte (`\ & ` < ! [ $ * _ ~ space \n \r`), the bytes the
 /// catch-all arm HTML-escapes (`>` `"`), and the remaining bytes that make the
 /// NEXT position a GFM extended-autolink boundary (`\t` `(` — the others
-/// already dispatch). Everything else — including every non-ASCII byte —
-/// renders byte-for-byte as itself.
+/// already dispatch), and NUL (replaced with U+FFFD by the catch-all arm).
+/// Everything else — including every non-ASCII byte — renders byte-for-byte
+/// as itself.
 static INLINE_TEXT_STOP: [bool; 256] = {
     let mut t = [false; 256];
-    let stops = b"\t\n\r !\"$&(*<>[\\_`~";
+    let stops = b"\t\n\r !\"$&(*<>[\\_`~\0";
     let mut i = 0;
     while i < stops.len() {
         t[stops[i] as usize] = true;
@@ -928,6 +929,7 @@ fn push_escaped(b: u8, out: &mut String) {
         b'>' => out.push_str("&gt;"),
         b'&' => out.push_str("&amp;"),
         b'"' => out.push_str("&quot;"),
+        0 => out.push('\u{FFFD}'),
         _ => out.push(b as char),
     }
 }
@@ -938,6 +940,7 @@ fn push_escaped_char(c: char, out: &mut String) {
         '>' => out.push_str("&gt;"),
         '&' => out.push_str("&amp;"),
         '"' => out.push_str("&quot;"),
+        '\0' => out.push('\u{FFFD}'),
         _ => out.push(c),
     }
 }
@@ -1408,7 +1411,7 @@ fn push_raw_inline_html(token: &str, opts: &RenderOpts, out: &mut String) {
     if opts.gfm_tagfilter {
         push_tagfiltered(token, out);
     } else {
-        out.push_str(token);
+        crate::url::push_nul_safe(token, out);
     }
 }
 

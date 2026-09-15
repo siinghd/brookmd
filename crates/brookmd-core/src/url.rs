@@ -17,9 +17,25 @@ pub fn escape_attr(s: &str, out: &mut String) {
     escape_into(s, out, true);
 }
 
+/// Append raw pass-through text (`unsafe_html` blocks/tokens), replacing U+0000
+/// with U+FFFD (CommonMark §2.3). No source NUL may reach rendered HTML: the
+/// footnote placeholder tokens (`render::FN_TOK_OPEN`) rely on it to stay
+/// unforgeable.
+#[inline]
+pub fn push_nul_safe(s: &str, out: &mut String) {
+    let mut rest = s;
+    while let Some(i) = rest.as_bytes().iter().position(|&b| b == 0) {
+        out.push_str(&rest[..i]);
+        out.push('\u{FFFD}');
+        rest = &rest[i + 1..];
+    }
+    out.push_str(rest);
+}
+
 /// Byte-scanning HTML escape: copy plain runs in one `push_str` (a memcpy)
 /// instead of decoding + re-encoding every char. Only the ASCII bytes
-/// `< > & "` (and `'` when `quote_apos`) are rewritten — all of them < 0x80, so
+/// `< > & "` (and `'` when `quote_apos`) are rewritten, plus NUL → U+FFFD
+/// (CommonMark §2.3) — all of them < 0x80, so
 /// run boundaries always land on UTF-8 char boundaries and multibyte sequences
 /// are copied verbatim. Output is byte-identical to the per-char version; this
 /// is the hot path for code/math/HTML-block rendering and the stream caches.
@@ -35,6 +51,7 @@ fn escape_into(s: &str, out: &mut String, quote_apos: bool) {
             b'>' => "&gt;",
             b'&' => "&amp;",
             b'"' => "&quot;",
+            0 => "\u{FFFD}",
             b'\'' if quote_apos => "&#39;",
             _ => {
                 i += 1;

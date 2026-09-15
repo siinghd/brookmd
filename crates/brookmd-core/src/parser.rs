@@ -3533,7 +3533,7 @@ impl StreamParser {
             if cache.tagfilter {
                 push_tagfiltered(partial_str, &mut html);
             } else {
-                html.push_str(partial_str);
+                crate::url::push_nul_safe(partial_str, &mut html);
             }
             let trimmed = html.trim_end_matches(['\n', '\r']).len();
             html.truncate(trimmed);
@@ -7679,7 +7679,7 @@ fn fold_html_line(line: &[u8], pass_through: bool, tagfilter: bool, out: &mut St
     if pass_through && tagfilter {
         push_tagfiltered(s, out);
     } else if pass_through {
-        out.push_str(s);
+        crate::url::push_nul_safe(s, out);
     } else {
         escape_html(s, out);
     }

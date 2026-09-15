@@ -1408,9 +1408,11 @@ pub(crate) fn collect_footnote_defs(text: &str, defs: &mut HashMap<String, Strin
 //
 // A footnote ref's only occurrence-dependent slot is `id="fnref-{suffix}"`.
 // In placeholder mode `try_footnote_ref` emits, in place of the suffix, the
-// token `\u{0}F\u{1}{N}\u{1}{label}\u{0}`. NUL/SOH are control chars that the
-// HTML escaper passes through verbatim and that never occur in normal rendered
-// output, so the linear [`resolve_footnote_ids`] pass can find every token and
+// token `\u{0}F\u{1}{N}\u{1}{label}\u{0}`. A token can't be forged from markdown
+// source because no source NUL reaches rendered HTML: every output path (the
+// escapers, the inline bulk-text run, raw-HTML pass-through) replaces U+0000
+// with U+FFFD per CommonMark §2.3 (pinned by `tests/nul_replacement.rs`,
+// fuzz #81). So the linear [`resolve_footnote_ids`] pass can find every token and
 // rewrite it to the real `fnref-N`/`fnref-N-K` suffix in document order. If a
 // label itself contains NUL or SOH (pathological markdown source) the emitter
 // falls back to the normal non-placeholder path, so the tokens stay unambiguous.
@@ -2226,12 +2228,12 @@ pub(crate) fn push_tagfiltered(s: &str, out: &mut String) {
     let mut emitted = 0;
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'<' && tagfilter_match(&bytes[i..]) {
-            out.push_str(&s[emitted..i]);
+            crate::url::push_nul_safe(&s[emitted..i], out);
             out.push_str("&lt;");
             emitted = i + 1;
         }
     }
-    out.push_str(&s[emitted..]);
+    crate::url::push_nul_safe(&s[emitted..], out);
 }
 
 fn render_html_block(slice: &str, opts: &RenderOpts, out: &mut String) {
@@ -2267,7 +2269,7 @@ fn render_html_block(slice: &str, opts: &RenderOpts, out: &mut String) {
             // and the filter never touches newlines.
             push_tagfiltered(trimmed, out);
         } else {
-            out.push_str(trimmed);
+            crate::url::push_nul_safe(trimmed, out);
         }
         // CommonMark output keeps a trailing newline after HTML blocks so
         // adjacent inline content doesn't smash against it.
