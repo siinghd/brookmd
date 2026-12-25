@@ -546,7 +546,9 @@ function BrookMarkdownFromClient({
 // status and never the URL, which can carry credentials.
 function warnUnusableResponse(stream: object): void {
   if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    if (!("body" in stream)) return;
+    // An untyped caller can pass a string or `false`. `in` would throw here,
+    // inside an effect, and unmount the app; pipeFrom rejects it to `onError`.
+    if (typeof stream !== "object" || !("body" in stream)) return;
     const { ok, status, bodyUsed } = stream as Response;
     if (ok === false) {
       warnOnce(

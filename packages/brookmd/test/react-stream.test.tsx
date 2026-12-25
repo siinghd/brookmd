@@ -672,6 +672,33 @@ test("a rejecting stream goes to onError / onStreamError (onError wins), not the
   }
 });
 
+test("a `stream` that is not a stream is reported, and never takes the page down", async () => {
+  const consoleError = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const stream of ["hello", false, 7]) {
+      consoleError.mockClear();
+      const bad = createElement(BrookMarkdown, { stream } as never);
+      const { host, root } = await mount(createElement("div", null, "SIB", bad));
+      await settle();
+      expect(host.innerHTML).toBe('<div>SIB<div class="brook-md"></div></div>');
+      expect(consoleError.mock.calls.length).toBe(1);
+      const errors: Error[] = [];
+      const handled = createElement(BrookMarkdown, { stream, onError: (e: Error) => errors.push(e) } as never);
+      const second = await mount(handled);
+      // The same value coming back after null takes the replay path.
+      await act(async () => second.root.render(createElement(BrookMarkdown, { stream: null })));
+      await act(async () => second.root.render(handled));
+      await settle();
+      expect(errors.length).toBe(2);
+      expect(consoleError.mock.calls.length).toBe(1);
+      await unmount(root);
+      await unmount(second.root);
+    }
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
 test("dev: a failed or already-read Response warns with the status and never the URL", async () => {
   __resetWarnOnce();
   const warn = spyOn(console, "warn").mockImplementation(() => {});
