@@ -344,6 +344,10 @@
   border-radius: var(--brook-radius);
   cursor: pointer;
 }
+/* Server-rendered blocks have no script to copy with, so their button is
+   `disabled`: hidden, but still holding its space so nothing shifts when the
+   live renderer (or your own handler) takes over. */
+.brook-md .brook-code-copy:disabled { visibility: hidden; }
 .brook-md .brook-code-copy:hover {
   color: var(--brook-fg);
   background: var(--brook-bg-inline);

@@ -294,8 +294,8 @@ import { BrookMarkdownStatic } from "brookmd/server/react";
 - `renderToString(md, { config })` — synchronous HTML string, zero React.
 - `parseToBlocks(md, { config })` — the block array.
 - `<BrookMarkdownStatic content config components className id role aria-live aria-atomic />`
-  — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid, no
-  client-side highlighting. Do not SSR `BrookMarkdownStatic` and hydrate with
+  — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid; code
+  is highlighted, with an inert Copy button. Do not SSR `BrookMarkdownStatic` and hydrate with
   `BrookMarkdown`: use the same component on both sides.
 
 **Document assembly rule.** A `Block.html` never ends with a newline. Insert a

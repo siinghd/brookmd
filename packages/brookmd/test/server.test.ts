@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import type { Block, ListItemData, ParserConfig } from "../src/types-core";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { __setSliceMs } from "../src/hi-defer";
+import { CodeBlock } from "../src/renderers/CodeBlock";
 
 // Worker-free, synchronous server / static rendering (brookmd/server). Requires
 // the compiled WASM (built by `bun run build:wasm`); skips when absent.
@@ -250,3 +252,92 @@ test.skipIf(!haveWasm)("renderToString stays linear on a document of many small 
   // showed under V8; the consumer smoke test repeats the check there.)
   expect(median(render)).toBeLessThan(median(parse) * 3);
 }, 60_000);
+
+// ── BrookMarkdownStatic: highlighted code blocks ─────────────────────────────
+
+/** Static markup of `md` without the root `<div class="brook-md">` around it. */
+function staticInner(md: string, props: Record<string, unknown> = {}): string {
+  const out = renderToStaticMarkup(createElement(serverReact.BrookMarkdownStatic, { content: md, ...props }));
+  return out.slice('<div class="brook-md">'.length, -"</div>".length);
+}
+
+test.skipIf(!haveWasm)("BrookMarkdownStatic: a code block is the live renderer's settled markup, Copy disabled", () => {
+  const sources = [
+    '```ts title="a.ts"\nconst a: string = "<b>&amp;</b>"; // done\n```\n',
+    "```python\ndef f(x):\n    return x + 1\n```\n",
+    "```nosuchlang\na < b && c\n```\n",
+    "```\nplain\n```\n",
+    "    indented\n",
+    "```js\n```\n", // empty: no source to highlight
+  ];
+  // A sibling suite may have left a `window` behind, which would put the live
+  // renderer on its time-sliced path; give the slice room to finish.
+  __setSliceMs(60_000);
+  try {
+    for (const md of sources) {
+      for (const blockData of [false, true]) {
+        const config = { blockData };
+        const [block] = server.parseToBlocks(md, { config });
+        const code = (block.kind.data as { code?: string }).code;
+        const live = renderToStaticMarkup(createElement(CodeBlock, { html: block.html, open: false, code }));
+        const got = staticInner(md, { config });
+        expect(got).toContain(' aria-live="polite" disabled="">');
+        expect(got.replace(' disabled=""', "")).toBe(live);
+      }
+    }
+  } finally {
+    __setSliceMs();
+  }
+  expect(staticInner(sources[0])).toContain('<span class="t-kw">const</span>');
+});
+
+test.skipIf(!haveWasm)("BrookMarkdownStatic: code and language text cannot inject markup", () => {
+  const out = staticInner('```"><img/src=x/onerror=alert(1)>\n</code></pre><script>alert(1)</script>\n```\n');
+  expect(out).not.toContain("<img");
+  expect(out).not.toContain("<script");
+  expect(out).toContain("&lt;script&gt;");
+});
+
+test.skipIf(!haveWasm)("BrookMarkdownStatic: pre / code / CodeBlock overrides still take over code blocks", () => {
+  const md = "```js\nlet a;\n```\n";
+  const viaPre = staticInner(md, {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    components: { pre: (p: any) => createElement("pre", { className: "mine" }, p.children) },
+  });
+  expect(viaPre).toContain('<div class="brook-block brook-block-codeblock"><pre class="mine"><code');
+  const viaKind = staticInner(md, {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    components: { CodeBlock: (p: any) => createElement("samp", null, p.language + ":" + p.text) },
+  });
+  expect(viaKind).toBe("<samp>js:let a;\n</samp>");
+});
+
+// ── BrookMarkdownStatic: urlTransform / decorators ───────────────────────────
+
+test.skipIf(!haveWasm)("BrookMarkdownStatic: urlTransform applies without components, and is scheme-checked after", () => {
+  const md = "![d](https://evil.test/q?d=1) [l](https://a.test/)\n";
+  const out = staticInner(md, { urlTransform: (url: string) => "https://proxy.test/?u=" + encodeURIComponent(url) });
+  expect(out).toContain('src="https://proxy.test/?u=https%3A%2F%2Fevil.test%2Fq%3Fd%3D1"');
+  expect(out).toContain('href="https://proxy.test/?u=https%3A%2F%2Fa.test%2F"');
+  expect(staticInner(md, { urlTransform: () => "javascript:alert(1)" })).not.toContain("javascript:");
+});
+
+test.skipIf(!haveWasm)("BrookMarkdownStatic: transforms reach the children of a component-tag override", () => {
+  const out = staticInner("<think>\nsee ![d](https://evil.test/q) ACME\n</think>\n", {
+    config: { componentTags: ["think"] },
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    components: { think: (p: any) => createElement("aside", null, p.children) },
+    urlTransform: () => "/blocked",
+    decorators: [{ match: /ACME/g, replace: (t: string) => createElement("mark", null, t) }],
+  });
+  expect(out).toContain("<aside>");
+  expect(out).not.toContain("evil.test");
+  expect(out).toContain('src="/blocked"');
+  expect(out).toContain("<mark>ACME</mark>");
+});
+
+test.skipIf(!haveWasm)("BrookMarkdownStatic: decorators alone, and an empty list, behave", () => {
+  const decorators = [{ match: /hi/g, replace: (t: string) => createElement("mark", null, t) }];
+  expect(staticInner("hi there\n", { decorators })).toContain("<mark>hi</mark> there");
+  expect(staticInner("hi there\n", { decorators: [] })).toBe(staticInner("hi there\n"));
+});

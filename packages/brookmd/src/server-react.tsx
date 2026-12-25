@@ -1,8 +1,10 @@
 import { createElement, type ReactNode } from "react";
 import { blockKindProps } from "./block-kind-props";
 import { htmlToReact } from "./html-to-react";
+import { CodeBlockStatic } from "./renderers/CodeBlockStatic";
 import { parseToBlocks } from "./server";
 import type { Block, Components, ParserConfig } from "./types";
+import type { Decorator, UrlTransform } from "./types-core";
 
 /**
  * React server / static rendering for brookmd — the **React-requiring** half of
@@ -21,12 +23,17 @@ import type { Block, Components, ParserConfig } from "./types";
  * ```
  */
 
+interface Transforms {
+  decorators?: Decorator[];
+  urlTransform?: UrlTransform;
+}
+
 // Hookless block renderer (RSC-safe): mirrors the client renderer's dispatch
 // (block-kind overrides, a Component block dispatched by tag, tag-level overrides
-// via htmlToReact) but uses no hooks and skips the client-only interactive
-// renderers (Mermaid; client-side code highlighting) — those activate on the
-// client after hydration. Kept in step with react.tsx's renderBlockContent.
-function renderStaticBlock(block: Block, components?: Components): ReactNode {
+// via htmlToReact, the highlighted code block) but uses no hooks and skips the
+// math / Mermaid slots, which exist for a client-side typesetter. Kept in step
+// with react.tsx's renderBlockContent.
+function renderStaticBlock(block: Block, components: Components | undefined, transforms: Transforms | undefined): ReactNode {
   // Parity with the client renderer's guard. No error boundary here on purpose:
   // RSC forbids class components, and `renderToString` does not run boundaries
   // anyway — so the client path is where containment lives.
@@ -36,18 +43,23 @@ function renderStaticBlock(block: Block, components?: Components): ReactNode {
     if (kind === "Component") {
       const tag = (block.kind.data as { tag?: string } | undefined)?.tag;
       const override = (tag && components[tag]) || components.Component;
-      if (override) return createElement(override, { key: block.id, ...blockKindProps(block, components) });
+      if (override) return createElement(override, { key: block.id, ...blockKindProps(block, components, transforms) });
     }
     const blockOverride = components[kind];
-    if (blockOverride) return createElement(blockOverride, { key: block.id, ...blockKindProps(block, components) });
+    if (blockOverride) return createElement(blockOverride, { key: block.id, ...blockKindProps(block, components, transforms) });
+  }
+  // A `pre` / `code` tag override takes the generic path, as on the client.
+  if (kind === "CodeBlock" && !components?.pre && !components?.code) {
+    const code = (block.kind.data as { code?: string } | undefined)?.code;
+    return createElement(CodeBlockStatic, { key: block.id, html: block.html, code });
   }
   const className =
     "brook-block brook-block-" +
     kind.toLowerCase() +
     (block.open ? " brook-open" : "") +
     (block.speculative ? " brook-speculative" : "");
-  if (components) {
-    return createElement("div", { key: block.id, className }, htmlToReact(block.html, components));
+  if (components || transforms) {
+    return createElement("div", { key: block.id, className }, htmlToReact(block.html, components ?? {}, undefined, transforms));
   }
   return createElement("div", { key: block.id, className, dangerouslySetInnerHTML: { __html: block.html } });
 }
@@ -59,6 +71,12 @@ interface BrookMarkdownStaticProps {
   config?: ParserConfig;
   /** Tag-level / block-kind / component-tag overrides (see {@link Components}). */
   components?: Components;
+  /** Rewrite or block link and image URLs (`href` / `src` / `poster`), as on
+   *  `<BrookMarkdown>`. The result is scheme-checked again. Applies to `children`
+   *  handed to component-tag overrides too, but not to their raw `html` string. */
+  urlTransform?: UrlTransform;
+  /** Decorate text matches, as on `<BrookMarkdown>`. */
+  decorators?: Decorator[];
   /** Appended to the root's `className` (the `brook-md` class is always present). */
   className?: string;
   /** Set on the root element. */
@@ -75,16 +93,18 @@ interface BrookMarkdownStaticProps {
  * Synchronous, worker-free React rendering of finished markdown — a React Server
  * Component, or any one-shot SSR / static render. Emits the `brook-md` root +
  * per-block structure with the same `components` overrides (inline/block
- * component tags dispatch here too). Requires `initBrook` (or `initBrookSync`)
- * from `brookmd/server` to have run. Uses no hooks (RSC-safe). A **render-once**
- * component: for live streaming, client-side code highlighting, or Mermaid use
- * the client `<BrookMarkdown>` instead (and if you SSR-then-hydrate, render the
+ * component tags dispatch here too). Code blocks get the live renderer's
+ * highlighted markup, with an inert Copy button. Requires `initBrook` (or
+ * `initBrookSync`) from `brookmd/server` to have run. Uses no hooks (RSC-safe). A
+ * **render-once** component: for live streaming or Mermaid use the client `<BrookMarkdown>` instead (and if you SSR-then-hydrate, render the
  * *same* component on both sides).
  */
 export function BrookMarkdownStatic({
   content,
   config,
   components,
+  urlTransform,
+  decorators,
   className,
   id,
   role,
@@ -93,6 +113,7 @@ export function BrookMarkdownStatic({
 }: BrookMarkdownStaticProps): ReactNode {
   const blocks = parseToBlocks(content, { config });
   const comps = components && Object.keys(components).length > 0 ? components : undefined;
+  const transforms = urlTransform || decorators?.length ? { urlTransform, decorators } : undefined;
   return createElement(
     "div",
     {
@@ -102,6 +123,6 @@ export function BrookMarkdownStatic({
       "aria-live": ariaLive,
       "aria-atomic": ariaAtomic,
     },
-    blocks.map((b) => renderStaticBlock(b, comps)),
+    blocks.map((b) => renderStaticBlock(b, comps, transforms)),
   );
 }

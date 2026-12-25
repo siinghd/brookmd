@@ -576,11 +576,11 @@ it's what makes the output byte-identical to a reference CommonMark/GFM renderer
 - **`<BrookMarkdownStatic content config components />`** (from
   `brookmd/server/react`) — synchronous React tree for **render-once** contexts;
   render it with your framework's server renderer
-  (`renderToStaticMarkup`, RSC, …). For live streaming, client-side code
-  highlighting, or Mermaid, render `<BrookMarkdown>` on the client instead — it's a
-  separate component. (If you SSR-then-hydrate, use the *same* component on both
-  sides; the dedicated client renderers in `<BrookMarkdown>` don't hydrate
-  `<BrookMarkdownStatic>`'s plainer markup.)
+  (`renderToStaticMarkup`, RSC, …). Code blocks are highlighted, in the live
+  renderer's markup with an inert Copy button. For live streaming or Mermaid,
+  render `<BrookMarkdown>` on the client instead — it's a separate component. (If
+  you SSR-then-hydrate, use the *same* component on both sides; the client
+  renderer doesn't hydrate `<BrookMarkdownStatic>`'s markup.)
 
 ## What it does
 

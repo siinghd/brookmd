@@ -80,8 +80,8 @@ differ between the server markup and the client render.
 
 **Fix.** Pass identical root a11y props on both sides. Also: do not SSR
 `<BrookMarkdownStatic>` and hydrate with `<BrookMarkdown>` — the client
-renderer's markup (code chrome, Mermaid slots) does not hydrate the static
-renderer's plainer markup. Use the same component on both sides.
+renderer's markup (Copy button, math and Mermaid slots) does not hydrate the
+static renderer's. Use the same component on both sides.
 
 ---
 

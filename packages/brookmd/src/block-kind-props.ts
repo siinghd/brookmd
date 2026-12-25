@@ -1,4 +1,5 @@
 import { htmlToReact } from "./html-to-react";
+import type { Decorator, UrlTransform } from "./types-core";
 import type { Block, BlockComponentProps, Components, HeadingData, NestedBlock, TableData } from "./types";
 
 // The React prop contract for block-kind overrides, shared by the client renderer
@@ -29,7 +30,7 @@ function decodeEntities(s: string): string {
  * whole body on every patch, so both the regex and the five unconditional
  * passes were per-patch costs proportional to the block.
  */
-function decodeCodeText(html: string): string {
+export function decodeCodeText(html: string): string {
   const open = html.indexOf("<pre><code");
   if (open < 0) return "";
   const start = html.indexOf(">", open + 10);
@@ -52,7 +53,17 @@ function decodeMathText(html: string): string {
   return decodeCodeText(html);
 }
 
-export function blockKindProps(block: Block, components?: Components): BlockComponentProps {
+/**
+ * Props for a block-kind (or block component-tag) override. `transforms` are
+ * applied to the pre-parsed `children`, which would otherwise show an override
+ * the untransformed links and text the rest of the document has had rewritten.
+ * The `html` / `block.html` strings are always the parser's own output.
+ */
+export function blockKindProps(
+  block: Block,
+  components?: Components,
+  transforms?: { decorators?: Decorator[]; urlTransform?: UrlTransform },
+): BlockComponentProps {
   const props: BlockComponentProps = {
     block,
     html: block.html,
@@ -93,7 +104,7 @@ export function blockKindProps(block: Block, components?: Components): BlockComp
     // Convenience: the inner markdown pre-parsed to a React tree (with nested
     // tag/inline-component overrides applied). Render `{children}` directly
     // instead of dangerouslySetInnerHTML-ing `html` — the easy, correct path.
-    props.children = htmlToReact(props.html, components ?? {});
+    props.children = htmlToReact(props.html, components ?? {}, undefined, transforms);
   } else if (block.kind.type === "Table") {
     // Pure structured data (present only when `blockData` is on) — unlike
     // `attrs` there is no React/DOM name-form divergence, so this is the same
