@@ -1,0 +1,19 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+  "name": "message-response",
+  "type": "registry:component",
+  "title": "Message response",
+  "description": "Renders one chat message as markdown while it is still arriving.",
+  "dependencies": [
+    "brookmd"
+  ],
+  "files": [
+    {
+      "path": "registry/message-response.tsx",
+      "type": "registry:component",
+      "target": "components/message-response.tsx",
+      "content": "\"use client\";\n\nimport { memo } from \"react\";\nimport { BrookMarkdown, chatDefaults, createUrlPolicy } from \"brookmd/react\";\nimport \"brookmd/styles.css\";\n\n// Outside the component: a new function on every render makes every block render again.\n// Images load only from your own origin, because an image URL written by a model can carry\n// your user's data to someone else. List the origins you trust: { images: [\"https://…\"] }\nconst urlTransform = createUrlPolicy();\n\nexport interface MessageResponseProps {\n  /** The whole message so far, as markdown. */\n  children: string;\n  className?: string;\n  /** True while text is still arriving, false when the message is complete. */\n  streaming: boolean;\n}\n\nexport const MessageResponse = memo(function MessageResponse({\n  children,\n  className,\n  streaming,\n}: MessageResponseProps) {\n  return (\n    <BrookMarkdown\n      content={children}\n      streaming={streaming}\n      config={chatDefaults}\n      urlTransform={urlTransform}\n      className={className}\n    />\n  );\n});\n"
+    }
+  ],
+  "docs": "Pass the message as children: <MessageResponse streaming={isStreaming}>{text}</MessageResponse>. Images load only from your own origin until you list others in createUrlPolicy()."
+}
