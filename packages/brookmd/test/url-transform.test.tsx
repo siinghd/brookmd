@@ -5,6 +5,8 @@ import type { BrookClient } from "../src/client";
 import { mountBrookMarkdown, type MountOptions } from "../src/dom";
 import { htmlToReact } from "../src/html-to-react";
 import { BrookMarkdown } from "../src/react";
+import { initBrook, parseToBlocks } from "../src/server";
+import { BrookMarkdownStatic } from "../src/server-react";
 import type { Block, UrlTransform } from "../src/types";
 
 // Which attributes `urlTransform` reaches, and where. Every case runs through the
@@ -62,7 +64,7 @@ for (const [name, render] of walkers) {
     const seen: string[] = [];
     render(
       '<p><a href="/a" ping="/p1 /p2">x</a><img src="/s" srcset="/s1 1x, /s2 2x">' +
-        '<video poster="/v"></video></p><table background="/bg"><tbody><tr><td>c</td></tr></tbody></table>',
+        '<img src="/i" attributionsrc="/r1 /r2"><video poster="/v"></video></p><table background="/bg"><tbody><tr><td>c</td></tr></tbody></table>',
       (url, ctx) => {
         seen.push(`${ctx.tag} ${ctx.attr} ${url}`);
         return url;
@@ -71,7 +73,7 @@ for (const [name, render] of walkers) {
     expect(seen.sort()).toEqual(
       [
         "a href /a", "a src /p1", "a src /p2", "img src /s", "img src /s1", "img src /s2",
-        "video poster /v", "table src /bg",
+        "video poster /v", "table src /bg", "img src /i", "img src /r1", "img src /r2",
       ].sort(),
     );
   });
@@ -82,14 +84,16 @@ for (const [name, render] of walkers) {
     expect(out).not.toContain("evil");
   });
 
-  test(`${name}: srcset, background and ping are removed when nothing survives`, () => {
+  test(`${name}: srcset, ping and attributionsrc are removed when nothing survives`, () => {
     const out = render(
-      '<img alt="i" srcset="https://evil.test/a 1x, https://evil.test/b 2x"><a href="/x" ping="https://evil.test/p">l</a>',
+      '<img alt="i" srcset="https://evil.test/a 1x, https://evil.test/b 2x"><a href="/x" ping="https://evil.test/p">l</a>' +
+        '<img alt="j" attributionsrc="https://evil.test/r">',
       blockEvil,
     );
     expect(out).not.toContain("evil");
     expect(out).not.toContain("srcset");
     expect(out).not.toContain("ping");
+    expect(out).not.toContain("attributionsrc");
     expect(out).toContain('alt="i"');
   });
 
@@ -252,3 +256,12 @@ for (const [name, first, second] of KEYED) {
     ).not.toContain("[");
   });
 }
+
+test("the sanitizer drops attributionsrc, which is requested before any renderer could rewrite it", async () => {
+  await initBrook();
+  const config = { htmlAllowlist: [], blockHtml: true, blockData: true };
+  const markdown = 'a <img src="/own.png" attributionsrc="https://evil.test/?d=1"> b\n';
+  const out = renderToStaticMarkup(<BrookMarkdownStatic content={markdown} config={config} />);
+  expect(out).toContain('src="/own.png"');
+  expect(out).not.toContain("evil");
+});

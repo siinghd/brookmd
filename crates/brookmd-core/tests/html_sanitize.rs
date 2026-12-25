@@ -332,7 +332,7 @@ fn stream_block_and_comment_forming() {
 const DOM_HAZARD_ATTRS: &[&str] = &[
     "srcdoc", "is", "autofocus", "contenteditable", "id", "name", "slot", "part",
     "exportparts", "form", "formaction", "formenctype", "formmethod",
-    "formnovalidate", "formtarget", "xmlns", "xlink:href", "ping",
+    "formnovalidate", "formtarget", "xmlns", "xlink:href", "ping", "attributionsrc",
 ];
 
 #[test]
@@ -450,6 +450,20 @@ fn formaction_and_ping_are_dropped_not_rewritten() {
     assert!(!out.contains("formaction"), "formaction dropped entirely: {out}");
     assert!(!out.contains("javascript:"), "no live javascript: {out}");
     assert!(out.contains("href=\"/p\""), "the safe href still renders: {out}");
+}
+
+#[test]
+fn attributionsrc_is_dropped() {
+    // Chromium requests it for an `<img>` with no click, whatever `src` says.
+    for name in ["attributionsrc", "AttributionSrc"] {
+        let out = render_sanitize(
+            &format!("a <img src=\"/own.png\" {name}=\"https://evil/?d=1\"> <a href=\"/p\" {name}=\"https://evil/\">y</a> b\n"),
+            &["a", "img"],
+            &[],
+        );
+        assert!(!out.contains("evil"), "attributionsrc dropped ({name}): {out}");
+        assert!(out.contains("src=\"/own.png\""), "the image itself still renders: {out}");
+    }
 }
 
 // ----- our own generated ids are unaffected -----

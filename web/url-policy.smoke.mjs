@@ -3,14 +3,15 @@
  *
  * The unit tests check the markup. Only a browser can show that no request left
  * before the markup was rewritten, so this serves the built package from one
- * origin, streams hostile markdown through the real worker, and counts what
- * arrives at a second origin. Each case also runs WITHOUT the policy and must be
+ * origin, streams hostile markdown through the real worker into the DOM and the
+ * React renderer, and counts what arrives at a second origin. Each case also runs WITHOUT the policy and must be
  * caught fetching, so a silent run cannot pass by testing nothing.
  *
  * Run after `node packages/brookmd/scripts/build.mjs`:
  *
  *     node web/url-policy.smoke.mjs
  */
+import { build } from "esbuild";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -41,8 +42,25 @@ const listen = (handler) =>
     );
   });
 
+// React ships CommonJS, so its renderer needs a bundle; the DOM one is served as is.
+const reactBundle = await build({
+  stdin: {
+    contents: `export { createElement } from "react";
+      export { createRoot } from "react-dom/client";
+      export { BrookMarkdown } from ${JSON.stringify(path.join(DIST, "react.js"))};`,
+    resolveDir: path.dirname(fileURLToPath(import.meta.url)),
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  define: { "process.env.NODE_ENV": '"production"' },
+});
+
 const app = await listen((req, res) => {
   const { pathname } = new URL(req.url, "http://x");
+  if (pathname === "/react-bundle.js") {
+    return res.writeHead(200, { "content-type": "text/javascript" }).end(reactBundle.outputFiles[0].text);
+  }
   if (pathname === "/") return res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><body>");
   const file = path.join(DIST, path.normalize(pathname));
   if (!file.startsWith(DIST + path.sep) || !existsSync(file)) return res.writeHead(404).end();
@@ -67,7 +85,12 @@ const CASES = {
   "blockquote": `> one ![a](${E}/bq1)\n>\n> two ![b](${E}/bq2)\n`,
   "string override": `<think>\nHm ![a](${E}/think)\n</think>\n\ntext\n`,
   "element override": `<ponder>\nHm ![a](${E}/ponder)\n</ponder>\n\ntext\n`,
+  // Chromium requests this when the element is created, not when it is inserted.
+  "attributionsrc": `Look <img src="/own.png" attributionsrc="${E}/attrib" alt="i"> here.\n`,
+  "attributionsrc in an element override": `<ponder>\nHm <img src="/own.png" attributionsrc="${E}/attrib" alt="i">\n</ponder>\n\ntext\n`,
 };
+/** Dropped by the sanitizer, so the control has to run without it. */
+const SANITIZED = /<(source|video)|attributionsrc/;
 
 const browser = await chromium.launch({ executablePath: chromiumPath() });
 try {
@@ -75,13 +98,10 @@ try {
   await page.goto(app.origin);
 
   /** Stream `markdown` in small chunks, sampling requests mid-stream and after. */
-  async function run(markdown, withPolicy) {
-    // The sanitizer always drops <source> and <video>, so only an app that turned
-    // it off can have them. The policy has to hold there too.
-    const unsafeHtml = /<(source|video)/.test(markdown);
+  async function run(renderer, markdown, withPolicy, unsafeHtml) {
     leaked = [];
     await page.evaluate(
-      async ({ markdown, withPolicy, unsafeHtml }) => {
+      async ({ renderer, markdown, withPolicy, unsafeHtml }) => {
         const [{ BrookClient }, { mountBrookMarkdown, createUrlPolicy }] = await Promise.all([
           import("/client.js"),
           import("/dom.js"),
@@ -90,17 +110,28 @@ try {
           config: { ...(unsafeHtml ? { unsafeHtml } : { htmlAllowlist: [] }), blockHtml: true, blockData: true, componentTags: ["think", "ponder"] },
         });
         const host = document.body.appendChild(document.createElement("div"));
-        const mount = mountBrookMarkdown(client, host, {
-          urlTransform: withPolicy ? createUrlPolicy() : undefined,
-          components: {
-            think: (p) => `<aside>${p.html}</aside>`,
-            ponder: (p) => {
-              const el = document.createElement("aside");
-              el.innerHTML = p.html;
-              return el;
+        const urlTransform = withPolicy ? createUrlPolicy() : undefined;
+        let unmount;
+        if (renderer === "React") {
+          const { createElement, createRoot, BrookMarkdown } = await import("/react-bundle.js");
+          const root = createRoot(host);
+          const aside = (p) => createElement("aside", null, p.children);
+          root.render(createElement(BrookMarkdown, { client, urlTransform, components: { think: aside, ponder: aside } }));
+          unmount = () => root.unmount();
+        } else {
+          const mount = mountBrookMarkdown(client, host, {
+            urlTransform,
+            components: {
+              think: (p) => `<aside>${p.html}</aside>`,
+              ponder: (p) => {
+                const el = document.createElement("aside");
+                el.innerHTML = p.html;
+                return el;
+              },
             },
-          },
-        });
+          });
+          unmount = () => mount.destroy();
+        }
         const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
         for (let i = 0; i < markdown.length; i += 7) {
           client.append(markdown.slice(i, i + 7));
@@ -111,13 +142,13 @@ try {
           for (let i = 0; i < 200 && (client.getSnapshot().length === 0 || client.getSnapshot().some((b) => b.open)); i++) await frame();
           const html = host.innerHTML;
           await new Promise((r) => setTimeout(r, 100));
-          mount.destroy();
+          unmount();
           client.destroy();
           host.remove();
           return html;
         };
       },
-      { markdown, withPolicy, unsafeHtml },
+      { renderer, markdown, withPolicy, unsafeHtml },
     );
     await page.waitForTimeout(100);
     const midStream = leaked.length;
@@ -126,13 +157,22 @@ try {
     return { midStream, total: leaked.length, html };
   }
 
-  for (const [name, markdown] of Object.entries(CASES)) {
-    const control = await run(markdown, false);
-    assert.ok(control.total > 0, `${name}: the control made no request, so this case proves nothing\n${control.html}`);
-    const guarded = await run(markdown, true);
-    assert.deepEqual(leaked, [], `${name}: ${guarded.midStream} request(s) mid-stream, ${guarded.total} in all`);
-    assert.ok(!guarded.html.includes(E), `${name}: the blocked origin is still in the page\n${guarded.html}`);
-    console.log(`ok  - ${name} (control: ${control.total} request(s), with policy: 0)`);
+  for (const renderer of ["DOM", "React"]) {
+    for (const [name, markdown] of Object.entries(CASES)) {
+      const label = `${renderer}: ${name}`;
+      const sanitized = SANITIZED.test(markdown);
+      const control = await run(renderer, markdown, false, sanitized);
+      assert.ok(control.total > 0, `${label}: the control made no request, so this case proves nothing\n${control.html}`);
+      // With the sanitizer off the policy has to hold by itself, except for the raw
+      // html an override puts in the page: only the sanitizer can be early enough there.
+      const rawOverride = renderer === "DOM" && name === "attributionsrc in an element override";
+      for (const unsafeHtml of sanitized && !rawOverride ? [true, false] : [false]) {
+        const guarded = await run(renderer, markdown, true, unsafeHtml);
+        assert.deepEqual(leaked, [], `${label}: ${guarded.midStream} request(s) mid-stream, ${guarded.total} in all`);
+        assert.ok(!guarded.html.includes(E), `${label}: the blocked origin is still in the page\n${guarded.html}`);
+      }
+      console.log(`ok  - ${label} (control: ${control.total} request(s), with policy: 0)`);
+    }
   }
 } finally {
   await browser.close();

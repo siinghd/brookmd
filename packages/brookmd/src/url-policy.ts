@@ -104,9 +104,12 @@ const UNKNOWN_PAGE = ["https://page.invalid/", "http://page.invalid/"];
  * `//host`, backslashes and `user@host` tricks are judged by where they lead. A
  * URL that does not parse is blocked.
  *
- * It covers URL attributes in rendered blocks, not CSS, and not the raw `html` a
- * component override receives. Back it with a Content-Security-Policy `img-src`,
- * above all if you turn on `unsafeHtml` or allow `<svg>` or `<style>`.
+ * It covers URL attributes in rendered blocks. It does not cover CSS, or the raw
+ * `html` a component override receives. Nor, with `unsafeHtml`, does it cover URLs
+ * inside other values: an SVG `<animate>` that sets `href`, `<iframe srcdoc>`, a
+ * `<meta>` refresh, a form's `action`, a script. The default sanitizer removes all
+ * of those tags. Back the policy with a Content-Security-Policy `img-src`, and do
+ * not rely on it alone for untrusted text if you turn on `unsafeHtml`.
  */
 export function createUrlPolicy(options: UrlPolicyOptions = {}): UrlTransform {
   const { images = "same-origin", links, dataImages = true, baseUrl, onBlocked } = options;

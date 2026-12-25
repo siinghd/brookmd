@@ -16,7 +16,11 @@ const URL_ATTR = new Map<string, "href" | "src" | "poster">([
   ["srcset", "src"],
   ["imagesrcset", "src"],
   ["ping", "src"],
+  ["attributionsrc", "src"],
 ]);
+
+/** Attributes holding a whitespace-separated list of URLs. */
+const URL_LISTS = new Set(["ping", "attributionsrc"]);
 
 /** Whether `urlTransform` applies to this attribute. Both names lowercase. */
 export function isTransformedUrlAttr(tag: string, attr: string): boolean {
@@ -27,7 +31,7 @@ export function isTransformedUrlAttr(tag: string, attr: string): boolean {
  * The value to write for a URL attribute, or `null` when it must be removed.
  * Every result has been through `safeUrl` on both sides of the transform.
  *
- * `srcset` and `ping` hold several URLs. Each is transformed on its own, and one
+ * `srcset`, `ping` and `attributionsrc` hold several URLs. Each is transformed on its own, and one
  * that comes back as `""` or `"#"` (nothing to load) is dropped from the list.
  */
 export function transformUrlAttr(
@@ -47,14 +51,14 @@ export function transformUrlAttr(
     }
     return kept.length > 0 ? kept.join(", ") : null;
   }
-  if (attr === "ping") {
+  if (URL_LISTS.has(attr)) {
     const kept = value.split(/[\t\n\f\r ]+/).filter(Boolean).map((url) => listItem(run(url))).filter(Boolean);
     return kept.length > 0 ? kept.join(" ") : null;
   }
   return run(value);
 }
 
-/** A URL made safe to sit in a `srcset` / `ping` list, where whitespace and an
+/** A URL made safe to sit in a list of URLs, where whitespace and an
  *  outer comma are separators: unescaped, they would let one transformed URL
  *  smuggle in a second. `""` when there is nothing to load. */
 function listItem(url: string): string {

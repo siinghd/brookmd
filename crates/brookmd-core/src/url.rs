@@ -361,12 +361,12 @@ pub fn sanitize_image_url(url: &str, out: &mut String, allow_schemes: &[Box<str>
 /// tag can plausibly reach: the link/media pair (`href`/`src`/`srcset`/`poster`),
 /// the form pair (`action`/`formaction`), the quotation/source attributes
 /// (`cite`, `data`, `longdesc`), the SVG escape hatch (`xlink:href`), the legacy
-/// body/table `background`, and the `<a ping>` beacon. On the RAW-HTML path most
+/// body/table `background`, and the `ping` and `attributionsrc` beacons. On the RAW-HTML path most
 /// of these are dropped outright (see [`RAW_HTML_DROPPED_ATTRS`]); this list is
 /// what still gets scheme-checked rather than removed.
 const URL_ATTRS: &[&str] = &[
     "href", "src", "xlink:href", "action", "formaction", "poster", "data", "cite",
-    "background", "longdesc", "ping", "srcset",
+    "background", "longdesc", "ping", "srcset", "attributionsrc",
 ];
 
 /// Attributes dropped from **raw HTML** only (the `html_sanitize` path). Unlike
@@ -435,6 +435,10 @@ const RAW_HTML_DROPPED_ATTRS: &[&str] = &[
     // Sanitizing the scheme misses the point — there is no benign use in
     // untrusted content, so it is dropped rather than rewritten.
     "ping",
+    // The same beacon without the click: on an `<img>` it is requested as soon as
+    // the element is created, even if nothing ever inserts it into the page. No
+    // renderer that rewrites URLs afterwards is early enough to stop that.
+    "attributionsrc",
 ];
 
 /// Whether `lname` (already lowercased) is dropped on the raw-HTML path.
