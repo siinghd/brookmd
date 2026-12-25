@@ -66,7 +66,7 @@ function keptAlive(Base: typeof MutationObserver): typeof MutationObserver {
 
 const GLOBALS = [
   "window", "document", "navigator", "HTMLElement", "Element", "Node", "MutationObserver",
-  "requestAnimationFrame", "cancelAnimationFrame", "Worker",
+  "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle", "Worker",
 ] as const;
 
 /** Install a page on `globalThis`; `restore` puts back what was there, because the
@@ -78,7 +78,7 @@ export async function installPage(): Promise<{ win: GlobalWindow; restore: () =>
   const w = win as unknown as Record<string, unknown>;
   for (const k of GLOBALS) {
     const value =
-      k === "window" ? win : k === "Worker" ? InProcessWorker : typeof w[k] === "function" && /Frame$/.test(k) ? (w[k] as Function).bind(win) : w[k];
+      k === "window" ? win : k === "Worker" ? InProcessWorker : typeof w[k] === "function" && /Frame$|^getComputed/.test(k) ? (w[k] as Function).bind(win) : w[k];
     Object.defineProperty(g, k, { value, configurable: true, writable: true });
   }
   if (haveWasm && !BrookParser) {
@@ -121,6 +121,13 @@ export function fakeKatex() {
       calls.push(tex);
       options.push(opts as Record<string, any>);
       if (tex.includes("\\throw")) throw new Error("boom");
+      if (tex.includes("\\unknown")) {
+        // Drawn in the error color, and only an error when strict, like KaTeX.
+        if ((opts as any).throwOnError) throw new Error("Undefined control sequence");
+        el.innerHTML = `<span style="color: #cc0000;">unknown</span>`;
+        return;
+      }
+      for (const _ of tex.match(/\\deep/g) ?? []) el = el.appendChild(el.ownerDocument.createElement("span"));
       const span = el.ownerDocument.createElement("span");
       span.className = tex.includes("\\bad") ? "katex-error" : "katex";
       if (span.className === "katex-error") span.setAttribute("title", "ParseError: bad");
@@ -160,4 +167,72 @@ export function fakeMermaid() {
       }
     },
   };
+}
+
+const PARAGRAPH_TAGS = /^(P|H[1-6]|PRE|BLOCKQUOTE|TABLE)$/;
+const GAP_PARENTS = /^(TABLE|THEAD|TBODY|TFOOT|TR|UL|OL)$/;
+const LINE_TAGS = /^(DIV|UL|OL|LI|TR|SECTION|DETAILS|SUMMARY|HR)$/;
+
+/** What a browser's `Selection.toString()` gives: rendered, selectable text with the
+ *  line breaks that block elements imply. happy-dom's is the raw text of the range.
+ *  Checked against Chromium by hand; styles are read from the live elements. */
+export function renderedText(root: Node): string {
+  let out = "";
+  let breaks = 0;
+  const lineBreak = (n: number): void => {
+    breaks = Math.max(breaks, n);
+  };
+  const write = (text: string): void => {
+    if (!text) return;
+    if (breaks && out) out = out.replace(/ +$/, "") + "\n".repeat(breaks);
+    breaks = 0;
+    out += text;
+  };
+  const walk = (node: Node, pre: boolean): void => {
+    if (node.nodeType === 3) {
+      let text = node.nodeValue ?? "";
+      // Formatting between rows, cells and items, which no browser copies.
+      if (GAP_PARENTS.test(node.parentElement?.tagName ?? "") && !text.trim()) return;
+      if (!pre) {
+        text = text.replace(/[ \t\r\n\f]+/g, " ");
+        if (breaks || out === "" || /\s$/.test(out)) text = text.replace(/^ /, "");
+      }
+      write(text);
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    const tag = node.tagName.toUpperCase();
+    if (tag === "STYLE" || tag === "SCRIPT" || node.hasAttribute("data-unrendered")) return;
+    if (tag === "BR") {
+      write("\n");
+      return;
+    }
+    const around = PARAGRAPH_TAGS.test(tag) ? 2 : LINE_TAGS.test(tag) ? 1 : 0;
+    lineBreak(around);
+    if ((tag === "TD" || tag === "TH") && node.previousElementSibling) write("\t");
+    for (const child of node.childNodes) walk(child, pre || tag === "PRE");
+    lineBreak(around);
+  };
+  walk(root, false);
+  return out.replace(/\s+$/, "");
+}
+
+/** Make `Selection.toString()` render. Returns the undo. */
+export function renderSelections(win: GlobalWindow): () => void {
+  const proto = Object.getPrototypeOf(win.document.getSelection());
+  const original = proto.toString;
+  proto.toString = function (this: Selection) {
+    if (!this.rangeCount) return "";
+    // The clone has no computed style, so mark what is hidden while it is cloned.
+    const marked = [...document.body.querySelectorAll("*")].filter((el) => {
+      const style = getComputedStyle(el);
+      return style.display === "none" || style.getPropertyValue("user-select") === "none";
+    });
+    for (const el of marked) el.setAttribute("data-unrendered", "");
+    const root = document.createElement("div");
+    root.append(this.getRangeAt(0).cloneContents());
+    for (const el of marked) el.removeAttribute("data-unrendered");
+    return renderedText(root);
+  };
+  return () => void (proto.toString = original);
 }

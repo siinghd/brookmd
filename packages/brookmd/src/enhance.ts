@@ -33,8 +33,8 @@
 
 /** Passed to {@link Enhancer.apply}. */
 export interface EnhanceContext {
-  /** Aborts when the element is removed, its text changes, its block reopens, or
-   *  enhancing stops. Check it after every `await`. */
+  /** Aborts when the element is removed, changes (see {@link Enhancer.apply}), its
+   *  block reopens, or enhancing stops. Check it after every `await`. */
   readonly signal: AbortSignal;
   /** The brookmd block wrapper the element sits in. */
   readonly block: HTMLElement;
@@ -54,11 +54,15 @@ export interface Enhancer {
   /** Matched against closed blocks and their descendants. */
   selector: string;
   /**
-   * Called once per matching element, and again only if its text changes. Return
-   * a cleanup function for whatever you add yourself. Do not edit the element's
-   * own children: a framework may own them. Use `ctx.replace`.
+   * Called once per matching element, and again only if its text or `key` changes.
+   * Undone when it stops matching `selector`. Return a cleanup function for
+   * whatever you add yourself. Do not edit the element's own children: a framework
+   * may own them. Use `ctx.replace`.
    */
   apply(el: HTMLElement, ctx: EnhanceContext): void | (() => void);
+  /** What the output depends on besides the element's text, such as one of its
+   *  classes. */
+  key?(el: HTMLElement): string;
   /** Called once with the root when enhancing starts, for listeners that cover
    *  the whole root. Returns its own cleanup. */
   connect?(root: HTMLElement): void | (() => void);
@@ -71,7 +75,8 @@ const OUTPUT_CLASS = "brook-enhanced";
 const OUTPUT = "." + OUTPUT_CLASS;
 
 /** Longest stretch of work per frame. Opening a long history can queue hundreds
- *  of formulas; past this the rest waits for the next frame. */
+ *  of formulas; past this the rest waits for the next frame, even within one block.
+ *  A single `apply` is never cut short. */
 const FRAME_BUDGET_MS = 12;
 
 interface Applied {
@@ -80,6 +85,7 @@ interface Applied {
   index: number;
   /** The text it was applied to: a mismatch means the element must be redone. */
   source: string;
+  key: string | undefined;
   abort: AbortController;
   undo: (() => void)[];
 }
@@ -94,14 +100,14 @@ function sourceText(el: Element): string {
   return copy.textContent ?? "";
 }
 
-/** Hide `el` inline, so it works without the theme. Returns the undo. */
-function hide(el: HTMLElement): () => void {
-  const value = el.style.getPropertyValue("display");
-  const priority = el.style.getPropertyPriority("display");
-  el.style.setProperty("display", "none", "important");
+/** Set a style inline, so it works without the theme. Returns the undo. */
+function setStyle(el: HTMLElement, name: string, to: string): () => void {
+  const value = el.style.getPropertyValue(name);
+  const priority = el.style.getPropertyPriority(name);
+  el.style.setProperty(name, to, "important");
   return () => {
-    if (value) el.style.setProperty("display", value, priority);
-    else el.style.removeProperty("display");
+    if (value) el.style.setProperty(name, value, priority);
+    else el.style.removeProperty(name);
     if (!el.getAttribute("style")) el.removeAttribute("style");
   };
 }
@@ -120,11 +126,13 @@ export function enhance(root: HTMLElement, enhancers: readonly Enhancer[]): () =
   /** The same records by block, to find what a removed or reopened block held. */
   const byBlock = new Map<Element, Set<Applied>>();
   const dirty = new Set<Element>();
+  /** A visit the frame budget interrupted. */
+  let visiting: Iterator<void> | null = null;
   let cancelFrame: (() => void) | null = null;
   let stopped = false;
 
   function schedule(): void {
-    if (cancelFrame || stopped || dirty.size === 0) return;
+    if (cancelFrame || stopped || (dirty.size === 0 && !visiting)) return;
     if (typeof requestAnimationFrame === "function") {
       const id = requestAnimationFrame(drain);
       cancelFrame = () => cancelAnimationFrame(id);
@@ -197,7 +205,7 @@ export function enhance(root: HTMLElement, enhancers: readonly Enhancer[]): () =
 
   function apply(index: number, el: HTMLElement, block: HTMLElement): void {
     const abort = new AbortController();
-    const record: Applied = { el, index, source: sourceText(el), abort, undo: [] };
+    const record: Applied = { el, index, source: sourceText(el), key: keyOf(index, el), abort, undo: [] };
     applied[index].set(el, record);
     let records = byBlock.get(block);
     if (!records) byBlock.set(block, (records = new Set()));
@@ -211,19 +219,24 @@ export function enhance(root: HTMLElement, enhancers: readonly Enhancer[]): () =
           if (abort.signal.aborted) return;
           output.classList.add(OUTPUT_CLASS);
           target.after(output);
-          record.undo.push(() => output.remove(), hide(target));
+          record.undo.push(() => output.remove(), setStyle(target, "display", "none"));
         },
       }),
     );
     if (cleanup) record.undo.push(cleanup);
   }
 
-  function visit(block: HTMLElement): void {
+  const keyOf = (index: number, el: HTMLElement): string | undefined =>
+    attempt(index, () => list[index].key?.(el));
+
+  const isStale = ({ el, index, source, key }: Applied): boolean =>
+    !el.matches(list[index].selector) || source !== sourceText(el) || key !== keyOf(index, el);
+
+  /** Yields after each `apply`, so that a long list or table can span frames. */
+  function* visit(block: HTMLElement): Generator<void> {
     const live = root.contains(block) && !block.closest(OPEN);
     for (const record of [...(byBlock.get(block) ?? [])]) {
-      if (!live || !block.contains(record.el) || record.source !== sourceText(record.el)) {
-        undo(record, block);
-      }
+      if (!live || !block.contains(record.el) || isStale(record)) undo(record, block);
     }
     if (!live) return;
     for (let i = 0; i < list.length; i++) {
@@ -232,7 +245,10 @@ export function enhance(root: HTMLElement, enhancers: readonly Enhancer[]): () =
       if (block.matches(selector)) found.unshift(block);
       for (const el of found) {
         if (applied[i].has(el) || el.closest(OUTPUT) || el.closest(OPEN)) continue;
+        // Any of these may have changed since the last frame; what did is queued again.
+        if (!root.contains(el) || !block.contains(el) || !el.matches(selector)) continue;
         apply(i, el, (blockOf(el) ?? block) as HTMLElement);
+        yield;
       }
     }
   }
@@ -241,11 +257,15 @@ export function enhance(root: HTMLElement, enhancers: readonly Enhancer[]): () =
     cancelFrame = null;
     note(observer.takeRecords());
     const start = performance.now();
-    for (const block of dirty) {
-      dirty.delete(block);
-      visit(block as HTMLElement);
-      if (performance.now() - start > FRAME_BUDGET_MS) break;
-    }
+    do {
+      if (!visiting) {
+        const [block] = dirty;
+        if (!block) break;
+        dirty.delete(block);
+        visiting = visit(block as HTMLElement);
+      }
+      if (visiting.next().done) visiting = null;
+    } while (performance.now() - start <= FRAME_BUDGET_MS);
     // Everything recorded since the call above is our own doing.
     observer.takeRecords();
     schedule();
@@ -291,7 +311,8 @@ export interface KatexEnhancerOptions {
    *  `strict: "ignore"`, `maxExpand: 1000`, `maxSize: 50`. The LaTeX is
    *  model-written, so think twice before setting `trust`. */
   options?: object;
-  /** A formula KaTeX could not parse. Its source stays readable. */
+  /** A formula KaTeX could not parse, one with an unknown command in it, or one that
+   *  was not typeset because it could freeze the page. The source stays readable. */
   onError?: (error: Error, tex: string) => void;
 }
 
@@ -304,8 +325,73 @@ function delimited(tex: string, display: boolean): string {
 
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
 
+/** KaTeX's time grows faster than the formula: 10,000 characters take about half a
+ *  second, 50,000 over six. */
+const MAX_TEX_LENGTH = 10_000;
+/** Elements inside elements in the output. Browsers lay these out recursively, and
+ *  Chromium's tab crashes somewhere from 750 to 900: `\sqrt{` 150 times. This allows
+ *  about 25 nested fractions. */
+const MAX_OUTPUT_DEPTH = 200;
+/** Tokens a formula's own macros may expand to. */
+const MAX_MACRO_OUTPUT = 20_000;
+const DEFINES_MACRO = /\\(def|[gex]def|let|futurelet|(re)?newcommand|providecommand)(?![A-Za-z@])/;
+
+/** `maxExpand` for `tex`. It counts expansions, whatever their size, so a formula
+ *  that defines macros could still turn 1 kB into minutes of work. */
+function expansionLimit(tex: string, maxExpand: number): number {
+  if (!DEFINES_MACRO.test(tex)) return maxExpand;
+  // Each expansion can double an argument, so no count of them is a safe bound.
+  if (tex.includes("#")) throw new Error("Formula not typeset: it defines a macro with parameters");
+  return Math.min(maxExpand, Math.floor(MAX_MACRO_OUTPUT / tex.length));
+}
+
+function isTooDeep(root: Element): boolean {
+  let depth = 0;
+  let node: Element = root;
+  for (;;) {
+    if (node.firstElementChild) {
+      node = node.firstElementChild;
+      if (++depth > MAX_OUTPUT_DEPTH) return true;
+      continue;
+    }
+    while (!node.nextElementSibling) {
+      if (node === root || !node.parentElement || --depth === 0) return false;
+      node = node.parentElement;
+    }
+    node = node.nextElementSibling;
+  }
+}
+
+/** With `throwOnError: false` KaTeX draws an unknown command in `errorColor` and
+ *  says nothing. */
+function hasErrorColor(out: HTMLElement, errorColor: string): boolean {
+  const probe = out.ownerDocument.createElement("span");
+  probe.style.color = errorColor;
+  // As the browser writes it, `rgb(204, 0, 0)`; MathML keeps the original.
+  const { color } = probe.style;
+  for (const el of out.querySelectorAll<HTMLElement>("[mathcolor],[style]")) {
+    if (el.getAttribute("mathcolor") === errorColor || (color && el.style?.color === color)) return true;
+  }
+  return false;
+}
+
+/** Keeps model-written math inside its own box: `\smash`, `\kern` and `\rule` can
+ *  otherwise paint it anywhere on the page. A formula wider than the column
+ *  scrolls. Inline, so that it does not depend on the theme. */
+function contain(out: HTMLElement, display: boolean): void {
+  // The padding is room for ink past the box, taken back by the margin.
+  out.style.cssText =
+    "contain:paint;max-width:100%;overflow-x:auto;overflow-y:hidden;" +
+    // Not inline-block, which would move the baseline once it can scroll.
+    (display ? "display:block" : "display:inline-flex;padding:.5em .25em;margin:-.5em -.25em");
+}
+
 /**
  * Typeset math with your KaTeX. Import KaTeX's stylesheet yourself.
+ *
+ * A formula that could freeze or crash the page is left as source and reported to
+ * `onError`: over 10,000 characters, nested too deeply, or defining a macro with
+ * parameters. Give KaTeX shared macros in `options.macros`.
  *
  * Copying a selection that includes typeset math puts its LaTeX source on the
  * clipboard, in `$…$` or `$$…$$`, instead of KaTeX's visual markup.
@@ -316,13 +402,14 @@ export function katexEnhancer(katex: KatexLike, { options, onError }: KatexEnhan
     trust: false,
     strict: "ignore",
     maxExpand: 1000,
-    // In em. KaTeX's default is unlimited, which lets one \rule cover the page.
+    // In em. KaTeX's default is unlimited, which lets one \rule fill many screens.
     maxSize: 50,
     ...options,
   };
   return {
     name: "katex",
     selector: ".math",
+    key: (el) => String(isDisplay(el)),
     apply(el, ctx) {
       const tex = ctx.source;
       if (!tex.trim()) return;
@@ -330,26 +417,53 @@ export function katexEnhancer(katex: KatexLike, { options, onError }: KatexEnhan
       // Same tag as the source, so a `<div>` never lands inside a `<p>`.
       const out = el.ownerDocument.createElement(el.tagName === "DIV" ? "div" : "span");
       out.className = display ? "brook-math-output brook-math-output-display" : "brook-math-output";
+      // KaTeX writes `\gdef` definitions into `macros`. A fresh object per call
+      // keeps one message from redefining commands in the next.
+      const render = (target: HTMLElement, extra?: object): void =>
+        katex.render(tex, target, {
+          ...settings,
+          maxExpand: expansionLimit(tex, settings.maxExpand as number),
+          displayMode: display,
+          macros: { ...(settings.macros as object) },
+          ...extra,
+        });
       try {
-        // KaTeX writes `\gdef` definitions into `macros`. A fresh object per call
-        // keeps one message from redefining commands in the next.
-        katex.render(tex, out, { ...settings, displayMode: display, macros: { ...(settings.macros as object) } });
+        if (tex.length > MAX_TEX_LENGTH) throw new Error(`Formula not typeset: over ${MAX_TEX_LENGTH} characters`);
+        render(out);
+        // Before it is in the page, where the browser would lay it out.
+        if (isTooDeep(out)) throw new Error("Formula not typeset: nested too deeply");
       } catch (err) {
         onError?.(toError(err), tex);
         return;
       }
-      // With `throwOnError: false` a formula that does not parse comes back as its
-      // own source, in red, with the message in `title`.
-      const failed = out.querySelector(".katex-error");
-      if (failed) onError?.(new Error(failed.getAttribute("title") ?? "KaTeX could not parse this formula"), tex);
+      if (onError) {
+        // With `throwOnError: false` a formula that does not parse comes back as its
+        // own source, in red, with the message in `title`.
+        const failed = out.querySelector(".katex-error");
+        if (failed) onError(new Error(failed.getAttribute("title") ?? "KaTeX could not parse this formula"), tex);
+        else if (hasErrorColor(out, String(settings.errorColor ?? "#cc0000"))) {
+          // The color may be the formula's own. Only strict parsing can tell.
+          let error: unknown;
+          try {
+            render(el.ownerDocument.createElement("span"), { throwOnError: true });
+          } catch (err) {
+            error = err;
+          }
+          if (error) onError(toError(error), tex);
+        }
+      }
+      contain(out, display);
       sources.set(out, delimited(tex, display));
       ctx.replace(out);
     },
     connect(root) {
       // On the document: the event of a page-wide selection never enters `root`.
       const doc = root.ownerDocument;
-      doc.addEventListener("copy", copyWithSource);
-      return () => doc.removeEventListener("copy", copyWithSource);
+      // A listener of its own: with a shared one, the first root to stop would remove
+      // it for all. Only one acts per copy, because it prevents the default.
+      const onCopy = (ev: ClipboardEvent): void => copyWithSource(ev);
+      doc.addEventListener("copy", onCopy);
+      return () => doc.removeEventListener("copy", onCopy);
     },
   };
 }
@@ -358,6 +472,12 @@ export function katexEnhancer(katex: KatexLike, { options, onError }: KatexEnhan
  *  HTML in a message could set one, and so choose what a copy yields. */
 const sources = /* @__PURE__ */ new WeakMap<Element, string>();
 
+/**
+ * Only the browser knows what a selection reads as: hidden and unselectable text,
+ * closed `<details>`, `white-space`, line breaks. So it writes the text here too,
+ * with a token in place of each formula, which is then swapped for the
+ * source. The page is back as it was before it can be painted.
+ */
 function copyWithSource(ev: ClipboardEvent): void {
   const target = ev.target as HTMLElement | null;
   // A form field copies its own text, whatever the page selection is.
@@ -367,7 +487,6 @@ function copyWithSource(ev: ClipboardEvent): void {
   const selection = doc.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
 
-  // Cloned, because widening it would move the visible selection.
   const range = selection.getRangeAt(0).cloneRange();
   const outputAt = (node: Node): Element | null => {
     const out = (isElement(node) ? node : node.parentElement)?.closest(OUTPUT);
@@ -381,76 +500,93 @@ function copyWithSource(ev: ClipboardEvent): void {
 
   const ancestor = range.commonAncestorContainer;
   const scope = isElement(ancestor) ? ancestor : ancestor.parentElement;
-  const live = [...(scope?.querySelectorAll(OUTPUT) ?? [])].filter((out) => range.intersectsNode(out));
-  if (!live.some((out) => sources.has(out))) return;
-  const fragment = range.cloneContents();
-  // The clone holds the same outputs in the same order; pair them up by position.
-  const clones = [...fragment.querySelectorAll(OUTPUT)];
-  if (clones.length !== live.length) return;
-  clones.forEach((clone, i) => {
-    const source = sources.get(live[i]);
-    if (source === undefined) return;
-    const text = doc.createElement(clone.tagName === "DIV" ? "p" : "span");
-    text.textContent = source;
-    clone.replaceWith(text);
-  });
-  // The hidden sources came along too, and so did chrome nobody meant to select.
-  for (const el of fragment.querySelectorAll<HTMLElement>("*")) {
-    if (el.style?.display === "none" || el.matches("button,.brook-math-header")) el.remove();
-  }
+  const formulas = [...(scope?.querySelectorAll<HTMLElement>(OUTPUT) ?? [])].filter(
+    (out) => sources.has(out) && range.intersectsNode(out),
+  );
+  if (formulas.length === 0) return;
 
-  const html = doc.createElement("div");
-  html.append(fragment);
-  ev.clipboardData.setData("text/plain", plainText(html));
-  ev.clipboardData.setData("text/html", html.innerHTML);
-  ev.preventDefault();
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const undo: (() => void)[] = [];
+  /** The page is laid out while it is shorter, which can move what is scrolled. */
+  const scrolled = new Map<Element, [left: number, top: number]>();
+  /** Token element → the formula it stands for. */
+  const tokens = new Map<Element, HTMLElement>();
+  // Digits and private-use characters: no `text-transform` changes them.
+  const token = (i: number): string => `\uE000${i}\uE001`;
+  try {
+    for (const header of scope!.querySelectorAll<HTMLElement>(".brook-math-header")) {
+      undo.push(setStyle(header, "display", "none"));
+    }
+    formulas.forEach((out, i) => {
+      for (let el = out.parentElement; el && !scrolled.has(el); el = el.parentElement) {
+        scrolled.set(el, [el.scrollLeft, el.scrollTop]);
+      }
+      const mark = doc.createElement("span");
+      mark.textContent = token(i);
+      if (out.classList.contains("brook-math-output-display")) mark.style.cssText = "display:block;margin:1em 0";
+      // Not just invisible: the boxes KaTeX builds would still read as line breaks.
+      undo.push(setStyle(out, "display", "none"), () => mark.remove());
+      out.before(mark);
+      tokens.set(mark, out);
+    });
+    if (first || last) {
+      selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+    }
+    const text = selection.toString().replace(/\uE000(\d+)\uE001/g, (all, i) => {
+      const out = formulas[+i];
+      return out ? sources.get(out)! : all;
+    });
+    const html = selectedHtml(range, scope!, tokens);
+    ev.clipboardData.setData("text/plain", text);
+    if (html !== null) ev.clipboardData.setData("text/html", html);
+    ev.preventDefault();
+  } finally {
+    for (const fn of undo.reverse()) fn();
+    if (first || last) selection.setBaseAndExtent(anchorNode!, anchorOffset, focusNode!, focusOffset);
+    for (const [el, [left, top]] of scrolled) {
+      if (el.scrollLeft !== left || el.scrollTop !== top) el.scrollTo({ left, top, behavior: "instant" });
+    }
+  }
 }
 
-const PARAGRAPH_TAGS = /^(P|H[1-6]|PRE|BLOCKQUOTE|TABLE)$/;
-const GAP_PARENTS = /^(TABLE|THEAD|TBODY|TFOOT|TR|UL|OL)$/;
-const LINE_TAGS = /^(DIV|UL|OL|LI|TR|SECTION|DETAILS|SUMMARY|HR)$/;
+/** `range` as HTML, with sources for formulas and without what is not rendered or
+ *  not selectable. `null` if the copy cannot be matched up with the page. */
+function selectedHtml(range: Range, scope: Element, tokens: Map<Element, HTMLElement>): string | null {
+  const view = scope.ownerDocument.defaultView!;
+  const html = scope.ownerDocument.createElement("div");
+  html.append(range.cloneContents());
 
-/** What a browser would put on the clipboard as text: `textContent`, but with the
- *  line breaks that block elements imply. */
-function plainText(root: Node): string {
-  let out = "";
-  let breaks = 0;
-  const lineBreak = (n: number): void => {
-    breaks = Math.max(breaks, n);
+  const isLeftOut = (el: Element): boolean => {
+    const { display, visibility, userSelect, webkitUserSelect } = view.getComputedStyle(el);
+    if (display === "none" || visibility === "hidden" || (userSelect || webkitUserSelect) === "none") return true;
+    // Also false for `display: contents`, which has no box but shows its children.
+    return display !== "contents" && el.checkVisibility?.() === false;
   };
-  const write = (text: string): void => {
-    if (!text) return;
-    if (breaks && out) out = out.replace(/ +$/, "") + "\n".repeat(breaks);
-    breaks = 0;
-    out += text;
-  };
-  const walk = (node: Node, pre: boolean): void => {
-    if (node.nodeType === 3) {
-      let text = node.nodeValue ?? "";
-      // Formatting between rows, cells and items, which no browser copies.
-      if (GAP_PARENTS.test(node.parentElement?.tagName ?? "") && !text.trim()) return;
-      if (!pre) {
-        text = text.replace(/[ \t\r\n\f]+/g, " ");
-        if (breaks || out === "" || /\s$/.test(out)) text = text.replace(/^ /, "");
+  const clean = (live: Element, copy: Element): boolean => {
+    const from = [...live.children].filter((el) => range.intersectsNode(el));
+    const to = [...copy.children];
+    if (from.length !== to.length) return false;
+    if (live.tagName === "DETAILS" && !live.hasAttribute("open")) {
+      // Its content can be bare text, which has no style of its own to check.
+      const summary = from.findIndex((el) => el.tagName === "SUMMARY");
+      copy.replaceChildren(...(summary < 0 ? [] : [to[summary]]));
+    }
+    return from.every((el, i) => {
+      const out = tokens.get(el);
+      if (out) {
+        const text = el.ownerDocument.createElement(out.tagName === "DIV" ? "p" : "span");
+        text.textContent = sources.get(out)!;
+        to[i].replaceWith(text);
+        return true;
       }
-      write(text);
-      return;
-    }
-    if (!isElement(node)) return;
-    const tag = node.tagName.toUpperCase();
-    if (tag === "STYLE" || tag === "SCRIPT") return;
-    if (tag === "BR") {
-      write("\n");
-      return;
-    }
-    const around = PARAGRAPH_TAGS.test(tag) ? 2 : LINE_TAGS.test(tag) ? 1 : 0;
-    lineBreak(around);
-    if ((tag === "TD" || tag === "TH") && node.previousElementSibling) write("\t");
-    for (const child of node.childNodes) walk(child, pre || tag === "PRE");
-    lineBreak(around);
+      if (isLeftOut(el)) {
+        to[i].remove();
+        return true;
+      }
+      return clean(el, to[i]);
+    });
   };
-  walk(root, false);
-  return out.replace(/\s+$/, "");
+  return clean(scope, html) ? html.innerHTML : null;
 }
 
 // ---- diagrams ---------------------------------------------------------------
@@ -466,18 +602,31 @@ export type MermaidLoader = () => Promise<MermaidLike | { default: MermaidLike }
 export interface MermaidEnhancerOptions {
   /** Mermaid config, over the defaults: `startOnLoad: false`,
    *  `securityLevel: "strict"`, `suppressErrorRendering: true`. The diagram is
-   *  model-written, so think twice before loosening `securityLevel`. */
+   *  model-written, so think twice before loosening `securityLevel`. Keys in
+   *  `secure` cannot be set by a diagram; yours are added to Mermaid's own and
+   *  `themeCSS`, `fontFamily` and `altFontFamily`. */
   config?: object;
   /** Mermaid did not load, or could not draw this diagram. The source stays
    *  visible, with the class `brook-mermaid-error`. */
   onError?: (error: Error, source: string) => void;
 }
 
+/** Config a diagram may not set for itself: Mermaid's own list, and what it copies
+ *  into the diagram's CSS as is. */
+const SECURE_KEYS = [
+  "secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges",
+  "themeCSS", "fontFamily", "altFontFamily",
+];
+
 let diagramCount = 0;
 
 /**
  * Draw Mermaid diagrams with your Mermaid. Pass a loader
  * (`() => import("mermaid")`) to fetch it only when a diagram first appears.
+ *
+ * A diagram cannot draw outside its own box. Its links and images are Mermaid's,
+ * though: `urlTransform` does not see them, and an image in a label is requested
+ * when the diagram is drawn.
  */
 export function mermaidEnhancer(
   mermaid: MermaidLike | MermaidLoader,
@@ -490,7 +639,13 @@ export function mermaidEnhancer(
   async function load(): Promise<MermaidLike> {
     const mod = typeof mermaid === "function" ? await mermaid() : mermaid;
     const lib = "default" in mod ? mod.default : mod;
-    lib.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, ...config });
+    lib.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      suppressErrorRendering: true,
+      ...config,
+      secure: [...new Set([...SECURE_KEYS, ...((config as { secure?: string[] })?.secure ?? [])])],
+    });
     return lib;
   }
 
@@ -503,7 +658,7 @@ export function mermaidEnhancer(
     // it our own also means nothing it leaves behind outlives this call.
     const stage = doc.createElement("div");
     stage.setAttribute("aria-hidden", "true");
-    stage.style.cssText = `position:fixed;top:0;left:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;width:${pre.clientWidth || 640}px`;
+    stage.style.cssText = `position:fixed;top:0;left:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;contain:paint;width:${pre.clientWidth || 640}px`;
     try {
       // A failed load is not cached: the next diagram tries again.
       const lib = await (ready ??= load().catch((err) => {
@@ -519,6 +674,9 @@ export function mermaidEnhancer(
       if (ctx.signal.aborted) return;
       const out = doc.createElement("div");
       out.className = "brook-mermaid-output";
+      // The diagram's own styles can say `position: fixed`. This keeps it, and any
+      // link in it, inside the message, whatever its `<style>` holds.
+      out.style.setProperty("contain", "paint", "important");
       // Sanitized by Mermaid itself unless `config` sets securityLevel "loose".
       out.innerHTML = svg;
       ctx.replace(out, pre);
@@ -578,26 +736,43 @@ function cellText(node: Node): string {
 const FORMULA_START = /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/;
 const NEGATIVE_NUMBER = /^-(\d+|\d{1,3}(,\d{3})+)?(\.\d+)?([eE][+-]?\d+)?%?$/;
 
+/** `- item`: a list entry after a line break, not a formula worth running. */
+const BULLET = /^[-+] [^(|!]*$/;
+
+const looksRunnable = (text: string): boolean =>
+  FORMULA_START.test(text) && !(/\d/.test(text) && NEGATIVE_NUMBER.test(text));
+
+/** Also guards after `;` and line breaks inside the cell. Where the list separator
+ *  is `;`, a spreadsheet reads our commas as text, so quotes do not start a field
+ *  and both characters split the cell. */
 function guardFormula(cell: string): string {
-  if (!FORMULA_START.test(cell) || (/\d/.test(cell) && NEGATIVE_NUMBER.test(cell))) return cell;
-  return "'" + cell;
+  const guarded = cell.replace(/([;\r\n])([^;\r\n]+)/g, (all, before, text) =>
+    looksRunnable(text) && !BULLET.test(text) ? `${before}'${text}` : all,
+  );
+  return looksRunnable(cell) ? "'" + guarded : guarded;
 }
 
+const quote = (text: string): string => `"${text.replace(/"/g, '""')}"`;
+
 /** RFC 4180: CRLF between records, quotes doubled. `formulaGuard` (default on)
- *  puts a `'` before cells a spreadsheet would run as a formula. */
+ *  puts a `'` before text a spreadsheet would run as a formula. */
 export function toCsv(rows: readonly (readonly string[])[], { formulaGuard = true } = {}): string {
   const field = (cell: string): string => {
     const text = formulaGuard ? guardFormula(cell) : cell;
-    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    return /[",;\t\r\n]/.test(text) ? quote(text) : text;
   };
   return rows.map((row) => row.map(field).join(",")).join("\r\n");
 }
 
-/** Tab-separated, which spreadsheets split into cells on paste. The format cannot
- *  hold a tab or line break inside a cell, so each becomes a space. */
+/** Tab-separated, which spreadsheets split into cells on paste. Not every reader
+ *  allows a tab or line break inside a cell, so each becomes a space. A cell that
+ *  contains `"` is quoted as in CSV: readers strip quotes, and what was inside would
+ *  run. */
 export function toTsv(rows: readonly (readonly string[])[], { formulaGuard = true } = {}): string {
-  const field = (cell: string): string =>
-    (formulaGuard ? guardFormula(cell) : cell).replace(/\r\n|[\t\r\n]/g, " ");
+  const field = (cell: string): string => {
+    const text = (formulaGuard ? guardFormula(cell) : cell).replace(/\r\n|[\t\r\n]/g, " ");
+    return text.includes('"') ? quote(text) : text;
+  };
   return rows.map((row) => row.map(field).join("\t")).join("\n");
 }
 
@@ -676,6 +851,8 @@ export function tableToolbar({
       const doc = el.ownerDocument;
       const bar = doc.createElement("div");
       bar.className = "brook-table-toolbar";
+      // The labels are not part of the message, with or without the theme.
+      bar.style.cssText = "user-select:none;-webkit-user-select:none";
       bar.setAttribute("role", "group");
       bar.setAttribute("aria-label", labels.toolbar ?? "Table actions");
 

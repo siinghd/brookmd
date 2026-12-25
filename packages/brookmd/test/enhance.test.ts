@@ -7,7 +7,7 @@ import {
   type Enhancer,
 } from "../src/enhance";
 import type { ParserConfig } from "../src/types";
-import { fakeKatex, fakeMermaid, frames, haveWasm, InProcessWorker, installPage, MATH } from "./enhance-harness";
+import { fakeKatex, fakeMermaid, frames, haveWasm, InProcessWorker, installPage, MATH, renderSelections } from "./enhance-harness";
 
 const parserTest = haveWasm ? test : test.skip;
 
@@ -15,7 +15,10 @@ let win: GlobalWindow;
 let restore: () => void;
 let root: HTMLElement;
 beforeAll(async () => {
-  ({ win, restore } = await installPage());
+  let restorePage: () => void;
+  ({ win, restore: restorePage } = await installPage());
+  const undo = renderSelections(win);
+  restore = () => (undo(), restorePage());
 });
 afterAll(() => restore());
 const stops: (() => void)[] = [];
@@ -97,6 +100,57 @@ test("changed text is redone, whichever way it changed; unrelated changes are no
   await frames();
   expect(katex.calls).toEqual(["a", "b", "c"]);
   expect(root.querySelector(".brook-enhanced")!.textContent).toBe("<<c>>");
+});
+
+test("a class change that changes the output redoes it; one that ends the match undoes it", async () => {
+  root.innerHTML = block(`<p>${inline("x")}</p>${fence("one")}`);
+  const katex = fakeKatex();
+  enhance(root, [katexEnhancer(katex), mermaidEnhancer(fakeMermaid())]);
+  await frames();
+  expect(root.querySelectorAll("svg").length).toBe(1);
+  root.querySelector(".math")!.className = "math math-display";
+  root.querySelector("code")!.className = "language-js";
+  await frames();
+  expect(katex.options.map((o) => o.displayMode)).toEqual([false, true]);
+  expect(root.querySelectorAll(".brook-math-output").length).toBe(1);
+  expect(root.querySelector("svg")).toBeNull();
+  expect(hidden(root.querySelector("pre"))).toBe(false);
+  // Any other class is none of our business.
+  root.querySelector(".math")!.classList.add("highlight");
+  await frames();
+  expect(katex.calls.length).toBe(2);
+});
+
+test("the frame budget holds inside one block, which may change or go in between", async () => {
+  const list = (n: number) => block(`<ul>${Array.from({ length: n }, (_, i) => `<li>${inline("x" + i)}</li>`).join("")}</ul>`, "list");
+  root.innerHTML = list(12);
+  const katex = fakeKatex();
+  const inner = katex.render;
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  katex.render = (...args) => {
+    clock += 5;
+    inner(...args);
+  };
+  try {
+    const stop = enhance(root, [katexEnhancer(katex)]);
+    expect(katex.calls.length).toBe(3);
+    const items = root.querySelectorAll("li");
+    items[11].remove();
+    items[10].querySelector(".math")!.textContent = "new";
+    await frames();
+    expect(katex.calls).toEqual([...Array.from({ length: 10 }, (_, i) => "x" + i), "new"]);
+    expect(root.querySelectorAll(".brook-enhanced").length).toBe(11);
+    stop();
+    root.innerHTML = list(12);
+    katex.calls.length = 0;
+    enhance(root, [katexEnhancer(katex)])();
+    await frames();
+    expect(katex.calls.length).toBe(3);
+    expect(root.innerHTML).toBe(list(12));
+  } finally {
+    now.mockRestore();
+  }
 });
 
 test("removing just the source element removes its output", async () => {
@@ -271,6 +325,47 @@ test("katex: a formula that fails stays readable and is reported once", async ()
   expect(katex.calls.length).toBe(3);
 });
 
+test("katex: a formula that could freeze the page stays raw and is reported", () => {
+  const macro = `\\def\\a{${"x".repeat(400)}}\\a`;
+  const tex = ["\\deep".repeat(250), "x".repeat(10_001), "\\def\\a#1{#1#1}\\a x", "\\deep".repeat(150), macro, "ok"];
+  root.innerHTML = block(tex.map(inline).join(""));
+  const katex = fakeKatex();
+  const errors: [string, string][] = [];
+  enhance(root, [katexEnhancer(katex, { onError: (e, t) => errors.push([t, e.message]) })]);
+  expect(errors.map(([t]) => t)).toEqual(tex.slice(0, 3));
+  expect(errors.map(([, m]) => m)).toEqual([
+    expect.stringContaining("too deeply"), expect.stringContaining("10000"), expect.stringContaining("parameters"),
+  ]);
+  expect([...root.querySelectorAll(".math")].map(hidden)).toEqual([false, false, false, true, true, true]);
+  // The two that would hang KaTeX itself never reach it.
+  expect(katex.calls).toEqual([tex[0], ...tex.slice(3)]);
+  // The size of what a macro expands to is what matters: 20,000 over the length.
+  expect(katex.options.map((o) => o.maxExpand)).toEqual([1000, 1000, Math.floor(20_000 / macro.length), 1000]);
+});
+
+test("katex: output is clipped to its own box without the theme", () => {
+  root.innerHTML = block(inline("a") + '<div class="math math-display">b</div>');
+  enhance(root, [katexEnhancer(fakeKatex())]);
+  for (const out of root.querySelectorAll<HTMLElement>(".brook-math-output")) {
+    // `contain` has no effect on an inline box.
+    expect(out.getAttribute("style")).toMatch(/contain:\s*paint;.*display:\s*(block|inline-flex)/);
+  }
+});
+
+test("katex: an unknown command is reported, the same red chosen on purpose is not", () => {
+  root.innerHTML = block(inline("\\unknown") + inline("red"));
+  const katex = fakeKatex();
+  const inner = katex.render;
+  katex.render = (tex, el, opts) => {
+    inner(tex, el, opts);
+    if (tex === "red") (el.firstElementChild as HTMLElement).style.color = "#cc0000";
+  };
+  const errors: [string, string][] = [];
+  enhance(root, [katexEnhancer(katex, { onError: (e, tex) => errors.push([e.message, tex]) })]);
+  expect(errors).toEqual([["Undefined control sequence", "\\unknown"]]);
+  expect(root.querySelectorAll(".brook-math-output").length).toBe(2);
+});
+
 function copyFrom(target: Element, pick: (range: Range) => void) {
   const range = document.createRange();
   pick(range);
@@ -317,7 +412,61 @@ test("copy: left to the browser without math, and page content cannot forge a so
   expect(data["text/plain"]).toBe("ls ok $a$");
 });
 
+test("copy: hidden and unselectable text stays out, and the page is put back", () => {
+  root.innerHTML =
+    `<style>.sr{display:none}.ns{user-select:none}</style><span class="sr">SECRET</span><span class="ns">NOSELECT</span>` +
+    `<details><summary>Why</summary>COLLAPSED</details>` +
+    block(`<p>val ${inline("a")}</p>`);
+  enhance(root, [katexEnhancer(fakeKatex())]);
+  const before = root.innerHTML;
+  const { data } = copyFrom(root, (r) => r.selectNodeContents(root));
+  for (const hiddenText of ["SECRET", "NOSELECT"]) expect(data["text/plain"]).not.toContain(hiddenText);
+  for (const hiddenText of ["SECRET", "NOSELECT", "COLLAPSED"]) expect(data["text/html"]).not.toContain(hiddenText);
+  expect(data["text/plain"]).toEndWith("val $a$");
+  expect(data["text/html"]).toContain("Why");
+  expect(root.innerHTML).toBe(before);
+  const range = document.getSelection()!.getRangeAt(0);
+  expect([range.startContainer === root, range.startOffset, range.endOffset]).toEqual([true, 0, root.childNodes.length]);
+});
+
+test("copy: the text is the browser's own, with only the formulas swapped", () => {
+  root.innerHTML = block(`<p>val ${inline("$&")} end</p>`);
+  enhance(root, [katexEnhancer(fakeKatex())]);
+  const toString = spyOn(Object.getPrototypeOf(document.getSelection()), "toString").mockImplementation(
+    () => "line one\nline  two \uE0000\uE001 \uE0009\uE001",
+  );
+  try {
+    const { data } = copyFrom(root, (r) => r.selectNodeContents(root));
+    expect(data["text/plain"]).toBe("line one\nline  two $$&$ \uE0009\uE001");
+  } finally {
+    toString.mockRestore();
+  }
+});
+
+test("copy: stopping one root leaves the other's math copy working", () => {
+  root.innerHTML = `<div>${block(inline("a"))}</div><div>${block(inline("b"))}</div>`;
+  const [a, b] = [...root.children] as HTMLElement[];
+  const stopA = enhance(a, [katexEnhancer(fakeKatex())]);
+  const stopB = enhance(b, [katexEnhancer(fakeKatex())]);
+  const copyB = () => copyFrom(b, (r) => r.selectNodeContents(b));
+  expect(copyB().data["text/plain"]).toBe("$b$");
+  stopA();
+  expect(copyB().data["text/plain"]).toBe("$b$");
+  stopB();
+  expect(copyB().prevented).toBe(false);
+});
+
 // ---- mermaid ----
+
+test("mermaid: a diagram cannot set its own CSS or draw outside its box", async () => {
+  root.innerHTML = block(fence("one"), "mermaid");
+  const lib = fakeMermaid();
+  enhance(root, [mermaidEnhancer(lib, { config: { secure: ["theme"] } })]);
+  await frames();
+  expect(lib.state.configs[0].secure).toEqual(expect.arrayContaining(["themeCSS", "fontFamily", "altFontFamily", "securityLevel", "theme"]));
+  const out = root.querySelector<HTMLElement>(".brook-mermaid-output")!;
+  expect(out.getAttribute("style")).toMatch(/contain:\s*paint\s*!important/);
+});
 
 parserTest("mermaid: loaded on first use, drawn once after close, strict by default", async () => {
   const lib = fakeMermaid();
@@ -332,7 +481,13 @@ parserTest("mermaid: loaded on first use, drawn once after close, strict by defa
   await frames();
   expect(loads).toBe(1);
   expect(lib.state.configs).toEqual([
-    { startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme: "dark" },
+    {
+      startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme: "dark",
+      secure: [
+        "secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges",
+        "themeCSS", "fontFamily", "altFontFamily",
+      ],
+    },
   ]);
   expect(lib.state.sources).toEqual(["graph TD; A-->B\n", "graph LR; C\n"]);
   expect(host.querySelectorAll(".brook-mermaid-block svg").length).toBe(2);
@@ -431,12 +586,27 @@ test("toCsv round-trips commas, quotes, line breaks and CJK", () => {
 
 test("the formula guard covers what a spreadsheet runs and leaves negative numbers alone", () => {
   const one = (cell: string) => parseCsv(toCsv([[cell]]))[0][0];
-  for (const bad of ['=HYPERLINK("http://x","y")', "+1+1", "-1+1", "-", "-A1", "@SUM(A1)", "\t=1", "\r=1", "\n=1", "＝1", "--1", "-1,2", "-%"]) {
+  for (const bad of ['=HYPERLINK("http://x","y")', "+1+1", "-1+1", "-", "-A1", "@SUM(A1)", "\t=1", "＝1", "--1", "-1,2", "-%"]) {
     expect(one(bad)).toBe("'" + bad);
   }
+  // The second line is guarded too: where the separator is `;` it can become a row.
+  expect(one("\r=1")).toBe("'\r'=1");
+  expect(one("\n=1")).toBe("'\n'=1");
   for (const fine of ["-3.5", "-12", "-1,234,567.8", "-1e-9", "-.5", "-4%", "3", "a=b", ""]) expect(one(fine)).toBe(fine);
   expect(toCsv([["=1"]], { formulaGuard: false })).toBe("=1");
   expect(toTsv([["=1", "a\tb"], ["c\nd", "-2"]])).toBe("'=1\ta b\nc d\t-2");
+});
+
+test("toTsv quotes a cell with quotes, so a reader that strips them finds no formula", () => {
+  expect(toTsv([['"=1+1"', "ok"], ['"open', "next"]])).toBe('"""=1+1"""\tok\n"""open"\tnext');
+});
+
+test("the guard also covers where a `;` locale would split a CSV cell", () => {
+  expect(toCsv([["x", "a;=1+1;b"]])).toBe(`x,"a;'=1+1;b"`);
+  expect(toCsv([["a\n=1+1"]])).toBe(`"a\n'=1+1"`);
+  expect(toCsv([["a\n- item\n- 1;-5"]])).toBe(`"a\n- item\n- 1;-5"`);
+  expect(toCsv([["a\n- 1+cmd|' /C calc'!A0"]])).toBe(`"a\n'- 1+cmd|' /C calc'!A0"`);
+  expect(toCsv([["a;=1"]], { formulaGuard: false })).toBe('"a;=1"');
 });
 
 parserTest("toMarkdownTable escapes pipes and line breaks, and parses back to the same cells", async () => {

@@ -443,7 +443,8 @@
    inline. `brook-enhanced` is on every such output, so it is the hook for styling
    them all. The font, sizes and colors belong to KaTeX and Mermaid. */
 .brook-md .brook-enhanced { max-width: 100%; }
-.brook-md .brook-math-output { display: inline; }
+/* As set inline: a box, so that it can clip and scroll, that sits on the baseline. */
+.brook-md .brook-math-output { display: inline-flex; }
 .brook-md .brook-math-output-display {
   display: block;
   overflow-x: auto;
