@@ -1,0 +1,129 @@
+import { test, expect, beforeAll } from "bun:test";
+import { GlobalWindow } from "happy-dom";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { BrookClient } from "../src/client";
+import { mountBrookMarkdown, type MountOptions } from "../src/dom";
+import { htmlToReact } from "../src/html-to-react";
+import type { Block, UrlTransform } from "../src/types";
+
+// Which attributes `urlTransform` reaches, and where. Every case runs through the
+// DOM renderer and the React walker, because a URL that only one of them covers
+// is a hole in the other.
+
+beforeAll(() => {
+  const win = new GlobalWindow();
+  const g = globalThis as Record<string, unknown>;
+  for (const k of ["document", "HTMLElement", "Element", "Node", "navigator"]) {
+    g[k] = (win as unknown as Record<string, unknown>)[k];
+  }
+});
+
+/** The slice of BrookClient the renderer reads, holding whatever a test sets. */
+function fakeClient(blocks: Block[] = []) {
+  let notify = () => {};
+  const client = {
+    getSnapshot: () => blocks,
+    subscribe: (fn: () => void) => {
+      notify = fn;
+      return () => {};
+    },
+    __noteRebuild() {},
+  } as unknown as BrookClient;
+  return {
+    client,
+    show(next: Block[]) {
+      blocks = next;
+      notify();
+    },
+  };
+}
+
+const block = (html: string, extra: Partial<Block> = {}): Block => ({
+  id: 1, kind: { type: "Paragraph" }, start: 0, end: html.length, html, open: false, speculative: false, ...extra,
+});
+
+function dom(blocks: Block[], options: MountOptions): HTMLElement {
+  const host = document.createElement("div");
+  mountBrookMarkdown(fakeClient(blocks).client, host, { batch: false, ...options });
+  return host;
+}
+
+const viaDom = (html: string, urlTransform: UrlTransform) =>
+  dom([block(html)], { urlTransform }).querySelector(".brook-block")!.innerHTML;
+const viaReact = (html: string, urlTransform: UrlTransform) =>
+  renderToStaticMarkup(<>{htmlToReact(html, {}, undefined, { urlTransform })}</>);
+const walkers = [["DOM", viaDom], ["React", viaReact]] as const;
+
+const blockEvil: UrlTransform = (url) => (url.includes("evil") ? "" : url);
+
+for (const [name, render] of walkers) {
+  test(`${name}: every attribute that makes a request goes through urlTransform`, () => {
+    const seen: string[] = [];
+    render(
+      '<p><a href="/a" ping="/p1 /p2">x</a><img src="/s" srcset="/s1 1x, /s2 2x">' +
+        '<video poster="/v"></video></p><table background="/bg"><tbody><tr><td>c</td></tr></tbody></table>',
+      (url, ctx) => {
+        seen.push(`${ctx.tag} ${ctx.attr} ${url}`);
+        return url;
+      },
+    );
+    expect(seen.sort()).toEqual(
+      [
+        "a href /a", "a src /p1", "a src /p2", "img src /s", "img src /s1", "img src /s2",
+        "video poster /v", "table src /bg",
+      ].sort(),
+    );
+  });
+
+  test(`${name}: a blocked srcset candidate is dropped and the rest kept`, () => {
+    const out = render('<img alt="i" srcset="https://evil.test/a 1x, /ok.png 2x, https://evil.test/b 3x">', blockEvil);
+    expect(out).toContain('srcset="/ok.png 2x"');
+    expect(out).not.toContain("evil");
+  });
+
+  test(`${name}: srcset, background and ping are removed when nothing survives`, () => {
+    const out = render(
+      '<img alt="i" srcset="https://evil.test/a 1x, https://evil.test/b 2x"><a href="/x" ping="https://evil.test/p">l</a>',
+      blockEvil,
+    );
+    expect(out).not.toContain("evil");
+    expect(out).not.toContain("srcset");
+    expect(out).not.toContain("ping");
+    expect(out).toContain('alt="i"');
+  });
+
+  // Splitting on "," would hand the transform "/w_1" and "evil.test/x 2x".
+  test(`${name}: srcset is split where the browser splits it`, () => {
+    const seen: string[] = [];
+    const out = render('<img srcset="/w_1,h_2/a.png 1x,https://evil.test/x, /last 100w">', (url) => {
+      seen.push(url);
+      return blockEvil(url, { tag: "img", attr: "src" });
+    });
+    expect(seen).toEqual(["/w_1,h_2/a.png", "https://evil.test/x", "/last"]);
+    expect(out).toContain('srcset="/w_1,h_2/a.png 1x, /last 100w"');
+  });
+
+  test(`${name}: a transform result cannot smuggle in a second srcset candidate`, () => {
+    const out = render('<img srcset="/a 1x">', () => "/p, https://evil.test/x 9x,");
+    expect(out).toContain('srcset="/p,%20https://evil.test/x%209x%2C 1x"');
+  });
+
+  test(`${name}: a dangerous scheme from the transform cannot enter a srcset`, () => {
+    expect(render('<img srcset="/a 1x">', () => "javascript:alert(1)")).not.toContain("javascript");
+  });
+
+  test(`${name}: no urlTransform, no change`, () => {
+    const html = '<p><img src="/s" srcset="https://evil.test/a 1x"></p>';
+    const plain = name === "DOM"
+      ? dom([block(html)], {}).querySelector(".brook-block")!.innerHTML
+      : renderToStaticMarkup(<>{htmlToReact(html, {})}</>);
+    expect(plain).toContain('srcset="https://evil.test/a 1x"');
+  });
+}
+
+test("a hostile srcset is parsed in linear time", () => {
+  const n = 200_000;
+  const started = performance.now();
+  viaReact(`<img srcset="/a ${"1".repeat(n)}z, /b${",".repeat(n)}c 1x, /d (${"(".repeat(n)}">`, () => `a${",".repeat(n)}b`);
+  expect(performance.now() - started).toBeLessThan(2000);
+});

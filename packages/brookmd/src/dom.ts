@@ -6,7 +6,7 @@ import { incView, newIncCode, paintIncCode, spliceHtml, spliceKeep, type IncCode
 import type { Align, Block, BlockComponentProps, BlockKindTag, ContainerData, Decorator, LinkClickInfo, ListData, RenderMetricsHook, TableData, UrlTransform } from "./types-core";
 import { blockProps, extractLang } from "./block-props";
 import { decorateSegments } from "./decorate";
-import { safeUrl } from "./url-safety";
+import { isTransformedUrlAttr, transformUrlAttr } from "./url-attrs";
 
 /**
  * Framework-neutral DOM renderer for a {@link BrookClient}. Mounts the streaming
@@ -409,6 +409,30 @@ export function mountBrookMarkdown(
       }
     : null;
   if (linkClickListener) root.addEventListener("click", linkClickListener);
+
+  // A document with no browsing context: elements parsed into it load nothing.
+  const inert = urlTransform ? document.implementation.createHTMLDocument("") : null;
+
+  /**
+   * Set `el`'s children from `html`, applying `decorators` and `urlTransform`.
+   * EVERY write of block html goes through here when either is set.
+   *
+   * With a `urlTransform` the html is parsed in the inert document, rewritten
+   * there, and only then moved into the page. Rewriting it in the live document
+   * would race the request the browser starts for the original URL.
+   *
+   * `outer` names the tags that enclose `html` inside its block (innermost first)
+   * when the caller renders the block piecewise.
+   */
+  function setHtml(el: Element, html: string, outer: readonly string[] = [], decorate = true): void {
+    const target = inert ? inert.createElement(el.tagName) : el;
+    target.innerHTML = html;
+    if (decorators && decorate) decorateDomSubtree(target, decorators, outer);
+    if (!inert) return;
+    applyUrlTransformDom(target, urlTransform!);
+    el.textContent = "";
+    while (target.firstChild) el.appendChild(document.adoptNode(target.firstChild));
+  }
 
   const mounted = new Map<number, MountedBlock>();
   let order: number[] = [];
@@ -825,14 +849,7 @@ export function mountBrookMarkdown(
         return node;
       }
     }
-    node.innerHTML = sanitize ? sanitize(b.html) : b.html;
-    // Post-render inline transforms: walk the just-built subtree's TEXT nodes for
-    // decorators and rewrite URL attributes for urlTransform. This runs on the
-    // trusted core HTML AFTER it is parsed into nodes — the same model as the
-    // React walker — so the security posture is unchanged (decorator output is a
-    // trusted, un-sanitized surface; urlTransform output is re-sanitized).
-    if (decorators) decorateDomSubtree(node, decorators);
-    if (urlTransform) applyUrlTransformDom(node, urlTransform);
+    setHtml(node, sanitize ? sanitize(b.html) : b.html);
     // Eligible for the prefix-append fast path only when no sanitizer rewrote the
     // html AND no inline transform mutated the subtree (the stored `html` must
     // equal the node's actual innerHTML source for the byte-faithful append). A
@@ -1594,8 +1611,8 @@ function alertTitleHtml(html: string): string {
 // ancestor set (the block's own elements, not the outer brook-block wrapper) so
 // `skipInside` behaves identically across the two renderers. Order is irrelevant
 // (the skip check is a membership test).
-function ancestorTags(node: Node, root: HTMLElement): string[] {
-  const out: string[] = [];
+function ancestorTags(node: Node, root: Element, outer: readonly string[]): string[] {
+  const out: string[] = [...outer];
   let p = node.parentNode as HTMLElement | null;
   while (p && p !== root) {
     if (p.tagName) out.push(p.tagName.toLowerCase());
@@ -1616,14 +1633,14 @@ function ancestorTags(node: Node, root: HTMLElement): string[] {
 // implementations (happy-dom) mishandle the bitmask and drop every text node.
 // Real browsers behave identically either way; this keeps the walk portable.
 const SHOW_ALL = 0xffffffff;
-function decorateDomSubtree(root: HTMLElement, decorators: Decorator[]): void {
+function decorateDomSubtree(root: Element, decorators: Decorator[], outer: readonly string[]): void {
   const walker = document.createTreeWalker(root, SHOW_ALL);
   const texts: Text[] = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (n.nodeType === 3) texts.push(n as Text);
   }
   for (const t of texts) {
-    const segs = decorateSegments(t.data, decorators, ancestorTags(t, root));
+    const segs = decorateSegments(t.data, decorators, ancestorTags(t, root, outer));
     if (segs === null) continue; // nothing matched — leave the text node untouched
     const frag = document.createDocumentFragment();
     for (const s of segs) {
@@ -1641,18 +1658,18 @@ function decorateDomSubtree(root: HTMLElement, decorators: Decorator[]): void {
   }
 }
 
-// Rewrite every `href`/`src`/`poster` in `root` through `urlTransform`,
-// re-sanitizing the OUTPUT so a buggy/hostile transform can't reach the DOM with
-// a dangerous scheme: `safeUrl(urlTransform(safeUrl(value)))`. O(1) per attr.
-function applyUrlTransformDom(root: HTMLElement, urlTransform: UrlTransform): void {
-  const els = root.querySelectorAll("[href],[src],[poster]");
-  const attrs: Array<"href" | "src" | "poster"> = ["href", "src", "poster"];
-  els.forEach((el) => {
-    for (const attr of attrs) {
-      if (!el.hasAttribute(attr)) continue;
-      const cur = el.getAttribute(attr) ?? "";
-      const next = safeUrl(urlTransform(safeUrl(cur), { tag: el.tagName.toLowerCase(), attr }));
-      el.setAttribute(attr, next);
+// Run every URL attribute in `root` through `urlTransform` (see url-attrs.ts for
+// which, and for the re-sanitizing). Walks attributes rather than selecting on
+// them: a CSS attribute selector does not match a namespaced `xlink:href`.
+function applyUrlTransformDom(root: Element, urlTransform: UrlTransform): void {
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    if (el.attributes.length === 0) continue;
+    const tag = el.tagName.toLowerCase();
+    for (const { name, value } of Array.from(el.attributes)) {
+      if (!isTransformedUrlAttr(tag, name.toLowerCase())) continue;
+      const next = transformUrlAttr(tag, name.toLowerCase(), value, urlTransform);
+      if (next === null) el.removeAttribute(name);
+      else if (next !== value) el.setAttribute(name, next);
     }
-  });
+  }
 }

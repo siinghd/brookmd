@@ -2,6 +2,7 @@ import { createElement, Fragment, type ComponentType, type ReactElement, type Re
 import type { Components } from "./types";
 import type { Decorator, UrlTransform } from "./types-core";
 import { decorateSegments } from "./decorate";
+import { isTransformedUrlAttr, transformUrlAttr } from "./url-attrs";
 import { decodeEntities, safeUrl } from "./url-safety";
 import { warnOnce } from "./warn";
 
@@ -304,15 +305,18 @@ function attrsToProps(
       continue;
     }
     // Neutralize dangerous-scheme URLs (javascript:, vbscript:, data:text/html).
-    // An opt-in `urlTransform` may rewrite href/src/poster — its OUTPUT is
-    // re-sanitized (`safeUrl(urlTransform(safeUrl(value)))`) so a buggy/hostile
+    // An opt-in `urlTransform` may rewrite every attribute that makes a request
+    // (see url-attrs.ts) — its OUTPUT is re-sanitized so a buggy/hostile
     // transform can't reintroduce a dangerous scheme that reaches the DOM.
+    if (urlTransform && typeof value === "string" && isTransformedUrlAttr(tag.toLowerCase(), lower)) {
+      const url = transformUrlAttr(tag.toLowerCase(), lower, value, urlTransform);
+      // React warns about an empty `src`, and an absent one shows the alt text
+      // just the same. An empty `href` is a real link to this page, so it stays.
+      if (url !== null && (url !== "" || lower === "href")) props[ATTR_MAP[lower] ?? name] = url;
+      continue;
+    }
     if (URL_ATTRS.has(lower) && typeof value === "string") {
-      let url = safeUrl(value);
-      if (urlTransform && (lower === "href" || lower === "src" || lower === "poster")) {
-        url = safeUrl(urlTransform(url, { tag: tag.toLowerCase(), attr: lower }));
-      }
-      props[ATTR_MAP[lower] ?? name] = url;
+      props[ATTR_MAP[lower] ?? name] = safeUrl(value);
       continue;
     }
     // A static checkbox carries `checked` with no handler; render it
@@ -526,7 +530,13 @@ export function htmlToReact(
   html: string,
   components: Components,
   childMemoMap?: Map<string, ReactNode>,
-  opts?: { decorators?: Decorator[]; urlTransform?: UrlTransform },
+  opts?: {
+    decorators?: Decorator[];
+    urlTransform?: UrlTransform;
+    /** Tags already enclosing `html`, when it is a fragment of a larger block, so
+     *  a decorator's `skipInside` sees the same chain as in a whole-block walk. */
+    ancestors?: readonly string[];
+  },
 ): ReactNode {
   // Build the walk context once (off when neither transform is supplied → the
   // text/URL branches behave byte-identically to before).
@@ -534,7 +544,8 @@ export function htmlToReact(
     opts && (opts.decorators || opts.urlTransform)
       ? { decorators: opts.decorators, urlTransform: opts.urlTransform }
       : undefined;
-  if (!childMemoMap) return nodesToReact(parseTrustedHtml(html), components, "", ctx, []);
+  const outer = opts?.ancestors ?? [];
+  if (!childMemoMap) return nodesToReact(parseTrustedHtml(html), components, "", ctx, [...outer]);
   const segs = topLevelSegments(html);
   // A block whose HTML is ONE top-level element can never produce a cache hit:
   // the key embeds the segment text, so every patch that grows the block writes
@@ -546,7 +557,7 @@ export function htmlToReact(
   // bounds entry COUNT, not bytes, so it does not save you: a long streamed table
   // grew peak RSS from 154 MB to 1.65 GB at 800 patches. Fall through to the
   // ordinary whole-block walk, which is what the no-childMemo path already does.
-  if (segs.length < 2) return nodesToReact(parseTrustedHtml(html), components, "", ctx, []);
+  if (segs.length < 2) return nodesToReact(parseTrustedHtml(html), components, "", ctx, [...outer]);
   const out: ReactNode[] = [];
   for (let idx = 0; idx < segs.length; idx++) {
     const seg = segs[idx];
@@ -560,8 +571,8 @@ export function htmlToReact(
       out.push(hit);
       continue;
     }
-    // Each top-level segment starts a fresh ancestor chain (its own root nodes).
-    const node = nodesToReact(parseTrustedHtml(seg), components, idx + ".", ctx, []);
+    // Each top-level segment starts its own ancestor chain (its own root nodes).
+    const node = nodesToReact(parseTrustedHtml(seg), components, idx + ".", ctx, [...outer]);
     childMemoMap.set(cacheKey, node);
     out.push(node);
   }
