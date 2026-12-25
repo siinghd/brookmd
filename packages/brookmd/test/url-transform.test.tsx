@@ -164,7 +164,7 @@ test("DOM: a string override is transformed and, for a component tag, decorated"
 });
 
 test("DOM: an element override is transformed, root included", () => {
-  const host = dom([think(EVIL_IMG)], {
+  const host = dom([think(EVIL_IMG + '<p><a href="https://evil.test/root">r</a></p>')], {
     urlTransform: blockEvil,
     components: {
       think: (p) => {
@@ -181,14 +181,59 @@ test("DOM: an element override is transformed, root included", () => {
 test("DOM: an element returned again on every patch is not transformed twice", () => {
   const el = document.createElement("a");
   el.setAttribute("href", "/x");
-  const { client, show } = fakeClient([think("<p>a</p>")]);
+  const { client, show } = fakeClient([think('<p><a href="/x">a</a></p>')]);
   mountBrookMarkdown(client, document.createElement("div"), {
     batch: false,
     urlTransform: (url) => `/proxy?u=${url}`,
     components: { think: () => el },
   });
-  show([think("<p>ab</p>")]);
+  show([think('<p><a href="/x">ab</a></p>')]);
   expect(el.getAttribute("href")).toBe("/proxy?u=/x");
+});
+
+// An override may already proxy what it shows, and it has links of its own. As in the
+// React renderer, only the document's URLs are the transform's business.
+const proxy = (url: string) => "https://proxy.app/?u=" + encodeURIComponent(url);
+const IMG = "https://img.test/a.png";
+const OWN = `<img src="/brand/logo.svg"><a href="/settings">s</a><img src="${proxy(IMG)}">`;
+const doc = `<p><img src="${IMG}" srcset="${IMG} 2x"></p>`;
+const shown = `<p><img src="${proxy(IMG)}" srcset="${proxy(IMG)} 2x"></p>`;
+
+test("DOM: urlTransform leaves the URLs an override writes itself", () => {
+  const asString = dom([think(doc)], {
+    urlTransform: proxy,
+    components: { think: (p) => `<aside>${OWN}${p.html}</aside>` },
+  });
+  expect(asString.querySelector("aside")!.innerHTML).toBe(OWN + shown);
+  const asElement = dom([think(doc)], {
+    urlTransform: proxy,
+    components: {
+      think: (p) => {
+        const aside = document.createElement("aside");
+        aside.innerHTML = OWN + p.html;
+        return aside;
+      },
+    },
+  });
+  expect(asElement.querySelector("aside")!.innerHTML).toBe(OWN + shown);
+});
+
+test("DOM: a URL an override takes from a component's attribute, or reads back resolved, is the document's", () => {
+  const card: Block = block(`<card image="https://evil.test/c.png"><p><a href="https://evil.test">x</a></p></card>`, {
+    kind: { type: "Component", data: { tag: "card", attrs: [["image", "https://evil.test/c.png"]] } },
+  });
+  const host = dom([card], {
+    urlTransform: blockEvil,
+    components: {
+      card: (p) => {
+        const el = document.createElement("div");
+        el.innerHTML = `<img src="${p.attrs!.image}"><a href="${new URL("https://evil.test").href}">x</a>`;
+        return el;
+      },
+    },
+  });
+  expect(host.innerHTML).toContain("<img");
+  expect(host.innerHTML).not.toContain("evil");
 });
 
 // ── keyed streaming paths ────────────────────────────────────────────────────

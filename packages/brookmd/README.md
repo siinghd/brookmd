@@ -2250,6 +2250,9 @@ renderer that takes `urlTransform`, `<BrookMarkdownStatic>` included.
 - **`unsafeHtml`.** URLs can hide in other places there: `<iframe srcdoc>`, an SVG
   `<animate>`, `<meta>` refresh, a form's `action`, scripts, CSS.
 - **The raw `html` string** given to a component override, and anything you fetch yourself.
+  In the DOM renderer (and Vue, Svelte, Solid and the element) the policy runs over what an
+  override returns, for each URL that also appears in the block's own HTML. A URL that the
+  override writes or builds itself is left alone.
 - **Mermaid diagrams**, whose links and images are drawn by Mermaid.
 - **Links that are clicked**, unless you set `links`. The user still decides, see
   [`onLinkClick`](#intercepting-link-clicks--onlinkclick).

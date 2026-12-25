@@ -52,10 +52,17 @@ export function transformUrlAttr(
     return kept.length > 0 ? kept.join(", ") : null;
   }
   if (URL_LISTS.has(attr)) {
-    const kept = value.split(/[\t\n\f\r ]+/).filter(Boolean).map((url) => listItem(run(url))).filter(Boolean);
+    const kept = urlsInAttr(attr, value).map((url) => listItem(run(url))).filter(Boolean);
     return kept.length > 0 ? kept.join(" ") : null;
   }
   return run(value);
+}
+
+/** The URLs that one attribute holds, as {@link transformUrlAttr} splits them. */
+export function urlsInAttr(attr: string, value: string): string[] {
+  if (attr === "srcset" || attr === "imagesrcset") return parseSrcset(value).map((c) => c.url);
+  if (URL_LISTS.has(attr)) return value.split(/[\t\n\f\r ]+/).filter(Boolean);
+  return [value];
 }
 
 /** A URL made safe to sit in a list of URLs, where whitespace and an

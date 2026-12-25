@@ -38,6 +38,9 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 - **`urlTransform` sees more URLs**: `srcset`, `background`, `ping`, `attributionsrc`, and
   the attributes and children given to component overrides. An image URL that becomes
   empty loses its `src`.
+  - The DOM renderer (also Vue, Svelte, Solid and the element) applies it to what an
+    override returns, for each URL that comes from the block's own HTML. URLs that your
+    override writes itself, or has already proxied, stay as they are.
 - **`<BrookMarkdownStatic>` highlights code** and uses the live renderer's code block
   markup, so a custom style on `.brook-block-codeblock` no longer matches there.
   `renderToString` output is unchanged.
