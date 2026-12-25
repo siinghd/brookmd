@@ -392,12 +392,13 @@ alone.
 | Attributes | |
 |---|---|
 | content | `markdown`, `src` |
-| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)* |
+| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)*, `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
 | config (tri-state) | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
 | config (lists) | `component-tags`, `allow-schemes` — comma- or space-separated |
 
 Properties (set them in JS, not as attributes): `client`, `components`,
-`sanitize`, `onLinkClick` *(since 0.30.0)*. Methods: `append()`, `finalize()`,
+`sanitize`, `decorators`, `urlTransform`, `onRenderMetrics`, `onLinkClick`
+*(since 0.30.0)*. Methods: `append()`, `finalize()`,
 `reset()`, `getClient()`. Config flags with no attribute of their own
 (`inlineComponentTags`, `htmlAllowlist`, `dropHtmlTags`, `blockData`) are set by
 assigning a caller-owned `client` you constructed with that config.
@@ -442,8 +443,9 @@ onBeforeUnmount(() => client.destroy());
 </template>
 ```
 
-Props: `client` (required), `components`, `sanitize`, `virtualize`,
-`stickToBottom`. There's also a `useBrookMarkdown` composable returning a
+Props: `client` or `content` (a markdown string, with `streaming`, `config` and
+`onError`), plus the [DOM renderer's options](#vanilla--any-framework--brookmddom). `id`,
+`role` and `aria-*` land on the wrapper `<div>`. There's also a `useBrookMarkdown` composable returning a
 `container` ref if you'd rather mount into your own element.
 
 **Already holding a growing string?** `useBrookMarkdownString` owns a client and
@@ -519,10 +521,10 @@ function Message(props: { text: string; streaming: boolean }) {
 }
 ```
 
-The Solid binding's mount/teardown logic is tested, but its JSX component shell
-has so far only been exercised through a real Solid (`vite-plugin-solid`) build
-in development, not in CI — treat it as the newest of the bindings and file an
-issue if your Solid setup trips on it. The component is a thin `ref`'d `<div>`;
+The component is tested on Solid's client runtime, but a real Solid
+(`vite-plugin-solid`) build has only been exercised in development, not in CI —
+treat it as the newest of the bindings and file an issue if your Solid setup
+trips on it. The component is a thin `ref`'d `<div>`;
 if you hit a transform edge, `mountBrookMarkdown` from `brookmd/dom` inside
 `onMount`/`onCleanup` is the zero-surprise fallback.
 
@@ -1198,7 +1200,8 @@ const decorators = [
   `Node` or string.
 
 `urlTransform?: (url, { tag, attr }) => string` rewrites `href`/`src`/`poster`
-URLs as blocks render (proxy images, add UTM params). Its output is re-sanitized
+URLs, and `srcset`, `background` and `ping` ones as `attr: "src"`, as blocks
+render (proxy images, add UTM params). Its output is re-sanitized
 (`safeUrl(urlTransform(safeUrl(value)))`), so a buggy transform can never emit a
 `javascript:` / `data:text/html` URL. Hoist/memoize it for the same reason as
 `decorators`.
@@ -2956,13 +2959,14 @@ default-on flag.
 | Content | `markdown`, `src` |
 | Lists | `component-tags`, `allow-schemes` |
 | Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
-| Renderer flags (**since 0.30.0**) | `stick-to-bottom`, `virtualize` |
+| Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
 `drop-html-tags` or `block-data`; drive those with a caller-owned client.
 
 **Properties** (objects and functions cannot be attributes): `client`,
-`components`, `sanitize`, `onLinkClick` (**since 0.30.0**).
+`components`, `sanitize`, `decorators`, `urlTransform`, `onRenderMetrics`,
+`onLinkClick` (**since 0.30.0**).
 **Methods:** `append(chunk)`, `finalize()`, `reset()`, `getClient()`.
 
 A self-owned element (`src` / `markdown` / inline text / `append()`) destroys its
@@ -2989,13 +2993,14 @@ const client = new BrookClient();
 </template>
 ```
 
-Component props: `client` (required), `components`, `sanitize`, `virtualize`,
-`stickToBottom`, `onLinkClick` (**since 0.30.0**) — only these reach the mount.
+Component props: `client` or `content` (with `streaming`, `config`, `onError`),
+plus every mount option except `id`, `role`, `ariaLive` and `ariaAtomic`, which
+stay on the wrapper `<div>`. `className` goes to the inner `.brook-md` root.
 
 - `useBrookMarkdown(getOpts)` → `{ container }`; bind it as the `ref` of the
   element to fill. `getOpts` must read fields lazily so the watcher sees live
-  identities; the six watched identities are `client`, `components`, `sanitize`,
-  `virtualize`, `stickToBottom`, `onLinkClick`.
+  identities. A change to `client` or any option remounts, except `onLinkClick`
+  and `onRenderMetrics`, which may be inline functions.
 - `useBrookMarkdownString(getContent, getOptions?)` → the owned client
   (destroyed on unmount). `setContent` runs only in `onMounted` and a
   non-immediate `watch`, so nothing spawns a worker during SSR.
@@ -3018,8 +3023,8 @@ Component props: `client` (required), `components`, `sanitize`, `virtualize`,
 
 Plain `.ts` actions — no `.svelte` compile step, so `use:` works unchanged in 4
 and 5. `brookMarkdown` owns only the mount; the caller owns the client. It
-remounts only when `client` / `components` / `sanitize` / `virtualize` /
-`stickToBottom` / `onLinkClick` actually change identity.
+takes every mount option and remounts only when `client` or an option actually
+changes identity; `onLinkClick` and `onRenderMetrics` never cause one.
 
 `brookMarkdownString(node, { content, streaming?, config?, ...mountOptions })`
 OWNS its client (constructed once from `config`, destroyed on teardown) and
@@ -3039,9 +3044,9 @@ import { BrookMarkdown } from "brookmd/solid";
 <BrookMarkdown client={client} class="chat" stickToBottom />;
 ```
 
-`BrookMarkdownProps extends MountOptions` plus `client`, `class`, `style`, but
-only `components`, `sanitize`, `virtualize`, `stickToBottom`, `onLinkClick`
-(**since 0.30.0**), `highlightCode` and `batch` are forwarded to the mount.
+`BrookMarkdownProps extends MountOptions` plus `client` or `content` (with
+`streaming`, `config`, `onError`), `class` and `style`. Every mount option is
+forwarded, and a change to one, or to `client`, remounts.
 `BrookMarkdown` returns `undefined` when `document` is undefined, so SSR is safe.
 
 Also: `mountSolid`, `setupTailBlockId`, `createTailBlockId`,

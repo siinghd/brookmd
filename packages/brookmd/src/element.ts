@@ -1,6 +1,12 @@
 import { BrookClient } from "./client";
-import { mountBrookMarkdown, type DomComponents, type LinkClickInfo, type MountHandle } from "./dom";
-import type { ParserConfig } from "./types-core";
+import {
+  mountBrookMarkdown,
+  type DomComponents,
+  type LinkClickInfo,
+  type MountHandle,
+  type MountOptions,
+} from "./dom";
+import type { Decorator, ParserConfig, RenderMetricsHook, UrlTransform } from "./types-core";
 
 /**
  * `<brook-markdown>` custom element — thin lifecycle glue over
@@ -55,10 +61,65 @@ const CONFIG_ATTRS = [
 // `components` / `sanitize` setters do — instead of rebuilding the client. That
 // also means they are honoured alongside a caller-owned client: no ParserConfig
 // is touched, so the "config is immutable per stream" warning does not apply.
-const MOUNT_ATTRS = ["stick-to-bottom", "virtualize"];
+const MOUNT_ATTRS = [
+  "stick-to-bottom",
+  "virtualize",
+  "highlight-code",
+  "streaming-highlight",
+  "batch",
+  "morph-open-blocks",
+];
+
+/** `streaming-highlight` is tri-state like the rest, plus the two mode names. */
+function parseStreamingHighlight(value: string | null): MountOptions["streamingHighlight"] {
+  return value === "wavefront" || value === "eager" ? value : parseTriBool(value);
+}
 
 /** The `onLinkClick` handler shape, mirroring `MountOptions.onLinkClick`. */
 export type LinkClickHandler = (event: MouseEvent, link: LinkClickInfo) => void;
+
+/**
+ * An upgraded `<brook-markdown>`. `document.querySelector("brook-markdown")`
+ * returns this type once `brookmd/element` is imported; under a custom tag name,
+ * name it yourself: `querySelector<BrookMarkdownElement>("my-markdown")`.
+ *
+ * `id`, `class`, `role`, `aria-live` and `aria-atomic` are ordinary attributes of
+ * the element. They are not repeated on the `.brook-md` root inside it, where a
+ * second live region would make a screen reader read everything twice.
+ */
+export interface BrookMarkdownElement extends HTMLElement {
+  /** A client you own, or the one the element made for itself. */
+  client: BrookClient | null;
+  components: DomComponents | undefined;
+  sanitize: ((html: string) => string) | undefined;
+  decorators: Decorator[] | undefined;
+  /** See `createUrlPolicy` for one that limits where images load from. */
+  urlTransform: UrlTransform | undefined;
+  onLinkClick: LinkClickHandler | undefined;
+  onRenderMetrics: RenderMetricsHook | undefined;
+  /** Add markdown to the element's own stream, creating it if needed. */
+  append(chunk: string): void;
+  finalize(): void;
+  reset(): void;
+  getClient(): BrookClient | null;
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "brook-markdown": BrookMarkdownElement;
+  }
+}
+
+/** Properties a framework may set before the element is upgraded. */
+const UPGRADED_PROPERTIES = [
+  "client",
+  "components",
+  "sanitize",
+  "decorators",
+  "urlTransform",
+  "onLinkClick",
+  "onRenderMetrics",
+] as const;
 
 export function defineBrookMarkdown(tag = "brook-markdown"): void {
   // SSR-safe: no custom-element registry => nothing to define.
@@ -69,7 +130,7 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
   // The class is defined lazily INSIDE the function: at module-evaluation time
   // `HTMLElement` may not exist (SSR / pre-DOM). Referencing it only after the
   // guards above keeps the module import side-effect-free.
-  class BrookMarkdownElement extends HTMLElement {
+  class BrookMarkdownElementImpl extends HTMLElement implements BrookMarkdownElement {
     static get observedAttributes(): string[] {
       return ["markdown", "src", "component-tags", "allow-schemes", ...MOUNT_ATTRS, ...CONFIG_ATTRS];
     }
@@ -78,7 +139,10 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
     #ownsClient = false;
     #components: DomComponents | undefined = undefined;
     #sanitize: ((html: string) => string) | undefined = undefined;
+    #decorators: Decorator[] | undefined = undefined;
+    #urlTransform: UrlTransform | undefined = undefined;
     #onLinkClick: LinkClickHandler | undefined = undefined;
+    #onRenderMetrics: RenderMetricsHook | undefined = undefined;
     #handle: MountHandle | null = null;
     #connected = false;
     // In-flight `src` fetch supersession. A self-owned client is REUSED across
@@ -123,13 +187,43 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
       if (this.#connected) this.#remount();
     }
 
+    get decorators(): Decorator[] | undefined {
+      return this.#decorators;
+    }
+    set decorators(value: Decorator[] | undefined) {
+      if (value === this.#decorators) return; // no-op re-assign: don't remount
+      this.#decorators = value;
+      if (this.#connected) this.#remount();
+    }
+
+    get urlTransform(): UrlTransform | undefined {
+      return this.#urlTransform;
+    }
+    set urlTransform(value: UrlTransform | undefined) {
+      if (value === this.#urlTransform) return; // no-op re-assign: don't remount
+      this.#urlTransform = value;
+      if (this.#connected) this.#remount();
+    }
+
+    // The mount calls these two through the element, so swapping one function for
+    // another (a framework re-assigning an inline handler) needs no remount. Only
+    // adding or removing one does: the renderer decides at mount whether to listen.
     get onLinkClick(): LinkClickHandler | undefined {
       return this.#onLinkClick;
     }
     set onLinkClick(value: LinkClickHandler | undefined) {
-      if (value === this.#onLinkClick) return; // no-op re-assign: don't remount
+      const toggled = !value !== !this.#onLinkClick;
       this.#onLinkClick = value;
-      if (this.#connected) this.#remount();
+      if (toggled && this.#connected) this.#remount();
+    }
+
+    get onRenderMetrics(): RenderMetricsHook | undefined {
+      return this.#onRenderMetrics;
+    }
+    set onRenderMetrics(value: RenderMetricsHook | undefined) {
+      const toggled = !value !== !this.#onRenderMetrics;
+      this.#onRenderMetrics = value;
+      if (toggled && this.#connected) this.#remount();
     }
 
     // --- Self-owned-client methods -------------------------------------------
@@ -167,14 +261,10 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
       if (this.#connected) return;
       this.#connected = true;
 
-      // Property-upgrade dance: a framework may set `el.client`/`components`/
-      // `sanitize`/`onLinkClick` BEFORE the element is upgraded, leaving an own
-      // data property that shadows the accessor. Capture, delete, re-assign
-      // through the setter.
-      this.#upgradeProperty("client");
-      this.#upgradeProperty("components");
-      this.#upgradeProperty("sanitize");
-      this.#upgradeProperty("onLinkClick");
+      // Property-upgrade dance: a framework may set `el.client` and friends BEFORE
+      // the element is upgraded, leaving an own data property that shadows the
+      // accessor. Capture, delete, re-assign through the setter.
+      for (const prop of UPGRADED_PROPERTIES) this.#upgradeProperty(prop);
 
       // Mount synchronously if we already have a client (caller-owned, or one a
       // pre-connect append() created). append/finalize are postMessage and the
@@ -208,7 +298,7 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
       }
 
       if (MOUNT_ATTRS.includes(name)) {
-        // Renderer-only option (`stick-to-bottom` / `virtualize`): remount
+        // Renderer-only option (`stick-to-bottom`, `highlight-code`, …): remount
         // against the new value, exactly as the `components` / `sanitize`
         // setters do. No client rebuild — ParserConfig is untouched — so this
         // applies to a caller-owned client too.
@@ -250,7 +340,7 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
 
     // --- Internals -----------------------------------------------------------
 
-    #upgradeProperty(prop: "client" | "components" | "sanitize" | "onLinkClick"): void {
+    #upgradeProperty(prop: (typeof UPGRADED_PROPERTIES)[number]): void {
       if (Object.prototype.hasOwnProperty.call(this, prop)) {
         const value = (this as unknown as Record<string, unknown>)[prop];
         delete (this as unknown as Record<string, unknown>)[prop];
@@ -324,11 +414,18 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
       this.#handle = mountBrookMarkdown(this.#client, this, {
         components: this.#components,
         sanitize: this.#sanitize,
-        onLinkClick: this.#onLinkClick,
+        decorators: this.#decorators,
+        urlTransform: this.#urlTransform,
+        onLinkClick: this.#onLinkClick && ((event, link) => this.#onLinkClick?.(event, link)),
+        onRenderMetrics: this.#onRenderMetrics && ((id, metrics) => this.#onRenderMetrics?.(id, metrics)),
         // Renderer options read fresh on every mount (MOUNT_ATTRS remounts on a
         // change); `undefined` = absent = the renderer's own default.
         stickToBottom: parseTriBool(this.getAttribute("stick-to-bottom")),
         virtualize: parseTriBool(this.getAttribute("virtualize")),
+        highlightCode: parseTriBool(this.getAttribute("highlight-code")),
+        streamingHighlight: parseStreamingHighlight(this.getAttribute("streaming-highlight")),
+        batch: parseTriBool(this.getAttribute("batch")),
+        morphOpenBlocks: parseTriBool(this.getAttribute("morph-open-blocks")),
       });
     }
 
@@ -461,5 +558,5 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
     }
   }
 
-  customElements.define(tag, BrookMarkdownElement);
+  customElements.define(tag, BrookMarkdownElementImpl);
 }

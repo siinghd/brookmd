@@ -5,6 +5,7 @@ import { BrookClient, __resetDefaultPool } from "../src/client";
 import { configureParser } from "../src/configure-parser";
 import * as dom from "../src/dom";
 import type { MountOptions } from "../src/dom";
+import { defineBrookMarkdown } from "../src/element";
 import { mountSolid } from "../src/solid";
 import { brookMarkdown, brookMarkdownString } from "../src/svelte";
 import type { Block, FromWorker, ToWorker, WorkerLike } from "../src/types";
@@ -30,11 +31,13 @@ beforeAll(async () => {
   for (const k of [
     "document", "HTMLElement", "Element", "Node", "Text", "Comment", "DocumentFragment",
     "ShadowRoot", "SVGElement", "MathMLElement", "MouseEvent", "navigator",
+    "customElements",
   ]) {
     g[k] = (win as unknown as Record<string, unknown>)[k];
   }
   g.requestAnimationFrame = (cb: FrameRequestCallback) => (cb(0), 0); // see vue.test.ts
   g.cancelAnimationFrame = () => {};
+  defineBrookMarkdown();
   vue = await import("vue");
   adapter = await import("../src/vue");
   if (existsSync(wasmUrl)) {
@@ -113,6 +116,30 @@ const bindings: Record<string, (props: Props) => Mounted> = {
       unmount: () => cleanups.forEach((fn) => fn()),
     };
   },
+  Element(initial) {
+    const host = document.createElement("brook-markdown");
+    const props = { ...initial };
+    // What a framework does with an element: a property where there is one, else
+    // an attribute.
+    const assign = (key: string, value: unknown) => {
+      if (key in host) (host as unknown as Props)[key] = value;
+      else {
+        const name = key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+        if (value === undefined) host.removeAttribute(name);
+        else host.setAttribute(name, String(value));
+      }
+    };
+    for (const key of Object.keys(props)) assign(key, props[key]);
+    document.body.appendChild(host);
+    return {
+      host,
+      set(next) {
+        for (const key of Object.keys(props)) if (!(key in next)) assign(key, undefined);
+        for (const key of Object.keys(next)) assign(key, next[key]);
+      },
+      unmount: () => host.remove(),
+    };
+  },
   Svelte(initial) {
     const host = document.createElement("div");
     const run = (initial.client ? brookMarkdown : brookMarkdownString) as typeof brookMarkdown;
@@ -142,8 +169,11 @@ const SAMPLES: Required<Omit<MountOptions, "__fullRebuild">> = {
   onRenderMetrics: () => {},
 };
 
-/** Options Vue leaves on its wrapper as attributes. */
-const VUE_WRAPPER = new Set(["id", "role", "ariaLive", "ariaAtomic"]);
+/** Options that are attributes of the wrapper / host element instead. */
+const ON_HOST: Record<string, string[]> = {
+  Vue: ["id", "role", "ariaLive", "ariaAtomic"],
+  Element: ["id", "role", "ariaLive", "ariaAtomic", "className"],
+};
 
 test("MOUNT_OPTION_KEYS and the samples list the same options", () => {
   expect([...dom.MOUNT_OPTION_KEYS].sort()).toEqual(Object.keys(SAMPLES).sort() as never);
@@ -158,7 +188,10 @@ for (const [name, mount] of Object.entries(bindings)) {
         const m = mount({ ...SAMPLES, client });
         const received = spy.mock.calls[0][2]!;
         for (const key of dom.MOUNT_OPTION_KEYS) {
-          if (name === "Vue" && VUE_WRAPPER.has(key)) continue;
+          if (ON_HOST[name]?.includes(key)) {
+            expect(received[key]).toBeUndefined();
+            continue;
+          }
           if (key === "onLinkClick" || key === "onRenderMetrics") expect(typeof received[key]).toBe("function");
           else expect(`${key}: ${received[key] === SAMPLES[key]}`).toBe(`${key}: true`);
         }
@@ -180,11 +213,15 @@ for (const [name, mount] of Object.entries(bindings)) {
         className: "mine",
         role: "log",
         "aria-live": "polite",
-        ...(name === "Vue" ? {} : { ariaLive: "polite" }),
+        ...(ON_HOST[name] ? {} : { ariaLive: "polite" }),
       });
       expect(m.host.textContent).toBe("up [five] today");
-      expect(m.host.querySelector(".brook-md")!.className).toBe("brook-md mine");
-      expect(m.host.querySelectorAll('[role="log"][aria-live="polite"]').length).toBe(1);
+      const page = document.createElement("div");
+      page.innerHTML = m.host.outerHTML;
+      expect(page.querySelectorAll(".mine").length).toBe(1);
+      // One live region: a second, nested one would be announced as well.
+      expect(page.querySelectorAll('[role="log"][aria-live="polite"]').length).toBe(1);
+      expect(page.querySelectorAll("[aria-live]").length).toBe(1);
       expect(m.host.innerHTML).not.toContain("[object Object]");
       m.unmount();
     });
@@ -211,10 +248,13 @@ for (const [name, mount] of Object.entries(bindings)) {
         await m.set({ client, components: {} });
         await m.set({ client, components: {} });
         expect(m.host.querySelector(".brook-md")).not.toBe(root);
+        // The element is assigned to, not re-rendered, so it has no such trap.
+        if (name === "Element") return m.unmount();
         expect(warn.mock.calls.length).toBe(1);
         expect(String(warn.mock.calls[0][0])).toContain("`components` option changed identity");
-        await m.set({ client, components: {}, highlightCode: false, className: "x" });
-        expect(m.host.querySelector(".brook-md")!.className).toBe("brook-md x");
+        const before = m.host.querySelector(".brook-md");
+        await m.set({ client, components: {}, highlightCode: false });
+        expect(m.host.querySelector(".brook-md")).not.toBe(before);
         expect(warn.mock.calls.length).toBe(1);
         m.unmount();
       } finally {

@@ -1,6 +1,7 @@
 import { test, expect, beforeAll, spyOn } from "bun:test";
 import { GlobalWindow } from "happy-dom";
 import { BrookClient, BrookPool, __resetDefaultPool } from "../src/client";
+import * as dom from "../src/dom";
 import { defineBrookMarkdown, parseTriBool } from "../src/element";
 import type { Block, FromWorker, LinkClickInfo, ToWorker, WorkerLike } from "../src/types";
 
@@ -531,4 +532,43 @@ test("the .onLinkClick property is forwarded to the mount and fires on a link cl
   expect(calls.length).toBe(1); // the replaced handler is gone
 
   el.remove();
+});
+
+test("streaming-highlight takes the flag values and the two mode names", () => {
+  const spy = spyOn(dom, "mountBrookMarkdown");
+  try {
+    const { client } = makeExternalClient();
+    const el = document.createElement("brook-markdown");
+    el.client = client;
+    document.body.appendChild(el);
+    for (const value of ["eager", "wavefront", "false", ""]) el.setAttribute("streaming-highlight", value);
+    expect(spy.mock.calls.map((c) => c[2]!.streamingHighlight)).toEqual([undefined, "eager", "wavefront", false, true]);
+    el.remove();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("properties set before the upgrade are picked up on connect", () => {
+  const { client, worker } = makeExternalClient();
+  const el = document.createElement("brook-markdown");
+  const own = {
+    client,
+    decorators: [{ match: "5%", replace: () => "[five]" }],
+    urlTransform: () => "/safe",
+  };
+  for (const [key, value] of Object.entries(own)) {
+    Object.defineProperty(el, key, { value, writable: true, configurable: true, enumerable: true });
+  }
+  document.body.appendChild(el);
+  client.append("");
+  worker().fire(patch([para(1, '<p>5% <a href="https://evil.test/">x</a></p>')], [], 1));
+  expect(el.querySelector(".brook-block")!.innerHTML).toBe('<p>[five] <a href="/safe">x</a></p>');
+  el.remove();
+});
+
+test("querySelector is typed once brookmd/element is imported", () => {
+  // A compile-time check; `typecheck:test` is what fails if the typing goes.
+  const typed = (root: Document): BrookClient | null => root.querySelector("brook-markdown")!.client;
+  expect(typeof typed).toBe("function");
 });

@@ -382,12 +382,13 @@ alone.
 | Attributes | |
 |---|---|
 | content | `markdown`, `src` |
-| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)* |
+| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)*, `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
 | config (tri-state) | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
 | config (lists) | `component-tags`, `allow-schemes` — comma- or space-separated |
 
 Properties (set them in JS, not as attributes): `client`, `components`,
-`sanitize`, `onLinkClick` *(since 0.30.0)*. Methods: `append()`, `finalize()`,
+`sanitize`, `decorators`, `urlTransform`, `onRenderMetrics`, `onLinkClick`
+*(since 0.30.0)*. Methods: `append()`, `finalize()`,
 `reset()`, `getClient()`. Config flags with no attribute of their own
 (`inlineComponentTags`, `htmlAllowlist`, `dropHtmlTags`, `blockData`) are set by
 assigning a caller-owned `client` you constructed with that config.
@@ -1189,7 +1190,8 @@ const decorators = [
   `Node` or string.
 
 `urlTransform?: (url, { tag, attr }) => string` rewrites `href`/`src`/`poster`
-URLs as blocks render (proxy images, add UTM params). Its output is re-sanitized
+URLs, and `srcset`, `background` and `ping` ones as `attr: "src"`, as blocks
+render (proxy images, add UTM params). Its output is re-sanitized
 (`safeUrl(urlTransform(safeUrl(value)))`), so a buggy transform can never emit a
 `javascript:` / `data:text/html` URL. Hoist/memoize it for the same reason as
 `decorators`.

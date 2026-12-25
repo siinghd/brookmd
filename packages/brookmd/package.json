@@ -14,6 +14,7 @@
     "./server/react": { "types": "./dist/server-react.d.ts", "import": "./dist/server-react.js", "default": "./dist/server-react.js" },
     "./dom": { "types": "./dist/dom.d.ts", "import": "./dist/dom.js", "default": "./dist/dom.js" },
     "./element": { "types": "./dist/element.d.ts", "import": "./dist/element.js", "default": "./dist/element.js" },
+    "./element/jsx": { "types": "./dist/element-jsx.d.ts", "import": "./dist/element-jsx.js", "default": "./dist/element-jsx.js" },
     "./vue": { "types": "./dist/vue.d.ts", "import": "./dist/vue.js", "default": "./dist/vue.js" },
     "./svelte": { "types": "./dist/svelte.d.ts", "import": "./dist/svelte.js", "default": "./dist/svelte.js" },
     "./solid": { "types": "./dist/solid.d.ts", "import": "./dist/solid.js", "default": "./dist/solid.js" },

@@ -106,13 +106,14 @@ default-on flag.
 | Content | `markdown`, `src` |
 | Lists | `component-tags`, `allow-schemes` |
 | Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
-| Renderer flags (**since 0.30.0**) | `stick-to-bottom`, `virtualize` |
+| Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
 `drop-html-tags` or `block-data`; drive those with a caller-owned client.
 
 **Properties** (objects and functions cannot be attributes): `client`,
-`components`, `sanitize`, `onLinkClick` (**since 0.30.0**).
+`components`, `sanitize`, `decorators`, `urlTransform`, `onRenderMetrics`,
+`onLinkClick` (**since 0.30.0**).
 **Methods:** `append(chunk)`, `finalize()`, `reset()`, `getClient()`.
 
 A self-owned element (`src` / `markdown` / inline text / `append()`) destroys its
