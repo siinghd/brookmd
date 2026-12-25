@@ -11,7 +11,7 @@ use crate::blocks::{
     TableCell, TableData,
 };
 use crate::inline::{
-    inline_html_streams_to_eof, match_inline_html, render_inline, render_inline_para,
+    inline_html_streams_to_eof, match_inline_html, render_inline, render_inline_para, Lookahead,
     sanitize_html_token, SanitizedTag,
 };
 use crate::scanner::{
@@ -2398,6 +2398,7 @@ pub(crate) fn fold_block_html(
     #[cfg(feature = "perf_counters")]
     crate::perf::add_render(slice.len() - from);
     let bytes = slice.as_bytes();
+    let ahead = Lookahead::default();
     let mut pos = from;
     while pos < bytes.len() {
         let Some(rel) = bytes[pos..].iter().position(|&b| b == b'<') else {
@@ -2406,8 +2407,8 @@ pub(crate) fn fold_block_html(
         };
         let lt = pos + rel;
         escape_html(slice.get(pos..lt).unwrap_or(""), out);
-        let Some(consumed) = match_inline_html(bytes, lt) else {
-            if inline_html_streams_to_eof(bytes, lt) {
+        let Some(consumed) = match_inline_html(bytes, lt, &ahead) else {
+            if inline_html_streams_to_eof(bytes, lt, &ahead) {
                 return lt; // still streaming — the caller owns the partial
             }
             out.push_str("&lt;"); // broken forever (`a < b`): literal text

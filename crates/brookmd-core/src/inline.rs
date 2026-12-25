@@ -416,6 +416,9 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
     // Lazily-built index over the slice's `$` runs, shared by every
     // `try_dollar_math` probe in this render (see [`DollarIndex`]).
     let mut dollar_idx: Option<DollarIndex> = None;
+    // The other forward searches this render would otherwise repeat.
+    let ahead = Lookahead::default();
+    let mut urls = UrlScan::default();
 
     while pos < bytes.len() {
         if track && (is_boundary(bytes, pos) || opts.cjk_friendly && unspaced_boundary(bytes, pos)) {
@@ -431,7 +434,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
             let after_cjk =
                 || opts.cjk_friendly && !opts.in_link && cjk::url_may_follow(&input[..pos]);
             if starts_url(bytes[pos]) && (boundary || after_cjk()) {
-                if let Some(consumed) = try_ext_autolink(bytes, pos, opts.cjk_friendly, out) {
+                if let Some(consumed) = try_ext_autolink(bytes, pos, opts.cjk_friendly, &mut urls, out) {
                     pos = consumed;
                     continue;
                 }
@@ -440,7 +443,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 && (bytes[pos].is_ascii_alphanumeric()
                     || matches!(bytes[pos], b'.' | b'_' | b'+' | b'-'))
             {
-                if let Some(consumed) = try_ext_email(bytes, pos, out) {
+                if let Some(consumed) = try_ext_email(bytes, pos, &mut urls, out) {
                     pos = consumed;
                     continue;
                 }
@@ -453,7 +456,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
             // escapable; if there's no matching closer we fall back to the
             // escape behavior (a literal `(` / `[`).
             b'\\' if opts.gfm_math && bytes.get(pos + 1) == Some(&b'(') => {
-                match try_math_delim(bytes, pos, b"\\(", b"\\)", false, open_tail, out) {
+                match try_math_delim(bytes, pos, false, open_tail, &ahead, out) {
                     Some(end) => {
                         // Settled `\(…\)` OR (open_tail only) a speculative open
                         // inline-math span whose `\)` hasn't streamed yet. The
@@ -474,7 +477,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 }
             }
             b'\\' if opts.gfm_math && bytes.get(pos + 1) == Some(&b'[') => {
-                match try_math_delim(bytes, pos, b"\\[", b"\\]", true, open_tail, out) {
+                match try_math_delim(bytes, pos, true, open_tail, &ahead, out) {
                     Some(end) => {
                         // Settled `\[…\]` OR (open_tail only) a speculative open
                         // display-math span whose `\]` hasn't streamed yet. The
@@ -579,11 +582,11 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                             pos += 1;
                         }
                         InlineComp::NotComponent => {
-                            if let Some(consumed) = try_inline_html(bytes, pos, opts, out) {
+                            if let Some(consumed) = try_inline_html(bytes, pos, opts, &ahead, out) {
                                 pos = consumed;
                             } else if open_tail
                                 && (opts.html_sanitize || opts.unsafe_html)
-                                && inline_html_streams_to_eof(bytes, pos)
+                                && inline_html_streams_to_eof(bytes, pos, &ahead)
                             {
                                 // A raw-HTML token / autolink still streaming to
                                 // EOF (`<a href="https://…` with no `>` yet, a
@@ -616,7 +619,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 }
             }
             b'!' if pos + 1 < bytes.len() && bytes[pos + 1] == b'[' => {
-                if let Some(consumed) = try_image(bytes, pos, opts, out) {
+                if let Some(consumed) = try_image(bytes, pos, opts, &ahead, out) {
                     pos = consumed;
                 } else {
                     out.push('!');
@@ -641,7 +644,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                         pos = consumed;
                     } else if open_tail
                         && !opts.in_link
-                        && speculative_link_tail(bytes, pos, opts, out).is_some()
+                        && speculative_link_tail(bytes, pos, opts, &ahead, out).is_some()
                     {
                         // Speculative open-tail link: a link still streaming to
                         // EOF — open label `[Earnings Ca`, `]` at EOF, ref name
@@ -656,7 +659,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                             unstable = pos;
                         }
                         pos = bytes.len();
-                    } else if let Some(consumed) = try_link(bytes, pos, opts, out) {
+                    } else if let Some(consumed) = try_link(bytes, pos, opts, &ahead, out) {
                         // Settled: an inline `[text](url)` or a reference resolved
                         // via `opts.refs`. (Safe to treat resolved refs as settled
                         // because an *open paragraph* — the only block this cache
@@ -695,12 +698,20 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                         pos = end;
                     }
                     literal => {
+                        // Four or more `$` in a row open nothing, so the literals up
+                        // to the last three go out together: one at a time, each would
+                        // read the rest of the run again.
+                        let run = bytes[pos..].iter().take_while(|&&b| b == b'$').count();
+                        let count = run.saturating_sub(3).max(1);
                         let assumed = pass == Pass::TrackPastDollar && pos == 0;
-                        if literal == DollarMath::Undecided && !assumed && track && pos < unstable {
-                            unstable = pos; // a later `$` could form inline math
+                        let first = pos + usize::from(assumed);
+                        if literal == DollarMath::Undecided && first < pos + count && track && first < unstable {
+                            unstable = first; // a later `$` could form inline math
                         }
-                        out.push('$');
-                        pos += 1;
+                        for _ in 0..count {
+                            out.push('$');
+                        }
+                        pos += count;
                     }
                 }
             }
@@ -821,103 +832,161 @@ fn ext_autolink_boundary(bytes: &[u8], pos: usize) -> bool {
     pos == 0 || matches!(bytes[pos - 1], b' ' | b'\t' | b'\n' | b'\r' | b'*' | b'_' | b'~' | b'(')
 }
 
+/// What the bare-URL and email probes of one render found out about the text ahead.
+///
+/// `www.a.b*www.a.b*…` has a probe at every `www.`, and each needs the end of the
+/// same space-free text (and, if the host is bad, renders as literal text). Reading
+/// up to that end again for every probe is quadratic.
+#[derive(Default)]
+struct UrlScan {
+    run: Option<UrlRun>,
+    host: Option<HostRun>,
+    /// No email address starts before this offset.
+    no_email_before: usize,
+}
+
+/// Text without whitespace, `<` or anything else that ends a URL. The answers hold
+/// for every URL that starts in `from..end`.
+#[derive(Clone, Copy)]
+struct UrlRun {
+    from: usize,
+    end: usize,
+    /// The end once trailing punctuation is gone, if every trailing `)` goes too. A
+    /// URL that starts here keeps at least this much, and exactly this much if there
+    /// is no `(` after its host.
+    kept: usize,
+}
+
+/// A run of host characters.
+#[derive(Clone, Copy)]
+struct HostRun {
+    from: usize,
+    end: usize,
+    last_dot: Option<usize>,
+    /// Start of the last `..`, which no host may contain.
+    last_double_dot: Option<usize>,
+}
+
+impl UrlScan {
+    fn run(&mut self, bytes: &[u8], start: usize, cjk_friendly: bool) -> UrlRun {
+        if let Some(run) = self.run.filter(|r| r.from <= start && start < r.end) {
+            return run;
+        }
+        let mut end = start;
+        while end < bytes.len()
+            && !matches!(bytes[end], b' ' | b'\t' | b'\n' | b'\r' | b'<')
+            && !(cjk_friendly && cjk::is_clause_punct_at(bytes, end))
+        {
+            end += 1;
+        }
+        count_probe_work(end - start);
+        let run = UrlRun { from: start, end, kept: trim_url_end(bytes, start, end, usize::MAX) };
+        self.run = Some(run);
+        run
+    }
+
+    /// The host that starts at `start`, no longer than up to `limit` (the `kept` of
+    /// its run). Returns its end, and whether it is a valid one: dot-separated,
+    /// non-empty labels, at least two of them.
+    fn host(&mut self, bytes: &[u8], start: usize, limit: usize) -> (usize, bool) {
+        let host = match self.host.filter(|h| h.from <= start && start < h.end) {
+            Some(host) => host,
+            None => {
+                let mut host = HostRun { from: start, end: start, last_dot: None, last_double_dot: None };
+                while host.end < limit
+                    && (bytes[host.end].is_ascii_alphanumeric() || matches!(bytes[host.end], b'.' | b'-' | b'_'))
+                {
+                    if bytes[host.end] == b'.' {
+                        if host.last_dot.is_some_and(|dot| dot + 1 == host.end) {
+                            host.last_double_dot = host.last_dot;
+                        }
+                        host.last_dot = Some(host.end);
+                    }
+                    host.end += 1;
+                }
+                count_probe_work(host.end - start);
+                self.host = Some(host);
+                host
+            }
+        };
+        let inside = |at: Option<usize>| at.is_some_and(|at| at >= start);
+        let valid = inside(host.last_dot)
+            && !inside(host.last_double_dot)
+            && bytes[start] != b'.'
+            && bytes[host.end - 1] != b'.';
+        (host.end, valid)
+    }
+}
+
+/// GFM's trailing-punctuation rules for the URL `bytes[start..end]`: returns its end
+/// without the punctuation, a trailing entity reference, and up to `unbalanced`
+/// closing parentheses.
+fn trim_url_end(bytes: &[u8], start: usize, mut end: usize, mut unbalanced: usize) -> usize {
+    while end > start {
+        match bytes[end - 1] {
+            b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' => end -= 1,
+            b')' if unbalanced > 0 => {
+                end -= 1;
+                unbalanced -= 1;
+            }
+            // Looks like a trailing entity reference `&name;`? Trim it.
+            b';' => match bytes[start..end].iter().rposition(|&b| b == b'&').map(|i| start + i) {
+                Some(amp)
+                    if end - 1 > amp + 1
+                        && bytes[amp + 1..end - 1].iter().all(u8::is_ascii_alphanumeric) =>
+                {
+                    end = amp;
+                }
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    end
+}
+
 /// Try to match a GFM extended URL autolink (`www.`, `http://`, `https://`,
 /// `ftp://`) at `pos`, emitting `<a …>…</a>` on success and returning the byte
 /// offset just past it. Applies GFM's trailing-punctuation, balanced-paren and
 /// entity-reference trimming rules.
 ///
 /// With `cjk_friendly` the URL also ends at CJK clause punctuation.
-fn try_ext_autolink(bytes: &[u8], start: usize, cjk_friendly: bool, out: &mut String) -> Option<usize> {
+fn try_ext_autolink(
+    bytes: &[u8],
+    start: usize,
+    cjk_friendly: bool,
+    seen: &mut UrlScan,
+    out: &mut String,
+) -> Option<usize> {
     let rest = &bytes[start..];
-    let scheme_prefix = if rest.starts_with(b"http://")
-        || rest.starts_with(b"https://")
-        || rest.starts_with(b"ftp://")
-    {
-        ""
+    let (scheme_prefix, scheme_len) = if rest.starts_with(b"http://") {
+        ("", 7)
+    } else if rest.starts_with(b"https://") {
+        ("", 8)
+    } else if rest.starts_with(b"ftp://") {
+        ("", 6)
     } else if rest.starts_with(b"www.") {
-        "http://"
+        ("http://", 0)
     } else {
         return None;
     };
 
-    // The link runs up to the next whitespace or `<` (which truncates it).
-    let ends_at = |i: usize| {
-        i >= bytes.len()
-            || matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'<')
-            || (cjk_friendly && cjk::is_clause_punct_at(bytes, i))
-    };
-    // A host with a character that cannot be in one is never a link, unless the
-    // trimming below removes everything from there on. Check that first: such
-    // prefixes can follow each other without a space (`访问http://a访问http://a…`),
-    // and reading to the end of the text for each would be quadratic.
-    let scheme_len = if scheme_prefix.is_empty() { rest.iter().position(|&b| b == b'/')? + 2 } else { 0 };
-    let is_host = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
-    let mut i = start + scheme_len;
-    while i < bytes.len() && is_host(bytes[i]) {
-        i += 1;
-    }
-    if !ends_at(i) && !matches!(bytes[i], b'/' | b'?' | b'#') {
-        let is_trimmed = |b: u8| b.is_ascii_alphanumeric() || b"?!.,:*_~);&".contains(&b);
-        while !ends_at(i) {
-            if !is_trimmed(bytes[i]) {
-                return None;
-            }
-            i += 1;
-        }
-    }
-    let mut end = start;
-    while !ends_at(end) {
-        end += 1;
-    }
-
-    // Trailing-punctuation trimming (applied repeatedly). Count parens ONCE
-    // up front and keep the running counts in sync as we trim, instead of
-    // recounting the whole span every iteration (which is O(n²)).
-    let mut opens = bytes[start..end].iter().filter(|&&b| b == b'(').count();
-    let mut closes = bytes[start..end].iter().filter(|&&b| b == b')').count();
-    loop {
-        if end <= start {
-            return None;
-        }
-        let last = bytes[end - 1];
-        if matches!(last, b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~') {
-            // These never affect the paren counts.
-            end -= 1;
-            continue;
-        }
-        if last == b')' {
-            // Trim an unbalanced trailing `)` and decrement the cached count.
-            if closes > opens {
-                end -= 1;
-                closes -= 1;
-                continue;
-            }
-        }
-        if last == b';' {
-            // Looks like a trailing entity reference `&name;`? Trim it.
-            if let Some(amp) = bytes[start..end].iter().rposition(|&b| b == b'&') {
-                let amp = start + amp;
-                if end - 1 > amp + 1
-                    && bytes[amp + 1..end - 1].iter().all(|b| b.is_ascii_alphanumeric())
-                {
-                    end = amp;
-                    // The jumped-over span `[amp, prev end)` was all alnum + `&`
-                    // + `;` — no parens — but recompute once to stay exact and
-                    // robust to future edits (this branch is non-looping).
-                    opens = bytes[start..end].iter().filter(|&&b| b == b'(').count();
-                    closes = bytes[start..end].iter().filter(|&&b| b == b')').count();
-                    continue;
-                }
-            }
-        }
-        break;
-    }
-
-    let text = std::str::from_utf8(&bytes[start..end]).ok()?;
-    if !valid_autolink_domain(text, scheme_prefix) {
+    // The host decides whether this is a link, so look at it before reading the rest
+    // of the URL: a rejected prefix must not cost more than its host.
+    let run = seen.run(bytes, start, cjk_friendly);
+    let (host_end, valid) = seen.host(bytes, start + scheme_len, run.kept);
+    if !valid || (host_end < run.kept && !matches!(bytes[host_end], b'/' | b'?' | b'#')) {
         return None;
     }
+    count_probe_work(run.end - start);
+    let (mut opens, mut closes) = (0usize, 0usize);
+    for &b in &bytes[start..run.end] {
+        opens += usize::from(b == b'(');
+        closes += usize::from(b == b')');
+    }
+    let end = trim_url_end(bytes, start, run.end, closes.saturating_sub(opens));
 
+    let text = std::str::from_utf8(&bytes[start..end]).ok()?;
     out.push_str("<a href=\"");
     let mut href = String::with_capacity(scheme_prefix.len() + text.len());
     href.push_str(scheme_prefix);
@@ -933,15 +1002,21 @@ fn try_ext_autolink(bytes: &[u8], start: usize, cjk_friendly: bool, out: &mut St
 /// local part allows `.+_-` and alphanumerics; the domain allows `._-` and
 /// alphanumerics, must contain a `.`, and may not end in `.`, `-` or `_`
 /// (those are excluded from the link).
-fn try_ext_email(bytes: &[u8], start: usize, out: &mut String) -> Option<usize> {
+fn try_ext_email(bytes: &[u8], start: usize, seen: &mut UrlScan, out: &mut String) -> Option<usize> {
+    if start < seen.no_email_before {
+        return None;
+    }
     let mut i = start;
     while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'+' | b'_' | b'-')) {
         i += 1;
     }
+    // Whatever fails below fails for every later start in this local part as well:
+    // `a_a_a_…` has one at each `_`.
+    seen.no_email_before = i;
+    count_probe_work(i - start);
     if i == start || bytes.get(i) != Some(&b'@') {
         return None;
     }
-    let at = i;
     i += 1;
     let domain_start = i;
     while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_' | b'-')) {
@@ -973,37 +1048,7 @@ fn try_ext_email(bytes: &[u8], start: usize, out: &mut String) -> Option<usize> 
     out.push_str("\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">");
     escape_html(text, out);
     out.push_str("</a>");
-    let _ = at;
     Some(end)
-}
-
-/// Validate the domain of an extended autolink: the authority (up to the first
-/// `/`, `?`, or `#`) must contain at least one `.` separating non-empty,
-/// dash/underscore/alnum segments, and the last segment must not be empty.
-fn valid_autolink_domain(text: &str, scheme_prefix: &str) -> bool {
-    let after_scheme = if scheme_prefix.is_empty() {
-        // Skip the literal scheme in the text (`http://`, etc.).
-        match text.find("://") {
-            Some(i) => &text[i + 3..],
-            None => return false,
-        }
-    } else {
-        text
-    };
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    if !authority.contains('.') {
-        return false;
-    }
-    let labels: Vec<&str> = authority.split('.').collect();
-    if labels.iter().any(|l| l.is_empty()) {
-        return false;
-    }
-    labels
-        .iter()
-        .all(|l| l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
 }
 
 /// A byte that `http://`, `https://`, `ftp://` or `www.` can start with.
@@ -1161,6 +1206,50 @@ fn emit_inline_math(content: &[u8], display: bool, out: &mut String) {
     out.push_str("</span>");
 }
 
+/// The last forward search for one terminator: where it began and what it found, so
+/// it also answers for every offset in between.
+///
+/// An opener whose terminator never comes (`<!--`, `\(`) is literal, but finding that
+/// out means reading to the end of the text. A run of such openers would do so once
+/// each, and each `[` before them once per opener again.
+struct NextMatch(core::cell::Cell<(usize, usize)>);
+
+impl Default for NextMatch {
+    fn default() -> Self {
+        NextMatch(core::cell::Cell::new((usize::MAX, 0)))
+    }
+}
+
+impl NextMatch {
+    /// Offset of the first `pattern` at or after `at`.
+    fn find(&self, bytes: &[u8], at: usize, pattern: &[u8]) -> Option<usize> {
+        let (from, hit) = self.0.get();
+        let hit = if from <= at && at <= hit {
+            hit
+        } else {
+            let found = bytes[at..].windows(pattern.len()).position(|w| w == pattern);
+            let hit = found.map_or(usize::MAX, |i| at + i);
+            count_probe_work(hit.min(bytes.len()) - at);
+            self.0.set((at, hit));
+            hit
+        };
+        (hit != usize::MAX).then_some(hit)
+    }
+}
+
+/// The terminators one render (or one block-HTML fold) has searched for. Belongs to
+/// one text: offsets mean nothing in another.
+#[derive(Default)]
+pub(crate) struct Lookahead {
+    comment: NextMatch,
+    pi: NextMatch,
+    cdata: NextMatch,
+    declaration: NextMatch,
+    paren_math: NextMatch,
+    bracket_math: NextMatch,
+    blank_line: NextMatch,
+}
+
 /// LaTeX-delimited inline math: `\(…\)` (inline) or `\[…\]` (display). Returns
 /// the offset just past the closing delimiter, or None (no closer / empty body)
 /// so the caller can fall back to literal output. The body may span soft line
@@ -1168,26 +1257,27 @@ fn emit_inline_math(content: &[u8], display: bool, out: &mut String) {
 fn try_math_delim(
     bytes: &[u8],
     start: usize,
-    open: &[u8],
-    close: &[u8],
     display: bool,
     open_tail: bool,
+    ahead: &Lookahead,
     out: &mut String,
 ) -> Option<usize> {
-    let content_start = start + open.len();
-    let mut i = content_start;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(close) {
-            if i == content_start {
-                return None; // empty `\(\)` — leave literal
-            }
-            emit_inline_math(&bytes[content_start..i], display, out);
-            return Some(i + close.len());
+    let content_start = start + 2;
+    let close = if display {
+        ahead.bracket_math.find(bytes, content_start, b"\\]")
+    } else {
+        ahead.paren_math.find(bytes, content_start, b"\\)")
+    };
+    let blank = ahead.blank_line.find(bytes, content_start, b"\n\n");
+    if blank.is_some_and(|blank| blank < close.unwrap_or(usize::MAX)) {
+        return None; // never cross a blank line (math stays in its paragraph)
+    }
+    if let Some(close) = close {
+        if close == content_start {
+            return None; // empty `\(\)` — leave literal
         }
-        if bytes[i] == b'\n' && bytes.get(i + 1) == Some(&b'\n') {
-            return None; // never cross a blank line (math stays in its paragraph)
-        }
-        i += 1;
+        emit_inline_math(&bytes[content_start..close], display, out);
+        return Some(close + 2);
     }
     // EOF reached with no closing delimiter and no intervening blank line. On the
     // still-open abuts-EOF active tail, speculate: render the partial body as the
@@ -1205,10 +1295,8 @@ fn try_math_delim(
         // The `\)`/`\]` closer starts with `\`. If the partial body ends with a
         // lone (unescaped) `\`, that byte is the first byte of the still-unstreamed
         // closer, not real math — trimming it stops a one-keystroke KaTeX error on
-        // `\(a+b\`. Guard against trimming an escaped `\\` (LaTeX line break) and a
-        // closer that doesn't start with `\` (it always does here).
-        let trim_tail = close.first() == Some(&b'\\')
-            && content.last() == Some(&b'\\')
+        // `\(a+b\`. Guard against trimming an escaped `\\` (LaTeX line break).
+        let trim_tail = content.last() == Some(&b'\\')
             && (content.len() < 2 || content[content.len() - 2] != b'\\');
         let content = if trim_tail {
             &content[..content.len() - 1]
@@ -1401,6 +1489,7 @@ fn try_dollar_math(
     while start + run < bytes.len() && bytes[start + run] == b'$' {
         run += 1;
     }
+    count_probe_work(run);
     let display = run >= 2;
     let n = if display { 2 } else { 1 };
     let content_start = start + n;
@@ -1611,8 +1700,14 @@ fn push_raw_inline_html(token: &str, opts: &RenderOpts, out: &mut String) {
     }
 }
 
-fn try_inline_html(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut String) -> Option<usize> {
-    let consumed = match_inline_html(bytes, start)?;
+fn try_inline_html(
+    bytes: &[u8],
+    start: usize,
+    opts: &RenderOpts,
+    ahead: &Lookahead,
+    out: &mut String,
+) -> Option<usize> {
+    let consumed = match_inline_html(bytes, start, ahead)?;
     let token = &bytes[start..start + consumed];
 
     // HTML comments have no visible representation: drop them. The one exception
@@ -1751,30 +1846,26 @@ pub(crate) fn sanitize_html_token<'a>(
     SanitizedTag::Rendered { name: name_str, close: false, void }
 }
 
-pub(crate) fn match_inline_html(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn match_inline_html(bytes: &[u8], start: usize, ahead: &Lookahead) -> Option<usize> {
     if bytes.get(start) != Some(&b'<') {
         return None;
     }
     let rest = &bytes[start..];
     // Comment
     if rest.starts_with(b"<!--") {
-        let end = rest.windows(3).position(|w| w == b"-->")?;
-        return Some(end + 3);
+        return Some(ahead.comment.find(bytes, start, b"-->")? + 3 - start);
     }
     // PI
     if rest.starts_with(b"<?") {
-        let end = rest.windows(2).position(|w| w == b"?>")?;
-        return Some(end + 2);
+        return Some(ahead.pi.find(bytes, start, b"?>")? + 2 - start);
     }
     // CDATA
     if rest.starts_with(b"<![CDATA[") {
-        let end = rest.windows(3).position(|w| w == b"]]>")?;
-        return Some(end + 3);
+        return Some(ahead.cdata.find(bytes, start, b"]]>")? + 3 - start);
     }
     // Declaration
     if rest.len() > 2 && rest[1] == b'!' && rest[2].is_ascii_alphabetic() {
-        let end = rest.iter().position(|&b| b == b'>')?;
-        return Some(end + 1);
+        return Some(ahead.declaration.find(bytes, start, b">")? + 1 - start);
     }
     // Open or close tag
     let mut i = 1;
@@ -1883,16 +1974,16 @@ pub(crate) fn match_inline_html(bytes: &[u8], start: usize) -> Option<usize> {
 /// deliberately NOT mirrored: their local part admits digits and common
 /// punctuation, so suppressing them would momentarily hide everyday
 /// comparisons like `x<2` — a worse trade than a short-lived visible address.
-pub(crate) fn inline_html_streams_to_eof(bytes: &[u8], start: usize) -> bool {
+pub(crate) fn inline_html_streams_to_eof(bytes: &[u8], start: usize, ahead: &Lookahead) -> bool {
     let rest = &bytes[start..];
     if rest.first() != Some(&b'<') {
         return false;
     }
     let streaming = match rest.get(1) {
         None => true, // bare `<` abutting EOF: any form could follow
-        Some(b'!') => bang_streams_to_eof(rest),
+        Some(b'!') => bang_streams_to_eof(bytes, start, ahead),
         // PI `<?…?>`: streaming iff the terminator hasn't arrived.
-        Some(b'?') => !rest.windows(2).any(|w| w == b"?>"),
+        Some(b'?') => ahead.pi.find(bytes, start, b"?>").is_none(),
         Some(b'/') => close_tag_streams_to_eof(rest),
         Some(c) if c.is_ascii_alphabetic() => open_tag_or_autolink_streams_to_eof(rest),
         _ => false, // `<3`, `< b`, `<=` … can never become a tag/autolink
@@ -1901,7 +1992,7 @@ pub(crate) fn inline_html_streams_to_eof(bytes: &[u8], start: usize) -> bool {
     // match_inline_html accepts as COMPLETE right here must never be reported
     // as still-streaming.
     debug_assert!(
-        !(streaming && match_inline_html(bytes, start).is_some()),
+        !(streaming && match_inline_html(bytes, start, ahead).is_some()),
         "inline_html_streams_to_eof returned true but match_inline_html found a complete \
          token at start={start}: {:?}",
         std::str::from_utf8(&bytes[start..]).unwrap_or("<non-utf8>")
@@ -1910,21 +2001,22 @@ pub(crate) fn inline_html_streams_to_eof(bytes: &[u8], start: usize) -> bool {
 }
 
 /// `<!…` arm of [`inline_html_streams_to_eof`]: comment / CDATA / declaration.
-fn bang_streams_to_eof(rest: &[u8]) -> bool {
+fn bang_streams_to_eof(bytes: &[u8], start: usize, ahead: &Lookahead) -> bool {
+    let rest = &bytes[start..];
     if rest.starts_with(b"<!--") {
-        return !rest.windows(3).any(|w| w == b"-->"); // comment streaming
+        return ahead.comment.find(bytes, start, b"-->").is_none(); // comment streaming
     }
     if b"<!--".starts_with(rest) {
         return true; // `<!`, `<!-` abutting EOF — only a comment can follow
     }
     if rest.starts_with(b"<![CDATA[") {
-        return !rest.windows(3).any(|w| w == b"]]>"); // CDATA streaming
+        return ahead.cdata.find(bytes, start, b"]]>").is_none(); // CDATA streaming
     }
     if b"<![CDATA[".starts_with(rest) {
         return true; // `<![`, `<![C`, … abutting EOF
     }
     if rest.len() > 2 && rest[2].is_ascii_alphabetic() {
-        return !rest.contains(&b'>'); // declaration streaming
+        return ahead.declaration.find(bytes, start, b">").is_none(); // declaration streaming
     }
     false
 }
@@ -2133,7 +2225,7 @@ pub(crate) fn open_tag_streaming_quote(bytes: &[u8], start: usize) -> Option<u8>
                         i += 1;
                     }
                     if i == rest.len() {
-                        debug_assert!(inline_html_streams_to_eof(bytes, start));
+                        debug_assert!(inline_html_streams_to_eof(bytes, start, &Lookahead::default()));
                         return Some(b'"'); // unclosed double-quoted value abuts EOF
                     }
                     i += 1;
@@ -2144,7 +2236,7 @@ pub(crate) fn open_tag_streaming_quote(bytes: &[u8], start: usize) -> Option<u8>
                         i += 1;
                     }
                     if i == rest.len() {
-                        debug_assert!(inline_html_streams_to_eof(bytes, start));
+                        debug_assert!(inline_html_streams_to_eof(bytes, start, &Lookahead::default()));
                         return Some(b'\''); // unclosed single-quoted value abuts EOF
                     }
                     i += 1;
@@ -2468,14 +2560,14 @@ fn try_footnote_ref(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut Str
     Some(j + 1)
 }
 
-fn try_link(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut String) -> Option<usize> {
-    let (text_range, after_text) = read_balanced_brackets(bytes, start)?;
+fn try_link(bytes: &[u8], start: usize, opts: &RenderOpts, ahead: &Lookahead, out: &mut String) -> Option<usize> {
+    let (text_range, after_text) = read_balanced_brackets(bytes, start, ahead)?;
 
     // §6.6: links may not contain other links. CommonMark resolves brackets
     // inner-first, so a nested link inside our text means *this* (outer) link
     // is not formed — the bracket becomes literal and render_inline reprocesses
     // it, letting the inner link win. (Images in link text are fine.)
-    if text_has_nested_link(bytes, text_range.clone(), opts) {
+    if text_has_nested_link(bytes, text_range.clone(), opts, ahead) {
         return None;
     }
 
@@ -2484,7 +2576,7 @@ fn try_link(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut String) -> 
             return Some(write_link(bytes, &text_range, &url, title.as_deref(), opts, out, after_paren));
         }
     }
-    let (label_range_opt, end_pos) = read_optional_ref_label(bytes, after_text);
+    let (label_range_opt, end_pos) = read_optional_ref_label(bytes, after_text, ahead);
     let label_bytes = match label_range_opt {
         Some(r) if !r.is_empty() => &bytes[r],
         _ => &bytes[text_range.clone()],
@@ -2501,14 +2593,14 @@ fn try_link(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut String) -> 
 
 /// Does a complete link parse starting at the `[` at `start`? Returns its end
 /// offset. Used to detect a nested link inside link text (§6.6).
-fn link_parses_at(bytes: &[u8], start: usize, opts: &RenderOpts) -> Option<usize> {
-    let (text_range, after_text) = read_balanced_brackets(bytes, start)?;
+fn link_parses_at(bytes: &[u8], start: usize, opts: &RenderOpts, ahead: &Lookahead) -> Option<usize> {
+    let (text_range, after_text) = read_balanced_brackets(bytes, start, ahead)?;
     if bytes.get(after_text) == Some(&b'(') {
         if let Some((_, _, after_paren)) = read_link_destination(bytes, after_text + 1) {
             return Some(after_paren);
         }
     }
-    let (label_range_opt, end_pos) = read_optional_ref_label(bytes, after_text);
+    let (label_range_opt, end_pos) = read_optional_ref_label(bytes, after_text, ahead);
     let label_bytes = match label_range_opt {
         Some(r) if !r.is_empty() => &bytes[r],
         _ => &bytes[text_range.clone()],
@@ -2524,6 +2616,7 @@ fn text_has_nested_link(
     bytes: &[u8],
     range: core::ops::Range<usize>,
     opts: &RenderOpts,
+    ahead: &Lookahead,
 ) -> bool {
     // Cap the span probed for a nested link: each `[` re-runs the (recursive)
     // link parse, so an unbounded range over many `[` is cubic. Past the cap we
@@ -2535,17 +2628,17 @@ fn text_has_nested_link(
         match bytes[i] {
             b'\\' if i + 1 < bytes.len() => i += 2,
             b'`' => i = skip_code_span(bytes, i).unwrap_or(i + 1),
-            b'<' => i = skip_autolink_or_html(bytes, i).unwrap_or(i + 1),
+            b'<' => i = skip_autolink_or_html(bytes, i, ahead).unwrap_or(i + 1),
             b'!' if bytes.get(i + 1) == Some(&b'[') => {
                 // An image: skip its (balanced) alt so links inside the alt
                 // don't invalidate the outer link.
-                match read_balanced_brackets(bytes, i + 1) {
+                match read_balanced_brackets(bytes, i + 1, ahead) {
                     Some((_, after)) => i = after,
                     None => i += 2,
                 }
             }
             b'[' => {
-                if link_parses_at(bytes, i, opts).is_some() {
+                if link_parses_at(bytes, i, opts, ahead).is_some() {
                     return true;
                 }
                 i += 1;
@@ -2620,6 +2713,7 @@ fn speculative_link_tail(
     bytes: &[u8],
     start: usize,
     opts: &RenderOpts,
+    ahead: &Lookahead,
     out: &mut String,
 ) -> Option<usize> {
     // Image marker guard: `![label](url…` is IMAGE syntax, never a link. When the
@@ -2636,7 +2730,7 @@ fn speculative_link_tail(
     {
         return None;
     }
-    match scan_brackets(bytes, start) {
+    match scan_brackets(bytes, start, ahead) {
         // Caps tripped / not a bracket: the real parse renders literal.
         BracketScan::Reject => None,
         // LABEL phase: `[label…` still streaming — no closing `]` yet.
@@ -2652,7 +2746,7 @@ fn speculative_link_tail(
             }
             // §6.6: a complete nested link inside the (partial) label already
             // disqualifies this link — same guard the real `try_link` applies.
-            if text_has_nested_link(bytes, label.clone(), opts) {
+            if text_has_nested_link(bytes, label.clone(), opts, ahead) {
                 return None;
             }
             Some(write_pending_anchor(bytes, &label, opts, out))
@@ -2661,7 +2755,7 @@ fn speculative_link_tail(
             // §6.6: a complete nested link inside the label disqualifies this
             // link — same guard `try_link` applies, so we never speculate where
             // the real parse would reject.
-            if text_has_nested_link(bytes, text_range.clone(), opts) {
+            if text_has_nested_link(bytes, text_range.clone(), opts, ahead) {
                 return None;
             }
             match bytes.get(after_text) {
@@ -2677,7 +2771,7 @@ fn speculative_link_tail(
                 // ref name streams. A closed ref (`[t][r]`, `[t][]`) or a
                 // capped scan falls to the real `try_link` (resolve against
                 // known defs / literal downgrade), unchanged.
-                Some(&b'[') => match scan_brackets(bytes, after_text) {
+                Some(&b'[') => match scan_brackets(bytes, after_text, ahead) {
                     BracketScan::OpenAtEof
                         if speculable_label(bytes, &text_range, opts) =>
                     {
@@ -2963,14 +3057,14 @@ fn post_dest_streams_to_eof(bytes: &[u8], start: usize) -> bool {
     k >= bytes.len() // EOF → awaiting `)`; `)` → complete; junk → malformed
 }
 
-fn try_image(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut String) -> Option<usize> {
-    let (alt_range, after_alt) = read_balanced_brackets(bytes, start + 1)?;
+fn try_image(bytes: &[u8], start: usize, opts: &RenderOpts, ahead: &Lookahead, out: &mut String) -> Option<usize> {
+    let (alt_range, after_alt) = read_balanced_brackets(bytes, start + 1, ahead)?;
     if bytes.get(after_alt) == Some(&b'(') {
         if let Some((url, title, after_paren)) = read_link_destination(bytes, after_alt + 1) {
             return Some(write_image(bytes, &alt_range, &url, title.as_deref(), opts, out, after_paren));
         }
     }
-    let (label_range_opt, end_pos) = read_optional_ref_label(bytes, after_alt);
+    let (label_range_opt, end_pos) = read_optional_ref_label(bytes, after_alt, ahead);
     let label_bytes = match label_range_opt {
         Some(r) if !r.is_empty() => &bytes[r],
         _ => &bytes[alt_range.clone()],
@@ -3081,7 +3175,7 @@ enum BracketScan {
     Reject,
 }
 
-fn scan_brackets(bytes: &[u8], start: usize) -> BracketScan {
+fn scan_brackets(bytes: &[u8], start: usize, ahead: &Lookahead) -> BracketScan {
     if bytes.get(start) != Some(&b'[') {
         return BracketScan::Reject;
     }
@@ -3103,7 +3197,7 @@ fn scan_brackets(bytes: &[u8], start: usize) -> BracketScan {
                 }
             }
             b'<' => {
-                if let Some(after) = skip_autolink_or_html(bytes, i) {
+                if let Some(after) = skip_autolink_or_html(bytes, i, ahead) {
                     i = after;
                 } else {
                     i += 1;
@@ -3127,8 +3221,8 @@ fn scan_brackets(bytes: &[u8], start: usize) -> BracketScan {
     BracketScan::OpenAtEof
 }
 
-fn read_balanced_brackets(bytes: &[u8], start: usize) -> Option<(core::ops::Range<usize>, usize)> {
-    match scan_brackets(bytes, start) {
+fn read_balanced_brackets(bytes: &[u8], start: usize, ahead: &Lookahead) -> Option<(core::ops::Range<usize>, usize)> {
+    match scan_brackets(bytes, start, ahead) {
         BracketScan::Closed(r, end) => Some((r, end)),
         _ => None,
     }
@@ -3163,7 +3257,7 @@ fn skip_code_span(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// Same idea for inline HTML / autolinks: returns end position if matched.
-fn skip_autolink_or_html(bytes: &[u8], start: usize) -> Option<usize> {
+fn skip_autolink_or_html(bytes: &[u8], start: usize, ahead: &Lookahead) -> Option<usize> {
     // Autolink first: <scheme:...>
     if let Some(end) = autolink_end(bytes, start) {
         if let Ok(s) = std::str::from_utf8(&bytes[start + 1..end]) {
@@ -3173,8 +3267,7 @@ fn skip_autolink_or_html(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     // Otherwise inline HTML
-    match_inline_html(bytes, start).map(|n| start + n - start + start)
-        .and_then(|_| match_inline_html(bytes, start).map(|n| start + n))
+    match_inline_html(bytes, start, ahead).map(|n| start + n)
 }
 
 /// After `[text]`, look for an optional `[label]` reference. Returns
@@ -3184,9 +3277,10 @@ fn skip_autolink_or_html(bytes: &[u8], start: usize) -> Option<usize> {
 fn read_optional_ref_label(
     bytes: &[u8],
     after_text: usize,
+    ahead: &Lookahead,
 ) -> (Option<core::ops::Range<usize>>, usize) {
     if bytes.get(after_text) == Some(&b'[') {
-        if let Some((r, end)) = read_balanced_brackets(bytes, after_text) {
+        if let Some((r, end)) = read_balanced_brackets(bytes, after_text, ahead) {
             return (Some(r), end);
         }
     }
@@ -3200,6 +3294,15 @@ fn read_optional_ref_label(
 fn count_dest_work(_n: usize) {
     #[cfg(feature = "perf_counters")]
     crate::perf::add_scan(_n);
+}
+
+/// The same for the other searches ahead of the render position: terminators, bare
+/// URLs and emails, `$` runs. They go to the render counter, because a render that
+/// repeats for a good reason repeats them too.
+#[inline]
+fn count_probe_work(_n: usize) {
+    #[cfg(feature = "perf_counters")]
+    crate::perf::add_render(_n);
 }
 
 fn read_link_destination(

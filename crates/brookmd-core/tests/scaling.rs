@@ -2526,3 +2526,30 @@ fn unclosed_link_destinations_are_linear() {
         }
     }
 }
+
+/// Openers that never close and URLs that are never links, back to back. Each probe
+/// used to read to the end of the text before it gave up, and each `[` repeated the
+/// probes after it: one render was quadratic, and a stream of small appends, which
+/// renders the unsettled text again every time, cubic (4,000 characters of `[<!-- `
+/// took over a minute). One render must be linear, which leaves the stream quadratic.
+#[test]
+fn unclosed_openers_do_not_rescan() {
+    let chat = Opts { cjk_friendly: true, html_sanitize: true, block_html: true, ..Opts::default() };
+    for unit in [
+        "$", "\\(", "\\[", "[<!-- ", "[<?", "[<![CDATA[", "[<!a", "<!a", "www.a.b*", "www.a.b~~", "www.a.b**",
+        "www..a*", "www.a_", "http://a/*", "www.a.b/&a;", "a_",
+    ] {
+        for (config, opts) in [("base", Opts::default()), ("chat", chat)] {
+            let work = |n: usize, chunk: usize| {
+                // The tail makes the last host invalid, so no `www.a_…` is one long link.
+                let w = measure(&(unit.repeat(n / unit.len()) + "=x"), chunk, opts);
+                (w.scanned + w.rendered) as f64
+            };
+            let one_shot = work(64 * 1024, usize::MAX / 2) / work(4 * 1024, usize::MAX / 2);
+            let streamed = work(4 * 1024, 4) / work(512, 4);
+            println!("opener {unit:?} {config}: one shot x{one_shot:.1} (16x input), streamed x{streamed:.1} (8x)");
+            assert!(one_shot < linear_limit(16.0), "{unit:?} {config}: {one_shot:.1}x work for 16x input");
+            assert!(streamed < quad_limit(8.0), "{unit:?} {config}: {streamed:.1}x work for 8x input, streamed");
+        }
+    }
+}
