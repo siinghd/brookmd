@@ -162,6 +162,13 @@ test("React renderToString(<BrookMarkdown stream/>) does not throw", () => {
   });
 });
 
+test("React renderToString(<BrookMarkdown content/>) is worker-free", () => {
+  withServerEnv(() => {
+    const props = { content: "# hi", streaming: false };
+    expect(renderToString(createElement(BrookMarkdown, props))).toBe('<div class="brook-md"></div>');
+  });
+});
+
 // --------------------------------------------------------------------------
 // 4. Hydration parity: the server snapshot must equal the client's INITIAL
 //    snapshot so the markup matches on hydration. Both are the stable empty []

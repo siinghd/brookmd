@@ -569,7 +569,7 @@ test("a real unmount destroys once, and nothing is appended or reported afterwar
   try {
     const src = manualSource();
     const { root } = await mount(
-      createElement(BrookMarkdown, { stream: src.stream, onStreamError: (e: Error) => errors.push(e) }),
+      createElement(BrookMarkdown, { stream: src.stream, onError: (e: Error) => errors.push(e) }),
     );
     src.push("a");
     await settle();
@@ -588,7 +588,7 @@ test("a source that fails right after the unmount is not reported", async () => 
   const errors: Error[] = [];
   const src = manualSource();
   const { root } = await mount(
-    createElement(BrookMarkdown, { stream: src.stream, onStreamError: (e: Error) => errors.push(e) }),
+    createElement(BrookMarkdown, { stream: src.stream, onError: (e: Error) => errors.push(e) }),
   );
   await settle();
   await act(async () => {
@@ -598,6 +598,41 @@ test("a source that fails right after the unmount is not reported", async () => 
   });
   await settle();
   expect(errors).toEqual([]);
+});
+
+test("`stream` going null stops reading, keeps the content, and does not destroy", async () => {
+  const rec = recordClients();
+  try {
+    const src = manualSource();
+    const { host, root } = await mount(createElement(BrookMarkdown, { stream: src.stream }));
+    src.push("kept");
+    await settle();
+    const s = latestStream();
+    await act(async () => firePatch(s.worker, s.streamId, 1, "<p>kept</p>"));
+    await act(async () => {
+      root.render(createElement(BrookMarkdown, { stream: null }));
+      await tick();
+    });
+    src.push("late");
+    await settle();
+    expect(rec.log).toEqual(["append:kept"]);
+    expect(host.innerHTML).toContain("<p>kept</p>");
+
+    // The next conversation turn replaces it.
+    const next = manualSource();
+    await act(async () => root.render(createElement(BrookMarkdown, { stream: next.stream })));
+    next.push("next");
+    await settle();
+    expect(rec.log).toEqual(["append:kept", "reset", "append:next"]);
+    await unmount(root);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("`stream={null}` with nothing else renders an empty document instead of throwing", async () => {
+  const { host } = await mount(createElement(BrookMarkdown, { stream: null }));
+  expect(host.innerHTML).toBe('<div class="brook-md"></div>');
 });
 
 // --------------------------------------------------------------------------
@@ -620,14 +655,17 @@ test("a rejecting stream with no handler reaches console.error exactly once", as
   }
 });
 
-test("a rejecting stream goes to onStreamError, not the console", async () => {
+test("a rejecting stream goes to onError / onStreamError (onError wins), not the console", async () => {
   const consoleError = spyOn(console, "error").mockImplementation(() => {});
   try {
     const got: string[] = [];
-    const onStreamError = (e: Error) => got.push(e.message);
+    const onError = (e: Error) => got.push(`onError:${e.message}`);
+    const onStreamError = (e: Error) => got.push(`onStreamError:${e.message}`);
     await mount(createElement(BrookMarkdown, { stream: failing(), onStreamError }));
     await settle();
-    expect(got).toEqual(["connection lost"]);
+    await mount(createElement(BrookMarkdown, { stream: failing(), onError, onStreamError }));
+    await settle();
+    expect(got).toEqual(["onStreamError:connection lost", "onError:connection lost"]);
     expect(consoleError).not.toHaveBeenCalled();
   } finally {
     consoleError.mockRestore();

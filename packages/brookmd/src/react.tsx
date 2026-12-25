@@ -70,24 +70,55 @@ export { blockKindProps };
  *     `components.pre`, or `components.code`.
  */
 
+/** What JSX text plus `{expressions}` can evaluate to, minus elements. */
+type MarkdownText = string | number | boolean | null | undefined | readonly MarkdownText[];
+
 interface BrookMarkdownProps {
   /**
    * A caller-owned client (you drive `append`/`finalize` and own its lifecycle —
-   * the component never destroys it). Mutually exclusive with `stream`; if both
-   * are given, `client` wins (a dev warning fires).
+   * the component never destroys it). Wins over `stream` and `content`.
    */
   client?: BrookClient;
   /**
-   * A stream to render directly — the 1-line common case. Pass a `Response`, a
+   * A stream to render directly. Pass a `Response`, a
    * `ReadableStream<Uint8Array>`, or an `AsyncIterable<string>` (e.g. SSE
    * deltas) and the component owns an internal client, pipes the stream, and
-   * destroys it on unmount. A new `stream` identity supersedes the old.
+   * destroys it on unmount. A new `stream` identity supersedes the old, so keep
+   * it stable across renders. `null` renders an empty document, or, after a
+   * stream, stops reading and keeps what is on screen. Wins over `content`.
    */
-  stream?: AsyncIterable<string> | ReadableStream<Uint8Array> | Response;
-  /** Parser config for the internally-created client (stream mode only). */
+  stream?: AsyncIterable<string> | ReadableStream<Uint8Array> | Response | null;
+  /**
+   * The whole markdown document so far. Pass the growing string on every render:
+   * only the added text is parsed. `null` / `undefined` is an empty document.
+   *
+   * Pair it with {@link BrookMarkdownProps.streaming}.
+   */
+  content?: string | null;
+  /** The same as `content`, which wins if both are given. Text only: `# Hi {name}` works, elements are ignored. */
+  children?: MarkdownText;
+  /**
+   * `content` mode: whether the text is still growing. **Pass `false` once it is
+   * final** — only then does the last block close (a finished code block shows
+   * its Copy button). It is never inferred, so omitting it leaves the document
+   * open.
+   */
+  streaming?: boolean;
+  /**
+   * Parser config for the internally created client (`stream` and `content`
+   * modes). Read once, when the component mounts.
+   */
+  config?: ParserConfig;
+  /** Alias of `config`, which wins if both are given. */
   streamConfig?: ParserConfig;
-  /** Called if piping the `stream` rejects (the source errored). Not the worker error channel. */
-  onStreamError?: (err: Error) => void;
+  /**
+   * `stream` and `content` modes: the stream source failed, a parse error, or a
+   * terminal worker failure (`err.fatal` set). Defaults to `console.error`. A
+   * `client` you own reports to its own `onError`.
+   */
+  onError?: (err: Error & { fatal?: boolean }) => void;
+  /** Alias of `onError`, which wins if both are given. */
+  onStreamError?: (err: Error & { fatal?: boolean }) => void;
   components?: Components;
   /**
    * Skip layout/paint for off-screen blocks via CSS `content-visibility: auto`
@@ -696,25 +727,79 @@ export function useBrookMarkdownString(
 // Stream mode: own a client via the hook, then render the normal client path.
 function BrookMarkdownFromStream(props: BrookMarkdownProps) {
   const client = useBrookStream(props.stream, {
-    config: props.streamConfig,
-    onError: props.onStreamError,
+    config: props.config ?? props.streamConfig,
+    onError: props.onError ?? props.onStreamError,
   });
   return <BrookMarkdownFromClient {...props} client={client} />;
 }
 
-// Dispatch by rendering one of two SIBLING components (never a hook in a branch,
-// which would violate the Rules of Hooks): `stream` mode owns a client, `client`
-// mode uses the caller's. `memo` skips re-render when props are unchanged. If
-// both are given `client` wins (it owns the lifecycle); passing neither is a
-// usage error and throws (rather than crashing cryptically downstream).
+// JSX hands `# Hi {name}` over as an array, so join what React itself would
+// render as text and drop what it would render as nothing.
+function markdownText(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "number" || typeof node === "bigint") return String(node);
+  if (Array.isArray(node)) return node.map(markdownText).join("");
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    warnOnce(
+      "content-not-text",
+      "<BrookMarkdown>: `content` / `children` must be markdown text (strings and numbers). An " +
+        "element or object was ignored; render custom elements through `components` instead.",
+    );
+  }
+  return "";
+}
+
+const IDLE_WARNING_MS = 5000;
+
+// String mode: own a client via the hook, then render the normal client path.
+function BrookMarkdownFromContent(props: BrookMarkdownProps) {
+  const { streaming } = props;
+  const text = markdownText(props.content ?? props.children);
+  const client = useBrookMarkdownString(text, {
+    config: props.config ?? props.streamConfig,
+    streaming,
+    onError: props.onError ?? props.onStreamError,
+  });
+
+  // "Done" is never inferred, so finished text without `streaming={false}` keeps
+  // its last block open. Nothing on screen explains that; say it in dev.
+  useEffect(() => {
+    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+      if (streaming !== undefined || text === "") return;
+      const timer = setTimeout(() => {
+        warnOnce(
+          "content-never-finalized",
+          "<BrookMarkdown>: `content` has not changed for 5 seconds and `streaming` is not set, so " +
+            "the last block is still open (a code block there gets no Copy button). Pass " +
+            "`streaming={false}` for finished text, or `streaming={isStreaming}` while it grows.",
+        );
+      }, IDLE_WARNING_MS);
+      return () => clearTimeout(timer);
+    }
+  }, [text, streaming]);
+
+  return <BrookMarkdownFromClient {...props} client={client} />;
+}
+
+// Dispatch by rendering one of three SIBLING components (never a hook in a
+// branch, which would violate the Rules of Hooks). The first mode holding a value
+// wins: `client`, `stream`, then `content` / `children`. A mode that is named but
+// null is an empty document (a message whose text has not arrived yet), so only
+// naming no mode at all is a usage error.
 function BrookMarkdownImpl(props: BrookMarkdownProps) {
-  if (props.stream != null && props.client == null) {
-    return <BrookMarkdownFromStream {...props} />;
+  if (props.client != null) {
+    return <BrookMarkdownFromClient {...(props as BrookMarkdownProps & { client: BrookClient })} />;
   }
-  if (props.client == null) {
-    throw new Error("<BrookMarkdown>: pass either a `client` or a `stream` prop.");
-  }
-  return <BrookMarkdownFromClient {...(props as BrookMarkdownProps & { client: BrookClient })} />;
+  if (props.stream != null) return <BrookMarkdownFromStream {...props} />;
+  if (props.content != null || props.children != null) return <BrookMarkdownFromContent {...props} />;
+  if ("stream" in props) return <BrookMarkdownFromStream {...props} />;
+  if ("content" in props || "children" in props) return <BrookMarkdownFromContent {...props} />;
+  throw new Error(
+    "<BrookMarkdown>: nothing to render. Pass one of `content` (a markdown string, also accepted " +
+      "as children), `stream` (a Response, ReadableStream or AsyncIterable<string>), or `client` " +
+      "(a BrookClient you drive yourself).",
+  );
 }
 
 export const BrookMarkdown = memo(BrookMarkdownImpl);
