@@ -160,3 +160,9 @@ jobs:
         run: bun run test:ssr-cold
       - name: Web build
         run: bun run build:web
+      - name: Consumer smoke (packed tarball on React 18 + 19, react-server condition, Vite output)
+        # The only place the server entry is loaded the way React Server
+        # Components load it: `--conditions=react-server`, where React has no
+        # hooks. A stray client import passes every other job and fails here.
+        working-directory: packages/brookmd
+        run: bun run test:consumer-smoke

@@ -4,10 +4,11 @@
 # Proves the published artifact (not the raw source) works downstream:
 #   1. build the real dist (scripts/build.mjs — self-asserts the dist contract)
 #   2. pack it like a publish (npm pack honours files=["dist","README.md"])
-#   3. extract the tarball into a throwaway consumer's node_modules + link
-#      react/react-dom/scheduler from the workspace store
+#   3. extract the tarball into two throwaway consumers' node_modules + copy
+#      React 18 into one and React 19 into the other, from the workspace
 #   4. Node ESM, worker-free: resolve brookmd/server through the real exports map
-#      and render (string + RSC) — no network
+#      and render (string + RSC) — no network — then, on React 19,
+#      again under the `react-server` condition Server Components load with
 #   5. Browser: Vite-build the in-repo consumer (web/src/brook-entry.ts imports
 #      brookmd/element + /client + /styles.css) against the BUILT dist and assert
 #      a SEPARATE worker chunk + a non-inlined .wasm asset survive
@@ -25,26 +26,37 @@ echo "== 1. build real dist =="
 ( cd "$PKG" && node scripts/build.mjs )
 
 echo "== 2. pack the publishable tarball =="
-rm -rf "$WORK"; mkdir -p "$WORK/node_modules"
+rm -rf "$WORK"; mkdir -p "$WORK"
 TGZ="$(cd "$PKG" && npm pack --silent --pack-destination "$WORK")"
-tar -xzf "$WORK/$TGZ" -C "$WORK/node_modules"
-mv "$WORK/node_modules/package" "$WORK/node_modules/brookmd"
 
-echo "== 3. link react/react-dom/scheduler from the workspace store =="
-link_dep() {
-  local name="$1"
-  local src
-  src="$(ls -d "$ROOT"/node_modules/.bun/"$name"@*/node_modules/"$name" 2>/dev/null | head -1 || true)"
-  [ -n "$src" ] || src="$(node -e "process.stdout.write(require('path').dirname(require.resolve('$name/package.json')))" 2>/dev/null || true)"
-  [ -n "$src" ] || { echo "  WARN: could not locate $name; RSC half may be skipped"; return 0; }
-  ln -sfn "$(realpath "$src")" "$WORK/node_modules/$name"
+# A throwaway consumer per React major, with the tarball extracted into its
+# node_modules. The check script is COPIED in, next to a package.json: run from
+# the package's own tree, `brookmd` would self-resolve to the workspace sources
+# and `react` to the workspace's React, and the tarball would never be loaded.
+make_consumer() { # <dir> <react alias> <react-dom alias>
+  mkdir -p "$1/node_modules"
+  tar -xzf "$WORK/$TGZ" -C "$1/node_modules"
+  mv "$1/node_modules/package" "$1/node_modules/brookmd"
+  # Copies, not links: Node resolves a link's own imports from its real path,
+  # where the workspace store hands react-dom 19 the workspace's React 18.
+  cp -rL "$PKG/node_modules/$2" "$1/node_modules/react"
+  cp -rL "$PKG/node_modules/$3" "$1/node_modules/react-dom"
+  echo '{ "private": true, "type": "module" }' > "$1/package.json"
+  cp "$HERE/server-check.mjs" "$1/"
 }
-link_dep react
-link_dep react-dom
-link_dep scheduler
+
+echo "== 3. set up the React 18 and React 19 consumers =="
+make_consumer "$WORK/react18" react react-dom
+make_consumer "$WORK/react19" react-19 react-dom-19
 
 echo "== 4. Node ESM worker-free server + RSC render =="
-( cd "$WORK" && node "$HERE/server-check.mjs" )
+echo "-- React 18"
+( cd "$WORK/react18" && node server-check.mjs )
+echo "-- React 19"
+( cd "$WORK/react19" && node server-check.mjs )
+# React 19 only: stable React 18 throws on load under this condition.
+echo "-- React 19, react-server condition"
+( cd "$WORK/react19" && node --conditions=react-server server-check.mjs )
 
 echo "== 5. Vite-build the in-repo consumer against the built dist =="
 ( cd "$WEB" && ./node_modules/.bin/vite build --config vite.brook.config.ts >/dev/null 2>&1 )
