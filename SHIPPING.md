@@ -30,7 +30,7 @@ registry item all need the package to be on npm first.
 - [ ] "Covered releases" in `crates/brookmd-core/WIRE.md`.
 - [ ] `packages/brookmd/CHANGELOG.md`: rename "Unreleased" to `X.Y.Z — date`. The first
       bold phrase becomes the title of the GitHub Release.
-- [ ] Remove the "after 0.30.2" notes: `rg "0\.30\.2" --glob '*.md' --glob '!CHANGELOG.md'`.
+- [ ] Remove the "after 0.30.2" notes: `rg "0\.30\.2" -g '!CHANGELOG.md' -g '!web/public'`.
 - [ ] `node web/scripts/build-llms.mjs`.
 
 ### 3. Check
