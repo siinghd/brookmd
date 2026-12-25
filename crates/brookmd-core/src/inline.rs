@@ -2166,7 +2166,7 @@ fn inline_open_tag(bytes: &[u8], start: usize, tags: &[Box<str>]) -> Option<(usi
 }
 
 /// Length of the backtick run starting at `i`.
-fn backtick_run_len(bytes: &[u8], i: usize) -> usize {
+pub(crate) fn backtick_run_len(bytes: &[u8], i: usize) -> usize {
     let mut n = 0;
     while i + n < bytes.len() && bytes[i + n] == b'`' {
         n += 1;
@@ -2177,7 +2177,7 @@ fn backtick_run_len(bytes: &[u8], i: usize) -> usize {
 /// Find the close of a code span opened by a run of `run` backticks: the next
 /// run of EXACTLY `run` backticks. Returns the offset just past it, or `None`
 /// (an unclosed run — its backticks are literal).
-fn matching_backtick_close(bytes: &[u8], from: usize, run: usize) -> Option<usize> {
+pub(crate) fn matching_backtick_close(bytes: &[u8], from: usize, run: usize) -> Option<usize> {
     let mut i = from;
     while i < bytes.len() {
         if bytes[i] == b'`' {

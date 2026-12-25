@@ -21,7 +21,7 @@ use crate::scanner::{
     component_inner_range, component_open_tag, count_table_columns, detect_html_block_open,
     html_block_line_closes, indent_cols, is_blank_line, is_clean_close_tag, is_setext_underline,
     is_table_delimiter_row, line_end, line_slice, parse_link_ref_def, scan, scan_marker,
-    strip_indent, would_start_other_block, MarkerScan, RawBlock, RawBlockKind, ScanCtx,
+    strip_indent, would_start_other_block, MarkerScan, OpenDollars, RawBlock, RawBlockKind, ScanCtx,
 };
 
 /// True when a *stripped* container (blockquote/alert) inner line is NOT plain
@@ -664,6 +664,9 @@ struct ParagraphCache {
     /// Incremental footnote NUMBERING over the paragraph region (see
     /// [`RegionFnNums`]). Inert when footnotes are off.
     fn_nums: RegionFnNums,
+    /// Whether an inline `$$` is still open at the start of the line holding `cut`
+    /// (see [`OpenDollars`]); decides if a later `$$` line ends the paragraph.
+    dollars: OpenDollars,
 }
 
 /// Incremental render state for an open paragraph that is one speculative,
@@ -1311,6 +1314,9 @@ struct ListCache {
     /// `[open_item_start..lines_upto]`; it is committed (folded into
     /// `cached_prefix`) only when a later sibling marker closes it.
     open_item_start: usize,
+    /// Whether an inline `$$` is still open in the open item's text (see
+    /// [`OpenDollars`]): its closing `$$` line may be under-indented. Reset per item.
+    dollars: OpenDollars,
     /// `true` when the last classified complete line was blank. A following
     /// sibling marker then makes the list loose (§5.3, "blank between siblings");
     /// a following nested line is an INTERIOR blank — the item stays in the
@@ -3643,7 +3649,7 @@ impl StreamParser {
         // path produces.
         let mut suspended = false;
         let mut block_end = len;
-        match paragraph_end(bytes, cache.cut, ctx) {
+        match paragraph_end(bytes, cache.cut, &mut cache.dollars, ctx) {
             ParaEnd::No => {}
             ParaEnd::OpenBlank(s) => {
                 suspended = true;
@@ -5637,6 +5643,7 @@ impl StreamParser {
                         )?;
                         cache.items.push((s, pos));
                         cache.open_item_start = pos;
+                        cache.dollars = OpenDollars::new(pos);
                         cache.item_blank = false;
                         cache.open_stream = None;
                         cache.stream_disabled = false;
@@ -5652,7 +5659,9 @@ impl StreamParser {
                     // a clean sibling) — the cache can't reproduce either; bail.
                     return None;
                 }
-            } else if container_inner_breaks_paragraph(line, opts.scan_ctx()) {
+            } else if container_inner_breaks_paragraph(line, opts.scan_ctx())
+                && !(!cache.prev_blank && cache.dollars.closes_in_item(bytes, pos, opts.scan_ctx()))
+            {
                 // A shallow NON-marker line that starts/implies a block (heading,
                 // fence, quote, thematic break, HTML, setext underline, table
                 // delimiter, …) ENDS the list — `scan` stops here; bail.
@@ -5701,7 +5710,10 @@ impl StreamParser {
                 } else {
                     return None; // new-list / odd-indent marker
                 }
-            } else if container_inner_breaks_paragraph(partial, opts.scan_ctx()) {
+            } else if container_inner_breaks_paragraph(partial, opts.scan_ctx())
+                && !(!cache.prev_blank
+                    && cache.dollars.closes_in_item(bytes, cache.lines_upto, opts.scan_ctx()))
+            {
                 return None; // shallow block-interrupt ends the list
             } else if cache.prev_blank {
                 return None; // shallow plain text after a blank ends the list
@@ -6989,6 +7001,7 @@ fn build_list_cache(
         cached_prefix,
         lines_upto: start,
         open_item_start: start,
+        dollars: OpenDollars::new(start),
         prev_blank: false,
         item_blank: false,
         item_empty: false,
@@ -7596,6 +7609,7 @@ fn build_paragraph_cache(
         committed_inner,
         fn_occ,
         fn_nums: RegionFnNums::new(start, fn_next),
+        dollars: OpenDollars::new(start),
     })
 }
 
@@ -7849,8 +7863,29 @@ enum ParaEnd {
 /// Single pass: the scan returns at the FIRST terminator it meets, so a
 /// trailing whitespace-only line is [`ParaEnd::OpenBlank`] exactly when nothing
 /// permanent precedes it — no second walk needed to establish that.
-fn paragraph_end(bytes: &[u8], cut: usize, ctx: ScanCtx) -> ParaEnd {
+///
+/// `dollars` is the paragraph's own [`OpenDollars`]. It is moved up to the line
+/// holding `cut` and no further, since the walk restarts from there next time.
+fn paragraph_end(
+    bytes: &[u8],
+    cut: usize,
+    dollars: &mut OpenDollars,
+    ctx: ScanCtx,
+) -> ParaEnd {
     let len = bytes.len();
+    let mut walk: Option<OpenDollars> = None;
+    let mut interrupts = |pos: usize| {
+        would_start_other_block(bytes, pos, ctx)
+            && !walk
+                .get_or_insert_with(|| {
+                    if ctx.math {
+                        let line = if bytes[cut - 1] == b'\n' { cut } else { prev_line_start(bytes, cut) };
+                        dollars.advance(bytes, line);
+                    }
+                    *dollars
+                })
+                .closes_at(bytes, pos, ctx)
+    };
 
     // Phase 1: re-check the line containing `cut` if it has just completed.
     if cut < len && cut > 0 && bytes[cut - 1] != b'\n' {
@@ -7864,7 +7899,7 @@ fn paragraph_end(bytes: &[u8], cut: usize, ctx: ScanCtx) -> ParaEnd {
             if next > cur_line_start && bytes[next - 1] == b'\n' {
                 if is_blank_line(bytes, cur_line_start)
                     || is_setext_underline(bytes, cur_line_start).is_some()
-                    || would_start_other_block(bytes, cur_line_start, ctx)
+                    || interrupts(cur_line_start)
                 {
                     return ParaEnd::Settled;
                 }
@@ -7911,7 +7946,7 @@ fn paragraph_end(bytes: &[u8], cut: usize, ctx: ScanCtx) -> ParaEnd {
             }
             return ParaEnd::Settled;
         }
-        if is_setext_underline(bytes, pos).is_some() || would_start_other_block(bytes, pos, ctx) {
+        if is_setext_underline(bytes, pos).is_some() || interrupts(pos) {
             return ParaEnd::Settled;
         }
         if is_table_delimiter_row(&bytes[pos..end]) {

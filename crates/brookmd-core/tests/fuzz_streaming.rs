@@ -297,3 +297,59 @@ fn single_byte_chunks_never_panic() {
         check_invariants(&p, "1-char finalize");
     }
 }
+
+/// Line fragments that put inline math, display math, prices and code next to
+/// every block that can hold or interrupt them.
+const MATH_LINES: &[&str] = &[
+    "The energy is $$", "$$", "$$ where $m$ is mass.", "E = mc^2", "$$x$$", "$$x$$ and more", "\\[", "\\]",
+    "\\] so *that* holds", "costs $5 and $x$", "$20 each", "**$5** or *$y$*", "\\$5 and $a\\$$", "`$$` as in",
+    "`a", "b` c", "- item $$", "- $x", "  $$", "  more", "> quote $$", "> $$", "> E", "```", "~~~", "# Head $x$",
+    "| $a | b$ |\n|---|---|", "---", "", "", "$$ - dash", "$$ # hash", "$$ (1)", "$$\\tag{2}", "word",
+];
+
+fn math_doc(rng: &mut Rng) -> String {
+    let mut s = String::new();
+    for _ in 0..1 + rng.below(9) {
+        s.push_str(MATH_LINES[rng.below(MATH_LINES.len())]);
+        s.push('\n');
+    }
+    s
+}
+
+/// With math on, streaming in random chunks settles on the one-shot bytes, and
+/// the open view after each chunk equals a one-shot parse of the same prefix.
+#[test]
+fn random_math_streaming_matches_oneshot() {
+    let collect = |p: &StreamParser| p.all_blocks().map(|b| b.html.as_str()).collect::<String>();
+    let parser = || StreamParser::new().with_gfm_math(true);
+    for seed in 1u64..=6000 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let doc = math_doc(&mut rng);
+        let max = 1 + rng.below(9);
+        let mut p = parser();
+        let mut fed = 0;
+        while fed < doc.len() {
+            let end = (fed + 1 + rng.below(max)).min(doc.len());
+            p.append(&doc[fed..end]);
+            fed = end;
+            check_invariants(&p, "math streaming");
+            // The table cache arms its header cells without the open-tail guess, so
+            // an unclosed `$` in one legitimately looks different mid-stream. So do
+            // an indented block opener under a paragraph until its line completes
+            // and a last line that is only whitespace so far.
+            let last = doc[..fed].rsplit('\n').next().unwrap_or("");
+            let blank_so_far = !last.is_empty() && last.trim().is_empty();
+            if doc.contains('|') || doc.contains("  $$") || blank_so_far {
+                continue;
+            }
+            let mut once = parser();
+            once.append(&doc[..fed]);
+            assert_eq!(collect(&p), collect(&once), "open view (seed {seed}) at {:?}", &doc[..fed]);
+        }
+        p.finalize();
+        let mut once = parser();
+        once.append(&doc);
+        once.finalize();
+        assert_eq!(collect(&p), collect(&once), "settled (seed {seed}): {doc:?}");
+    }
+}

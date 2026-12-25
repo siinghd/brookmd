@@ -406,3 +406,59 @@ fn tex_still_speculates_while_streaming() {
         }
     }
 }
+
+// --------------------------------------------------------------------------
+// Display math that opens after prose
+// --------------------------------------------------------------------------
+
+fn display(body: &str) -> String {
+    format!("<span class=\"math math-display\">{body}</span>")
+}
+
+#[test]
+fn closing_dollars_end_inline_display_math() {
+    let eq = display("\nE=mc^2\n");
+    assert_eq!(
+        check("The energy is $$\nE=mc^2\n$$\n\n## Next\n"),
+        format!("<p>The energy is {eq}</p><h2>Next</h2>")
+    );
+    assert_eq!(
+        check("The energy is $$E=mc^2\n$$ as shown\nby him.\n\n## Next\n"),
+        format!("<p>The energy is {} as shown\nby him.</p><h2>Next</h2>", display("E=mc^2\n"))
+    );
+    // Inside a list item, with the closer indented or not, and inside a quote.
+    let item = format!("<ul>\n<li>The energy is {eq}</li>\n<li>two</li>\n</ul>");
+    assert_eq!(check("- The energy is $$\n  E=mc^2\n  $$\n- two\n"), item);
+    // An under-indented line keeps the re-indent that every lazy line gets.
+    let lazy = |html: &str| html.replace("\nE=mc^2\n", "\n    E=mc^2\n    ");
+    assert_eq!(check("- The energy is $$\nE=mc^2\n$$\n- two\n"), lazy(&item));
+    let quote = format!("<blockquote>\n<p>The energy is {eq}</p>\n</blockquote><h2>Next</h2>");
+    assert_eq!(check("> The energy is $$\n> E=mc^2\n> $$\n\n## Next\n"), quote);
+    assert_eq!(check("> The energy is $$\nE=mc^2\n$$\n\n## Next\n"), lazy(&quote));
+}
+
+#[test]
+fn closing_brackets_end_inline_display_math() {
+    assert_eq!(
+        check("The energy is \\[\nE=mc^2\n\\]\n\n## Next\n"),
+        format!("<p>The energy is {}</p><h2>Next</h2>", display("\nE=mc^2\n"))
+    );
+}
+
+#[test]
+fn dollars_that_open_nothing_leave_a_following_block_alone() {
+    let block = "<div class=\"math math-display\">x</div>";
+    // In a code span, escaped, or already closed.
+    for (lead, html) in [
+        ("Use `$$` as in", "Use <code>$$</code> as in"),
+        ("Use \\$$ as in", "Use $$ as in"),
+        ("Use $$y$$ as in", &*format!("Use {} as in", display("y"))),
+    ] {
+        assert_eq!(check(&format!("{lead}\n$$\nx\n$$\n")), format!("<p>{html}</p>{block}"));
+    }
+    // A fence or an earlier paragraph of the same item does not leave one open.
+    let html = check("- a\n  ```\n  $$\n  ```\n$$\nx\n$$\n");
+    assert!(html.ends_with(block), "{html}");
+    let html = check("- a $$\n\n  b\n$$\nx\n$$\n");
+    assert!(html.ends_with(block), "{html}");
+}

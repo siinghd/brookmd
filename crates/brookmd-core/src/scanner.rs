@@ -438,6 +438,7 @@ fn scan_blockquote(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBl
     // is open and whether a fenced code block is open (a non-`>` line cannot
     // continue either of those).
     let mut para_open = false;
+    let mut dollars = OpenDollars::new(start);
     let mut fence: Option<(u8, usize)> = None;
     while pos < bytes.len() {
         if !line_starts_with_marker(bytes, pos, b'>') {
@@ -448,7 +449,8 @@ fn scan_blockquote(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBl
             if is_blank_line(bytes, pos)
                 || fence.is_some()
                 || !para_open
-                || would_start_other_block(bytes, pos, ctx)
+                || (would_start_other_block(bytes, pos, ctx)
+                    && !dollars.closes_at(bytes, pos, ctx))
             {
                 break;
             }
@@ -474,9 +476,16 @@ fn scan_blockquote(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBl
             // indented code only continues an already-open paragraph.
             let inner = strip_container_markers(content, ctx);
             let inner_blank = inner.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
-            if inner_blank || would_start_other_block(inner, 0, ctx) {
+            let closes_dollars = para_open && ctx.math && line_starts_with_dollars(inner, 0) && {
+                dollars.advance(bytes, pos);
+                dollars.open
+            };
+            if inner_blank || (would_start_other_block(inner, 0, ctx) && !closes_dollars) {
                 para_open = false;
             } else if indent_cols(inner) < 4 {
+                if !para_open {
+                    dollars = OpenDollars::new(pos);
+                }
                 para_open = true;
             }
             // else: indented code — leave para_open unchanged.
@@ -514,6 +523,7 @@ fn scan_list(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBlock> {
     } else {
         1
     };
+    let mut dollars = OpenDollars::new(start);
     let mut pos = line_end(bytes, start);
     while pos < bytes.len() {
         if is_blank_line(bytes, pos) {
@@ -566,6 +576,7 @@ fn scan_list(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBlock> {
         if let Some(m) = scan_marker(line, ctx) {
             if m.marker_indent <= edge + 3 {
                 if m.ordered == ordered && m.delim == delim {
+                    dollars = OpenDollars::new(pos);
                     cur_ci = m.content_indent;
                     cur_empty = line
                         .get(m.content_byte)
@@ -578,7 +589,7 @@ fn scan_list(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBlock> {
         }
         // A shallower line that would itself open a new block ends the list;
         // otherwise it is a lazy paragraph continuation of the current item.
-        if would_start_other_block(bytes, pos, ctx) {
+        if would_start_other_block(bytes, pos, ctx) && !dollars.closes_in_item(bytes, pos, ctx) {
             break;
         }
         cur_empty = false;
@@ -945,6 +956,7 @@ pub(crate) fn is_table_delimiter_row(line: &[u8]) -> bool {
 
 fn scan_paragraph(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> RawBlock {
     let mut pos = line_end(bytes, start);
+    let mut dollars = OpenDollars::new(start);
     while pos < bytes.len() {
         if is_blank_line(bytes, pos) {
             break;
@@ -958,7 +970,7 @@ fn scan_paragraph(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> RawBlock {
                 range: start..end,
             };
         }
-        if would_start_other_block(bytes, pos, ctx) {
+        if would_start_other_block(bytes, pos, ctx) && !dollars.closes_at(bytes, pos, ctx) {
             break;
         }
         // §GFM tables: a delimiter row directly under this line turns THIS line
@@ -1152,6 +1164,115 @@ pub(crate) fn would_start_other_block(bytes: &[u8], start: usize, ctx: ScanCtx<'
         || line_starts_component(bytes, start, ctx.component_tags)
         || line_starts_with_marker(bytes, start, b'>')
         || marker_can_interrupt_paragraph(bytes, start)
+}
+
+/// Tracks whether paragraph text has an inline `$$` that is still waiting for its
+/// closer, so the closing `$$` of `The energy is $$⏎E = mc^2⏎$$` is read as the end
+/// of that inline display math and not as the start of a math block (which would
+/// run on and swallow the rest of the document).
+///
+/// The state is advanced lazily, only when a line that starts with `$$` asks for
+/// it, and never moves backwards: a paragraph pays for each line at most once and
+/// ordinary paragraphs pay nothing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenDollars {
+    /// Line start up to which `open` accounts for the text.
+    upto: usize,
+    open: bool,
+    /// Open code fence inside a list item (see [`Self::closes_in_item`]).
+    fence: Option<(u8, usize)>,
+}
+
+impl OpenDollars {
+    pub(crate) fn new(start: usize) -> Self {
+        Self { upto: start, open: false, fence: None }
+    }
+
+    /// Advance over the lines before the line start `pos`, all paragraph text.
+    pub(crate) fn advance(&mut self, bytes: &[u8], pos: usize) {
+        while self.upto < pos {
+            let next = line_end(bytes, self.upto);
+            self.open = dollars_open_after(&bytes[self.upto..next], self.open);
+            self.upto = next;
+        }
+    }
+
+    /// Does the line at `pos` close a `$$` left open by the paragraph text before
+    /// it, and so continue the paragraph?
+    pub(crate) fn closes_at(&mut self, bytes: &[u8], pos: usize, ctx: ScanCtx<'_>) -> bool {
+        if !ctx.math || !line_starts_with_dollars(bytes, pos) {
+            return false;
+        }
+        self.advance(bytes, pos);
+        self.open
+    }
+
+    /// [`Self::closes_at`] for an under-indented line below a list item. The text
+    /// before it is the item's raw lines, which may hold other blocks: each block
+    /// start or blank line begins afresh, and a fenced code body does not count.
+    pub(crate) fn closes_in_item(&mut self, bytes: &[u8], pos: usize, ctx: ScanCtx<'_>) -> bool {
+        if !ctx.math || !line_starts_with_dollars(bytes, pos) {
+            return false;
+        }
+        while self.upto < pos {
+            let next = line_end(bytes, self.upto);
+            let line = &bytes[self.upto..next];
+            let text = &line[line.iter().take_while(|&&b| matches!(b, b' ' | b'\t')).count()..];
+            self.upto = next;
+            if let Some((fc, len)) = self.fence {
+                if is_closing_fence(text, 0, fc, len) {
+                    self.fence = None;
+                }
+                continue;
+            }
+            self.fence = fence_marker(text);
+            let no_math = ScanCtx { math: false, ..ctx };
+            if self.fence.is_some()
+                || is_blank_line(text, 0)
+                || would_start_other_block(text, 0, no_math)
+            {
+                self.open = false;
+            }
+            if self.fence.is_none() {
+                self.open = dollars_open_after(line, self.open);
+            }
+        }
+        self.open
+    }
+}
+
+fn line_starts_with_dollars(bytes: &[u8], start: usize) -> bool {
+    let (indent, body) = strip_indent(line_slice(bytes, start), 3);
+    indent <= 3 && body.starts_with(b"$$")
+}
+
+/// Whether an inline `$$` is open after `line`, given whether one was open before.
+/// Follows the inline parser: a backslash escapes the next byte, a code span
+/// hides its content, any run of two or more `$` opens, and the next such run
+/// closes. Code spans are matched within the line only, because later lines may
+/// not have arrived yet.
+fn dollars_open_after(line: &[u8], mut open: bool) -> bool {
+    let run_at = |i: usize| line[i..].iter().take_while(|&&b| b == b'$').count();
+    let mut i = 0;
+    while i < line.len() {
+        match line[i] {
+            b'$' => {
+                let run = run_at(i);
+                // A closer takes two `$`; an opener's extra `$`s are content.
+                i += if open { run.min(2) } else { run };
+                if run >= 2 {
+                    open = !open;
+                }
+            }
+            b'\\' if !open => i += 2,
+            b'`' if !open => {
+                let run = crate::inline::backtick_run_len(line, i);
+                i = crate::inline::matching_backtick_close(line, i + run, run).unwrap_or(i + run);
+            }
+            _ => i += 1,
+        }
+    }
+    open
 }
 
 /// An allowlisted component open tag at the line start interrupts a paragraph,
