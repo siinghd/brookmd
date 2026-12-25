@@ -64,9 +64,11 @@ const WASM_OK = "script-src 'unsafe-inline' 'wasm-unsafe-eval' http://127.0.0.1:
 let html = "";
 let policy = "";
 let requests = [];
+let outage = [];
 
 function serveDist(res, pathname, headers = {}) {
   requests.push(pathname);
+  if (outage.includes(pathname)) return res.writeHead(503, headers).end();
   const file = path.join(DIST, path.normalize(pathname));
   if (!file.startsWith(DIST + path.sep) || !existsSync(file)) return res.writeHead(404, headers).end();
   res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "text/plain", ...headers }).end(readFileSync(file));
@@ -95,6 +97,8 @@ async function load({ body, csp = "", init, url = app.origin, selector = "#host"
   requests = [];
   const page = await browser.newPage();
   if (init) await page.addInitScript(init);
+  const warnings = [];
+  page.on("console", (m) => m.type() === "warning" && warnings.push(m.text()));
   page.on("pageerror", (e) => console.error("page error:", e.message));
   await page.goto(url);
   await page.waitForFunction(
@@ -104,7 +108,7 @@ async function load({ body, csp = "", init, url = app.origin, selector = "#host"
   );
   const out = await page.evaluate((sel) => ({ html: document.querySelector(sel).innerHTML, errors: window.errors ?? [] }), selector);
   await page.close();
-  return { ...out, requests: [...requests] };
+  return { ...out, requests: [...requests], warnings };
 }
 const renders = (r) => {
   assert.deepEqual(r.errors, []);
@@ -143,6 +147,63 @@ const CASES = {
     });
     renders(r);
     assert.deepEqual(r.requests, ["/standalone.js"]);
+  },
+  "finished messages mounted during an outage render after it": async () => {
+    outage = ["/worker.js", "/worker-fallback.js"];
+    html = `<!doctype html><body><div id="m1"></div><div id="m2"></div><script type="module">
+      const [{ BrookClient, getDefaultPool }, { mountBrookMarkdown }] = await Promise.all([
+        import("${app.origin}/client.js"), import("${app.origin}/dom.js")]);
+      window.pool = getDefaultPool();
+      window.mount = (id) => {
+        const client = new BrookClient({ onError: () => {} });
+        mountBrookMarkdown(client, document.getElementById(id));
+        client.setContent(${JSON.stringify(SOURCE)}, { done: true });
+      };
+      mount("m1");
+    </script>`;
+    policy = "";
+    const page = await browser.newPage();
+    try {
+      await page.goto(app.origin);
+      await page.waitForFunction(() => window.pool?.waitingToRetry);
+      await page.evaluate(() => mount("m2"));
+      outage = [];
+      await page.waitForFunction(() => ["m1", "m2"].every((id) => document.querySelector(`#${id} li:nth-child(2)`)), null, {
+        timeout: 15_000,
+      });
+    } finally {
+      outage = [];
+      await page.close();
+    }
+  },
+  "initBrook() still loading does not disturb an in-process pool": async () => {
+    html = `<!doctype html><script type="module">
+      const [{ initBrook }, { BrookClient }, { createInProcessPool }] = await Promise.all([
+        import("${app.origin}/server.js"), import("${app.origin}/client.js"), import("${app.origin}/in-process.js")]);
+      const slow = initBrook();
+      const client = new BrookClient({ pool: createInProcessPool(), recovery: false });
+      const text = ${JSON.stringify(SOURCE)};
+      client.append(text.slice(0, 9));
+      await Promise.race([client.whenReady(), slow]);
+      await slow;
+      client.append(text.slice(9));
+      client.finalize();
+      setTimeout(() => (window.result = client.getSnapshot().map((b) => b.html).join("")), 100);
+    </script>`;
+    policy = "";
+    const page = await browser.newPage();
+    try {
+      await page.route("**/*.wasm", async (route) => {
+        await new Promise((r) => setTimeout(r, 1000));
+        await route.continue();
+      });
+      await page.goto(app.origin);
+      const out = await (await page.waitForFunction(() => window.result, null, { timeout: 15_000 })).jsonValue();
+      assert.match(out, RENDERED);
+      assert.match(out, /two/);
+    } finally {
+      await page.close();
+    }
   },
   "no Worker at all": async () => {
     renders(await load({ body: clientPage(app.origin), init: "delete globalThis.Worker" }));
@@ -183,7 +244,9 @@ client.finalize();
     vite = await createVite({ root: scratch, configFile: false, logLevel: "error", server: { host: "127.0.0.1", port: 0 } });
     await vite.listen();
     const url = vite.resolvedUrls.local[0];
-    renders(await load({ body: "", url }));
+    const r = await load({ body: "", url });
+    renders(r);
+    assert.ok(r.warnings.some((w) => w.includes('optimizeDeps: { exclude: ["brookmd"] }')), "no Vite hint in the console");
     assert.ok(existsSync(path.join(scratch, "node_modules/.vite/deps/brookmd_client.js")), "Vite did not pre-bundle brookmd");
   },
 };
