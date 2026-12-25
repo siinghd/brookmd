@@ -186,3 +186,69 @@ test("DOM: an element returned again on every patch is not transformed twice", (
   show([think("<p>ab</p>")]);
   expect(el.getAttribute("href")).toBe("/proxy?u=/x");
 });
+
+// ── keyed streaming paths ────────────────────────────────────────────────────
+// An open table / list / blockquote is rendered piecewise from its structured
+// data. The `html` here is deliberately WRONG, so output built from it (instead
+// of from the pieces) fails these tests rather than passing by another route.
+
+const open = (type: Block["kind"]["type"], html: string, data: unknown): Block =>
+  block(html, { kind: { type, data }, open: true });
+const cell = (html: string) => ({ text: "", html });
+const LINK = '<a href="https://evil.test/a">12%</a> 34%';
+const KEYED: [string, Block, Block][] = [
+  [
+    "list",
+    open("List", "<ul>stale</ul>", { ordered: false, start: 1, items: [{ html: LINK }] }),
+    open("List", "<ul>stale!</ul>", { ordered: false, start: 1, items: [{ html: LINK }, { html: LINK }] }),
+  ],
+  [
+    "table",
+    open("Table", "<table>stale</table>", { headers: [cell(LINK)], aligns: [null], rows: [] }),
+    open("Table", "<table>stale!</table>", { headers: [cell(LINK)], aligns: [null], rows: [[cell(LINK)]] }),
+  ],
+  [
+    "blockquote",
+    open("Blockquote", "<blockquote>stale</blockquote>", { nested: [{ html: `<p>${LINK}</p>` }] }),
+    open("Blockquote", "<blockquote>stale!</blockquote>", {
+      nested: [{ html: `<p>${LINK}</p>` }, { html: `<p>${LINK}</p>` }],
+    }),
+  ],
+];
+const pct = { match: /\d+%/g, replace: (t: string) => `[${t}]` };
+
+for (const [name, first, second] of KEYED) {
+  test(`DOM: an open ${name} is transformed piecewise, on build and on patch`, () => {
+    const { client, show } = fakeClient([first]);
+    const host = document.createElement("div");
+    mountBrookMarkdown(client, host, { batch: false, urlTransform: () => "/safe", decorators: [pct] });
+    const settled = host.querySelector("li, th, blockquote > p")!;
+    for (const pieces of [1, 2]) {
+      const html = host.innerHTML;
+      expect(html).not.toContain("stale");
+      expect(html).not.toContain("evil");
+      expect(html.split('<a href="/safe">12%</a> [34%]').length - 1).toBe(pieces);
+      show([second]);
+    }
+    // The finished piece keeps its node: it was not rendered again.
+    expect(host.querySelector("li, th, blockquote > p")).toBe(settled);
+  });
+
+  test(`React: an open ${name} is transformed piecewise`, () => {
+    const html = renderToStaticMarkup(
+      <BrookMarkdown client={fakeClient([second]).client} urlTransform={() => "/safe"} decorators={[pct]} />,
+    );
+    expect(html).not.toContain("stale");
+    expect(html.split('<a href="/safe">12%</a> [34%]').length - 1).toBe(2);
+  });
+
+  // `skipInside` names tags outside the piece's own html.
+  test(`an open ${name} honours skipInside for its enclosing tags`, () => {
+    const enclosing = { list: "ul", table: "table", blockquote: "blockquote" }[name]!;
+    const decorators = [{ ...pct, skipInside: [enclosing] }];
+    expect(dom([second], { decorators }).textContent).not.toContain("[");
+    expect(
+      renderToStaticMarkup(<BrookMarkdown client={fakeClient([second]).client} decorators={decorators} />),
+    ).not.toContain("[");
+  });
+}

@@ -197,6 +197,12 @@ export function __resetKeyedStats(): void {
   keyedHits = 0;
 }
 
+// The tags around the html of one table cell or list item, for `skipInside`.
+const HEAD_CELL = ["th", "tr", "thead", "table"];
+const BODY_CELL = ["td", "tr", "tbody", "table"];
+const UL_ITEM = ["li", "ul"];
+const OL_ITEM = ["li", "ol"];
+
 // Per-kind off-screen size estimate for `contain-intrinsic-size`. Duplicated
 // verbatim from the JSX renderer so per-kind virtualization sizes match.
 const INTRINSIC_PX: Record<string, number> = {
@@ -433,6 +439,10 @@ export function mountBrookMarkdown(
    * when the caller renders the block piecewise.
    */
   function setHtml(el: Element, html: string, outer: readonly string[] = [], decorate = true): void {
+    if (!hasInlineTransforms) {
+      el.innerHTML = html;
+      return;
+    }
     const target = inert ? inert.createElement(el.tagName) : el;
     target.innerHTML = html;
     if (decorators && decorate) decorateDomSubtree(target, decorators, outer);
@@ -820,11 +830,9 @@ export function mountBrookMarkdown(
     // frozen, so a later patch updates only the growing trailing row. Closed
     // tables (and blockData-off tables) take the generic full-HTML path below
     // (closed nodes are frozen by the fingerprint check, already free).
-    // Decorators / urlTransform disable the keyed streaming fast paths (they
-    // build sub-trees from the data channel, bypassing the post-render text/URL
-    // walk) — the block falls through to the generic full-HTML path, which is
-    // then walked once. Still O(n) per block (committed blocks stay frozen).
-    if (kind === "Table" && b.open && !hasInlineTransforms) {
+    // Decorators / urlTransform apply per cell (and below, per list item and per
+    // nested sub-block), so settled ones are not walked again on every patch.
+    if (kind === "Table" && b.open) {
       const data = tableData(b);
       if (data) return buildKeyedTable(b, data, mb);
     }
@@ -835,7 +843,7 @@ export function mountBrookMarkdown(
     // path the generic innerHTML branch uses — so the rebuilt list tracks the
     // structured items instead of re-parsing the whole `<ul>`/`<ol>` HTML. Closed
     // lists fall through (their node is reused untouched, never rebuilt).
-    if (b.open && kind === "List" && !hasInlineTransforms) {
+    if (b.open && kind === "List") {
       const keyed = renderKeyedList(b, mb);
       if (keyed) return keyed;
     }
@@ -850,7 +858,7 @@ export function mountBrookMarkdown(
     // slice of `b.html` (no new innerHTML hole). A `sanitize` hook disables it
     // (it must run over the full wrapper string). Closed blocks fall through —
     // their node fingerprint is stable, so they are never rebuilt anyway.
-    if (b.open && !sanitize && !hasInlineTransforms && (kind === "Blockquote" || kind === "Alert")) {
+    if (b.open && !sanitize && (kind === "Blockquote" || kind === "Alert")) {
       const wrapper = renderKeyedContainer(b, mb);
       if (wrapper) {
         node.appendChild(wrapper);
@@ -886,7 +894,7 @@ export function mountBrookMarkdown(
     const rendered: string[] = new Array(items.length);
     for (let i = 0; i < items.length; i++) {
       const li = document.createElement("li");
-      li.innerHTML = sanitize ? sanitize(items[i].html) : items[i].html;
+      setItemHtml(li, items[i].html, ordered);
       list.appendChild(li);
       rendered[i] = items[i].html;
     }
@@ -894,6 +902,10 @@ export function mountBrookMarkdown(
     // Remember what is on screen so the next patch rewrites only what moved.
     mb.list = { list, ordered, start: ld?.start, items: rendered };
     return node;
+  }
+
+  function setItemHtml(li: Element, html: string, ordered: boolean): void {
+    setHtml(li, sanitize ? sanitize(html) : html, ordered ? OL_ITEM : UL_ITEM);
   }
 
   /**
@@ -940,13 +952,13 @@ export function mountBrookMarkdown(
     // of them, which is a legitimate one-off O(current size) resync.
     for (let i = 0; i < cur.length; i++) {
       if (cur[i] === items[i].html) continue;
-      (kids[i] as HTMLElement).innerHTML = sanitize ? sanitize(items[i].html) : items[i].html;
+      setItemHtml(kids[i], items[i].html, km.ordered);
       cur[i] = items[i].html;
     }
     // Append the items that have arrived since the last patch.
     for (let i = cur.length; i < n; i++) {
       const li = document.createElement("li");
-      li.innerHTML = sanitize ? sanitize(items[i].html) : items[i].html;
+      setItemHtml(li, items[i].html, km.ordered);
       km.list.appendChild(li);
       cur.push(items[i].html);
     }
@@ -971,7 +983,7 @@ export function mountBrookMarkdown(
       title = alertTitleHtml(b.html);
       if (title) {
         const t = document.createElement("div");
-        t.innerHTML = title;
+        setHtml(t, title, [tagName]);
         const titleNode = t.firstElementChild;
         if (titleNode) {
           wrapper.appendChild(titleNode);
@@ -981,7 +993,7 @@ export function mountBrookMarkdown(
     }
     const rendered: string[] = new Array(nested.length);
     for (let i = 0; i < nested.length; i++) {
-      wrapper.appendChild(nestedChild(nested[i].html));
+      wrapper.appendChild(nestedChild(nested[i].html, tagName));
       rendered[i] = nested[i].html;
     }
     mb.container = { wrapper, offset, openTag: openTagOf(b.html), title, nested: rendered };
@@ -992,9 +1004,9 @@ export function mountBrookMarkdown(
   // (`<p>…</p>`, `<ul>…</ul>`, …), so the temp `<div>` is unwrapped and the
   // wrapper holds the real element directly. Shared by the build and the sync so
   // a replaced child is byte-identical to the one a rebuild would have made.
-  function nestedChild(html: string): Element {
+  function nestedChild(html: string, wrapperTag: string): Element {
     const child = document.createElement("div");
-    child.innerHTML = html;
+    setHtml(child, html, [wrapperTag]);
     return child.firstElementChild ?? child;
   }
 
@@ -1017,6 +1029,7 @@ export function mountBrookMarkdown(
     // `<p>`, which is the wrapper's first child, so the match terminates near
     // the start of the html rather than scanning the whole block.
     if (b.kind.type === "Alert" && alertTitleHtml(b.html) !== kc.title) return false;
+    const wrapperTag = b.kind.type === "Alert" ? "div" : "blockquote";
     const cur = kc.nested;
     const kids = kc.wrapper.children;
     if (kids.length !== kc.offset + cur.length) return false;
@@ -1033,12 +1046,12 @@ export function mountBrookMarkdown(
     // node is swapped rather than its innerHTML rewritten.
     for (let i = 0; i < cur.length; i++) {
       if (cur[i] === nested[i].html) continue;
-      kc.wrapper.replaceChild(nestedChild(nested[i].html), kids[kc.offset + i]);
+      kc.wrapper.replaceChild(nestedChild(nested[i].html, wrapperTag), kids[kc.offset + i]);
       cur[i] = nested[i].html;
     }
     // Append the sub-blocks that have arrived since the last patch.
     for (let i = cur.length; i < n; i++) {
-      kc.wrapper.appendChild(nestedChild(nested[i].html));
+      kc.wrapper.appendChild(nestedChild(nested[i].html, wrapperTag));
       cur.push(nested[i].html);
     }
     keyedHits++;
@@ -1122,7 +1135,7 @@ export function mountBrookMarkdown(
     if (tag === "th" && scope) cell.setAttribute("scope", "col");
     if (align) cell.style.textAlign = align;
     // Route cell html through the same sanitize path the generic block uses.
-    cell.innerHTML = sanitize ? sanitize(html) : html;
+    setHtml(cell, sanitize ? sanitize(html) : html, tag === "th" ? HEAD_CELL : BODY_CELL);
     return cell;
   }
 

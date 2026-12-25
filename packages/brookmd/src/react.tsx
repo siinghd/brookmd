@@ -896,6 +896,19 @@ export const BrookMarkdown = memo(BrookMarkdownImpl);
 // full re-parse tick (correctness is unaffected).
 const CHILD_MEMO_CAP = 4096;
 
+interface Transforms {
+  decorators?: Decorator[];
+  urlTransform?: UrlTransform;
+}
+
+// The tags around the html of one keyed piece of a block, for `skipInside`.
+const HEAD_CELL = ["th", "tr", "thead", "table"];
+const BODY_CELL = ["td", "tr", "tbody", "table"];
+const UL_ITEM = ["li", "ul"];
+const OL_ITEM = ["li", "ol"];
+const IN_BLOCKQUOTE = ["blockquote"];
+const IN_ALERT = ["div"];
+
 /** Convert a closed block's HTML to a React tree, memoized on html+components.
  *
  *  When `childMemo` is true (OPEN blocks only — closed blocks are already
@@ -910,13 +923,14 @@ function SafeHtml({
   childMemo,
   decorators,
   urlTransform,
+  ancestors,
 }: {
   html: string;
   components: Components;
   childMemo?: boolean;
-  decorators?: Decorator[];
-  urlTransform?: UrlTransform;
-}) {
+  /** Tags around `html` in its block, for `skipInside`. A module constant. */
+  ancestors?: readonly string[];
+} & Transforms) {
   // One map per mounted SafeHtml instance (i.e. per block.id, since blocks are
   // keyed in the list). Cleared when `components` OR the decorators/urlTransform
   // identity changes — a cached node was built under the old transforms and must
@@ -929,7 +943,7 @@ function SafeHtml({
   // both @types/react 18 and 19 — React 19 removed the global `JSX` namespace,
   // and a consumer's `next build` type-checks this shipped source.
   return useMemo(() => {
-    const opts = { decorators, urlTransform };
+    const opts = { decorators, urlTransform, ancestors };
     if (!childMemo) {
       // Free the map once a block closes (childMemo flips off) so a long doc
       // doesn't retain per-block caches after streaming finishes.
@@ -950,7 +964,7 @@ function SafeHtml({
     const map = memoRef.current;
     if (map.size > CHILD_MEMO_CAP) map.clear();
     return htmlToReact(html, components, map, opts) as ReactElement;
-  }, [html, components, childMemo, decorators, urlTransform]) as ReactElement;
+  }, [html, components, childMemo, decorators, urlTransform, ancestors]) as ReactElement;
 }
 
 /**
@@ -986,18 +1000,28 @@ function SplicedBlock({ className, block }: { className: string; block: Block })
 // fast path's byte-faithful innerHTML).
 function KeyedListItemImpl({
   html,
+  ordered,
   components,
   sanitize,
+  decorators,
+  urlTransform,
 }: {
   html: string;
+  ordered: boolean;
   components?: Components;
   sanitize?: (html: string) => string;
-}) {
+} & Transforms) {
   const safe = sanitize ? sanitize(html) : html;
-  if (components) {
+  if (components || decorators || urlTransform) {
     return (
       <li>
-        <SafeHtml html={safe} components={components} />
+        <SafeHtml
+          html={safe}
+          components={components ?? NO_COMPONENTS}
+          decorators={decorators}
+          urlTransform={urlTransform}
+          ancestors={ordered ? OL_ITEM : UL_ITEM}
+        />
       </li>
     );
   }
@@ -1016,6 +1040,8 @@ function KeyedList({
   items,
   components,
   sanitize,
+  decorators,
+  urlTransform,
 }: {
   className: string;
   ordered: boolean;
@@ -1023,9 +1049,17 @@ function KeyedList({
   items: ListItemData[];
   components?: Components;
   sanitize?: (html: string) => string;
-}) {
+} & Transforms) {
   const children = items.map((it, i) => (
-    <KeyedListItem key={i} html={it.html} components={components} sanitize={sanitize} />
+    <KeyedListItem
+      key={i}
+      html={it.html}
+      ordered={ordered}
+      components={components}
+      sanitize={sanitize}
+      decorators={decorators}
+      urlTransform={urlTransform}
+    />
   ));
   // `start` mirrors the `<ol start="N">` attribute the whole-block HTML carries
   // (omitted for 1, matching render_list); `<ul>` ignores it.
@@ -1050,26 +1084,34 @@ function KeyedContainer({
   block,
   nested,
   components,
+  decorators,
+  urlTransform,
 }: {
   block: Block;
   nested: NestedBlock[];
   components: Components;
-}) {
+} & Transforms) {
   // The wrapper element (`blockquote` / `div`) and its attributes come straight
   // off the rendered opening tag, so the streamed wrapper is byte-faithful.
   const tagName = block.kind.type === "Alert" ? "div" : "blockquote";
   const attrs = useMemo(() => parseOpenTagAttrs(block.html), [block.html]);
+  const shared = {
+    components,
+    decorators,
+    urlTransform,
+    ancestors: block.kind.type === "Alert" ? IN_ALERT : IN_BLOCKQUOTE,
+  };
   const children: ReactElement[] = [];
   // Alerts keep their title `<p class="markdown-alert-title">…</p>` as the first
   // child (it is the wrapper, not a body sub-block, so it is not in `nested`).
   if (block.kind.type === "Alert") {
     const title = alertTitleHtml(block.html);
     if (title) {
-      children.push(<SafeHtml key="title" html={title} components={components} />);
+      children.push(<SafeHtml key="title" html={title} {...shared} />);
     }
   }
   for (let i = 0; i < nested.length; i++) {
-    children.push(<SafeHtml key={i} html={nested[i].html} components={components} />);
+    children.push(<SafeHtml key={i} html={nested[i].html} {...shared} />);
   }
   return createElement(tagName, attrs, children) as ReactElement;
 }
@@ -1120,6 +1162,8 @@ const TableCellView = memo(function TableCellView({
   scope,
   components,
   sanitize,
+  decorators,
+  urlTransform,
 }: {
   tag: "th" | "td";
   html: string;
@@ -1127,10 +1171,15 @@ const TableCellView = memo(function TableCellView({
   scope: boolean;
   components: Components;
   sanitize?: (html: string) => string;
-}) {
+} & Transforms) {
   const tree = useMemo(
-    () => htmlToReact(sanitize ? sanitize(html) : html, components),
-    [html, components, sanitize],
+    () =>
+      htmlToReact(sanitize ? sanitize(html) : html, components, undefined, {
+        decorators,
+        urlTransform,
+        ancestors: tag === "th" ? HEAD_CELL : BODY_CELL,
+      }),
+    [html, components, sanitize, decorators, urlTransform, tag],
   );
   return createElement(
     tag,
@@ -1156,12 +1205,14 @@ function KeyedTable({
   html,
   components,
   sanitize,
+  decorators,
+  urlTransform,
 }: {
   data: TableData;
   html: string;
   components?: Components;
   sanitize?: (html: string) => string;
-}) {
+} & Transforms) {
   const comps = components ?? NO_COMPONENTS;
   // Faithful wrapper attrs not carried in the data channel, sniffed from the
   // (trusted, core-emitted) HTML prefix so the open form matches the closed one.
@@ -1192,6 +1243,8 @@ function KeyedTable({
               scope={scope}
               components={comps}
               sanitize={sanitize}
+              decorators={decorators}
+              urlTransform={urlTransform}
             />
           ))}
         </tr>
@@ -1209,6 +1262,8 @@ function KeyedTable({
                   scope={scope}
                   components={comps}
                   sanitize={sanitize}
+                  decorators={decorators}
+                  urlTransform={urlTransform}
                 />
               ))}
             </tr>
@@ -1313,11 +1368,9 @@ function renderBlockContent({
   const kind = block?.kind?.type;
   if (kind === undefined) return null;
   // Decorators / urlTransform run on the post-parse node tree, so a block that
-  // uses either must take the walk path (htmlToReact via SafeHtml). They also
-  // disable the keyed table/list/container streaming fast paths below (those
-  // build sub-trees from the data channel, bypassing the text/URL transforms) —
-  // the block falls through to the whole-block walk, which is still O(n) per
-  // block (committed blocks stay memo-skipped).
+  // uses either must take the walk path (htmlToReact via SafeHtml). The keyed
+  // table/list/container paths below apply them per cell, item or sub-block, so a
+  // settled one is not walked again on every patch.
   const hasInlineTransforms = !!decorators || !!urlTransform;
 
   // Block-kind override replaces the entire renderer for this block. A
@@ -1378,12 +1431,19 @@ function renderBlockContent({
   // re-tokenizing instead of the whole table re-parsing every patch. Closed
   // tables stay on the memo/full-HTML path below (committed blocks are already
   // free). Falls through when the data channel is absent (blockData off).
-  if (kind === "Table" && block.open && !hasInlineTransforms) {
+  if (kind === "Table" && block.open) {
     const data = block.kind.data as TableData | undefined;
     if (data && Array.isArray(data.rows)) {
       return (
         <div className={className}>
-          <KeyedTable data={data} html={block.html} components={components} sanitize={sanitize} />
+          <KeyedTable
+            data={data}
+            html={block.html}
+            components={components}
+            sanitize={sanitize}
+            decorators={decorators}
+            urlTransform={urlTransform}
+          />
         </div>
       );
     }
@@ -1397,7 +1457,7 @@ function renderBlockContent({
   // tail item that actually grew. Closed lists fall through (committed = free).
   // Skipped when a tag-level `ul`/`ol`/`li` override is present so those keep
   // controlling the wrappers via the whole-block path.
-  if (block.open && kind === "List" && !hasInlineTransforms) {
+  if (block.open && kind === "List") {
     const ld = block.kind.data as ListData | undefined;
     const items = ld?.items;
     const tagOverride =
@@ -1411,6 +1471,8 @@ function renderBlockContent({
           items={items}
           components={components}
           sanitize={sanitize}
+          decorators={decorators}
+          urlTransform={urlTransform}
         />
       );
     }
@@ -1434,9 +1496,8 @@ function renderBlockContent({
   // children route through `htmlToReact` under the stable empty map — exactly
   // what the keyed TABLE path has always done by default.
   //
-  // Still off for: a `sanitize` hook (it must run over the full wrapper string),
-  // decorators/urlTransform (they must walk the whole subtree), and closed
-  // blocks (stable html, already memo-skipped wholesale).
+  // Still off for: a `sanitize` hook (it must run over the full wrapper string)
+  // and closed blocks (stable html, already memo-skipped wholesale).
   //
   // NOT gated on `__fullRebuild`. That flag turns off incremental APPLICATION
   // (the frozen/tail code mirror, the delta splice) so a reference tree renders
@@ -1448,12 +1509,18 @@ function renderBlockContent({
   // a splice bug on every commit. Convergence is still checked where it is
   // meaningful: at settle the block closes, both trees take the whole-html path,
   // and the one-shot comparison must be byte-identical.
-  if (block.open && !sanitize && !hasInlineTransforms && (kind === "Blockquote" || kind === "Alert")) {
+  if (block.open && !sanitize && (kind === "Blockquote" || kind === "Alert")) {
     const nested = (block.kind.data as { nested?: NestedBlock[] } | undefined)?.nested;
     if (Array.isArray(nested)) {
       return (
         <div className={className}>
-          <KeyedContainer block={block} nested={nested} components={components ?? NO_COMPONENTS} />
+          <KeyedContainer
+            block={block}
+            nested={nested}
+            components={components ?? NO_COMPONENTS}
+            decorators={decorators}
+            urlTransform={urlTransform}
+          />
         </div>
       );
     }

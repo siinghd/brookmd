@@ -289,17 +289,26 @@ async function oneShot(snapshot: Block[]): Promise<string> {
 //   DOM   list 283.9×, blockquote 317.5×  (keyed renderers rebuilt everything)
 //   React blockquote 9.2× → 14.5× → 22.6× at 5/10/20 KB (KeyedContainer was
 //         unreachable without a `components` map, so it fell to the html path)
-const CASES: Array<[string, string, number]> = [
+const TRANSFORMS = {
+  urlTransform: (url: string) => url,
+  decorators: [{ match: "no such text", replace: (t: string) => t }],
+};
+const CASES: Array<[string, string, number, Record<string, unknown>?]> = [
   ["20KB streamed list", listDoc(20 * KB), 4],
   ["20KB streamed blockquote", quoteDoc(20 * KB), 4],
   ["20KB streamed table", tableDoc(20 * KB), 4],
+  // The same three under a urlTransform + decorator, which is how a chat with a
+  // URL policy runs. They used to fall back to re-walking the whole block.
+  ["20KB streamed list, transformed", listDoc(20 * KB), 4, TRANSFORMS],
+  ["20KB streamed blockquote, transformed", quoteDoc(20 * KB), 4, TRANSFORMS],
+  ["20KB streamed table, transformed", tableDoc(20 * KB), 4, TRANSFORMS],
 ];
 
 test.skipIf(!haveWasm)(
   "React's keyed list / container / table paths are incremental, not quadratic",
   async () => {
-    for (const [name, doc, bound] of CASES) {
-      const s = await measure(doc, true);
+    for (const [name, doc, bound, props] of CASES) {
+      const s = await measure(doc, true, props);
       expect(`${name}: ${s.patches > 500}`).toBe(`${name}: true`);
       const ratio = s.chars / s.finalMarkup;
       if (ratio > bound) {
@@ -378,8 +387,8 @@ test.skipIf(!haveWasm)(
  * This distinction is the whole reason these exist. Comparing two trees — even
  * one built with `__fullRebuild` — cannot catch a fault in the BRANCH CONDITION,
  * because both trees evaluate the same faulty condition and agree perfectly.
- * Mutation-testing confirmed it: dropping `block.open`, `!sanitize` or
- * `!hasInlineTransforms` left every comparison-based test green. Each assertion
+ * Mutation-testing confirmed it: dropping `block.open` or
+ * `!sanitize` left every comparison-based test green. Each assertion
  * below therefore checks the tree against something the branch cannot influence
  * — the block's own html, the sanitizer's contract, the decorator's output.
  */
@@ -407,9 +416,8 @@ test.skipIf(!haveWasm)("the keyed-container branch stays inside its guards", asy
   expect(`sanitizer leaks: ${leaked}`).toBe("sanitizer leaks: 0");
   expect(sawMasked).toBe(true);
 
-  // !hasInlineTransforms: decorators walk the parsed subtree, which the keyed
-  // path bypasses — so a decorated container must fall through to the walk path
-  // for as long as it is streaming, not only at the end.
+  // Decorators run per nested sub-block on this path, so every commit must be
+  // decorated for as long as the container is streaming, not only at the end.
   let undecorated = 0;
   let sawDecoration = false;
   await measure(

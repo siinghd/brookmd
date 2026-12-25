@@ -252,6 +252,11 @@ function measure(doc: string, opts: MountOptions, blockData = true): Sample {
   return sample;
 }
 
+const TRANSFORMS: MountOptions = {
+  urlTransform: (url) => url,
+  decorators: [{ match: "no such text", replace: (t) => t }],
+};
+
 // [name, document, mount options, bound as a multiple of the final markup,
 //  blockData (default true)]
 const CASES: Array<[string, string, MountOptions, number, boolean?]> = [
@@ -275,6 +280,11 @@ const CASES: Array<[string, string, MountOptions, number, boolean?]> = [
   ["20KB streamed blockquote", quoteDoc(20 * KB), {}, 4],
   // 1.7× measured, flat — the keyed tbody was already incremental.
   ["20KB streamed table", tableDoc(20 * KB), {}, 4],
+  // The same three under a urlTransform + decorator, which is how a chat with a
+  // URL policy runs. They used to fall back to re-walking the whole block.
+  ["20KB streamed list, transformed", listDoc(20 * KB), TRANSFORMS, 4],
+  ["20KB streamed blockquote, transformed", quoteDoc(20 * KB), TRANSFORMS, 4],
+  ["20KB streamed table, transformed", tableDoc(20 * KB), TRANSFORMS, 4],
 ];
 
 /**
