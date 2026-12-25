@@ -642,8 +642,9 @@ HTML** — skip the import and nothing is styled.
 > `.brook-md` styles.
 
 Re-theme by overriding a few CSS variables; it's light by default and switches to
-dark automatically via `prefers-color-scheme` (force a mode with
-`class="brook-md brook-dark"` or `brook-light`):
+dark automatically via `prefers-color-scheme`, or when an ancestor carries
+`.dark` / `data-theme="dark"` (`.light` / `data-theme="light"` for the reverse).
+Force a mode on the root with `class="brook-md brook-dark"` or `brook-light`:
 
 ```css
 .brook-md {

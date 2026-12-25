@@ -36,10 +36,10 @@ selectors:
 | Motion | `--brook-caret` (colour), `--brook-caret-anim`, `--brook-pill-anim` — both animations are set to `none` under `prefers-reduced-motion: reduce` |
 | Sizing | `--brook-radius`, `--brook-gap` |
 
-**Dark mode** is automatic via `prefers-color-scheme`. Force a mode with
-`class="brook-md brook-dark"` or `class="brook-md brook-light"` — the
-`prefers-color-scheme` block is written as `.brook-md:not(.brook-light)`, so
-`brook-light` wins in a dark OS and `.brook-md.brook-dark` wins in a light one.
+**Dark mode** is automatic via `prefers-color-scheme`. An ancestor's theme wins
+over the OS: `.dark` or `data-theme="dark"`, and `.light` or
+`data-theme="light"` for the reverse. Force a mode on the root itself, over both,
+with `class="brook-md brook-dark"` or `class="brook-md brook-light"`.
 
 ---
 

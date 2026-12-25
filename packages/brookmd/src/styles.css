@@ -9,8 +9,10 @@
  * (the renderer's root) and driven by CSS custom properties, so you re-theme by
  * overriding a few `--brook-*` vars rather than rewriting selectors.
  *
- * Light by default; dark automatically via `prefers-color-scheme`. Force a mode
- * with `<div class="brook-md brook-dark">` or `brook-light`.
+ * Light by default; dark automatically via `prefers-color-scheme`. A theme set
+ * on an ancestor wins over the OS: `.dark` / `[data-theme="dark"]`, or `.light` /
+ * `[data-theme="light"]`. Force a mode on the root itself, over both, with
+ * `<div class="brook-md brook-dark">` or `brook-light`.
  */
 
 .brook-md {
@@ -63,9 +65,14 @@
   overflow-wrap: anywhere;
 }
 
-/* Dark — automatic, and as an explicit `.brook-dark` escape hatch. */
+/* Dark — automatic from the OS, from an ancestor's theme toggle, and as an
+   explicit `.brook-dark` escape hatch. Light needs no palette of its own: each
+   dark rule steps aside for a light ancestor (or `.brook-light`) and the base
+   block above applies, so overrides written against `.brook-md` keep working.
+   A light section inside a dark page is light, and the reverse. Every ancestor
+   test sits in `:where()` so all three rules weigh the same as before. */
 @media (prefers-color-scheme: dark) {
-  .brook-md:not(.brook-light) {
+  .brook-md:not(.brook-light):not(:where(.light *, [data-theme="light"] *)) {
     --brook-fg: #e6edf3;
     --brook-fg-muted: #9198a1;
     --brook-fg-faint: #6e7681;
@@ -90,6 +97,7 @@
     --brook-t-var: #ffa657;
   }
 }
+:where(.dark, [data-theme="dark"]) .brook-md:not(.brook-light):not(:where(:is(.dark, [data-theme="dark"]) :is(.light, [data-theme="light"]) *)),
 .brook-md.brook-dark {
   --brook-fg: #e6edf3;
   --brook-fg-muted: #9198a1;

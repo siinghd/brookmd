@@ -184,3 +184,19 @@ test("list markers are restated so a `list-style: none` reset cannot remove them
   // A task item shows its checkbox, not a bullet beside a checkbox.
   expect(rule('.brook-md ul > li:has(> input[type="checkbox"]:first-child)')).toContain("list-style-type: none");
 });
+
+test("dark mode follows an ancestor theme toggle, and light ancestors opt out of the OS", () => {
+  // The browser semantics (nesting, OS preference, specificity) need a real
+  // engine; this pins the selectors they were verified with.
+  const media = cssCode.slice(cssCode.indexOf("@media (prefers-color-scheme: dark)"));
+  const auto = media.slice(media.indexOf("{") + 1, media.indexOf("{", media.indexOf("{") + 1)).trim();
+  expect(auto).toBe('.brook-md:not(.brook-light):not(:where(.light *, [data-theme="light"] *))');
+
+  const end = cssCode.indexOf(".brook-md.brook-dark {");
+  const list = splitSelectors(cssCode.slice(cssCode.lastIndexOf("}", end) + 1, end + ".brook-md.brook-dark".length));
+  expect(list).toEqual([
+    ':where(.dark, [data-theme="dark"]) .brook-md:not(.brook-light)' +
+      ':not(:where(:is(.dark, [data-theme="dark"]) :is(.light, [data-theme="light"]) *))',
+    ".brook-md.brook-dark",
+  ]);
+});
