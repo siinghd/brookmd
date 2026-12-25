@@ -160,6 +160,13 @@ jobs:
         run: bun run test:ssr-cold
       - name: Web build
         run: bun run build:web
+      - name: Install Chromium for the browser smokes
+        working-directory: web
+        run: bunx playwright install --with-deps chromium
+      - name: Delivery smoke (another origin, no worker file, CSP, Vite pre-bundling)
+        run: node web/delivery.smoke.mjs
+      - name: URL policy smoke (no request reaches a blocked origin)
+        run: node web/url-policy.smoke.mjs
       - name: Consumer smoke (packed tarball on React 18 + 19, react-server condition, Vite output)
         # The only place the server entry is loaded the way React Server
         # Components load it: `--conditions=react-server`, where React has no
