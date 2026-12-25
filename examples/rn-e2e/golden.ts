@@ -7,7 +7,7 @@
 // parser and asserts each patch equals the corresponding golden below.
 //
 // CHANGING ANY STRING HERE IS A BREAKING WIRE CHANGE — keep in lockstep with the
-// Rust goldens.
+// Rust goldens (packages/brookmd-react-native/test/e2e-golden.test.ts compares them).
 
 /** Fixed document, streamed in fixed chunks (verbatim from the core golden test). */
 export const CHUNKS: readonly string[] = [
@@ -24,10 +24,10 @@ export const OFF_APPEND_1 =
   '{"newly_committed":[{"id":1,"kind":{"type":"Paragraph"},"start":9,"end":21,"html":"<p>Hello world</p>","open":false,"speculative":false},{"id":2,"kind":{"type":"CodeBlock","data":{"lang":"rust"}},"start":22,"end":45,"html":"<pre><code class=\\"language-rust\\" data-lang=\\"rust\\">let x = 1;\\n</code></pre>","open":false,"speculative":false}],"active":[]}';
 
 export const OFF_APPEND_2 =
-  '{"newly_committed":[],"active":[{"id":3,"kind":{"type":"Table"},"start":46,"end":76,"html":"<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>","open":true,"speculative":true}]}';
+  '{"newly_committed":[],"active":[{"id":3,"kind":{"type":"Table"},"start":46,"end":76,"html":"<table>\\n<thead>\\n<tr>\\n<th>A</th>\\n<th>B</th>\\n</tr>\\n</thead>\\n<tbody>\\n<tr>\\n<td>1</td>\\n<td>2</td>\\n</tr>\\n</tbody>\\n</table>","open":true,"speculative":true}]}';
 
 export const OFF_FINALIZE =
-  '{"newly_committed":[{"id":3,"kind":{"type":"Table"},"start":46,"end":76,"html":"<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>","open":false,"speculative":false}],"active":[]}';
+  '{"newly_committed":[{"id":3,"kind":{"type":"Table"},"start":46,"end":76,"html":"<table>\\n<thead>\\n<tr>\\n<th>A</th>\\n<th>B</th>\\n</tr>\\n</thead>\\n<tbody>\\n<tr>\\n<td>1</td>\\n<td>2</td>\\n</tr>\\n</tbody>\\n</table>","open":false,"speculative":false}],"active":[]}';
 
 /** Expected patches, in stream order: append(chunk0..2) then finalize(). */
 export const EXPECTED: readonly string[] = [OFF_APPEND_0, OFF_APPEND_1, OFF_APPEND_2, OFF_FINALIZE];
