@@ -283,7 +283,7 @@ container re-renders only its open last inner block.
 interface Decorator {
   match: RegExp | string;                                  // tested per inline TEXT node
   replace: (matchText: string, groups: string[]) => BrookNode; // PURE
-  skipInside?: string[];                                   // default ['a','code','pre','kbd']
+  skipInside?: string[];                                   // default ['a','code','pre','kbd','math'] (math = class `math`)
 }
 
 type UrlTransform = (url: string, ctx: { tag: string; attr: "href" | "src" | "poster" }) => string;

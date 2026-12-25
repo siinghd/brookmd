@@ -345,3 +345,48 @@ test("`hidden` content stays hidden in React, as in the HTML it is made from", a
     expect(at("x <span hidden>secret</span> y")).toContain('<span hidden="">secret</span>');
   }
 });
+
+// The keyed list writes its own `<ul>`, `<ol>` and `<li>`, so it has to restate `dir`.
+// Without it a right-to-left list streams from the wrong side and flips when it closes.
+test("an open list keeps dir=\"auto\" on its tags, with and without a transform", () => {
+  for (const [ordered, tag] of [[false, 'ul dir="auto"'], [true, 'ol dir="auto" start="3"']] as const) {
+    const list = (dir: boolean, ...items: string[]): Block => {
+      const attr = dir ? ' dir="auto"' : "";
+      const body = items.map((h) => `<li${attr}>${h}</li>\n`).join("");
+      const html = `<${dir ? tag : tag.replace(' dir="auto"', "")}>\n${body}</${tag.slice(0, 2)}>`;
+      return open("List", html, { ordered, start: ordered ? 3 : 1, items: items.map((h) => ({ html: h })) });
+    };
+    for (const props of [{}, { urlTransform: (u: string) => u }, { decorators: [pct] }]) {
+      for (const dir of [true, false]) {
+        const { client, show } = fakeClient([list(dir, "a")]);
+        const host = document.createElement("div");
+        mountBrookMarkdown(client, host, { batch: false, ...props });
+        // Whitespace between items aside, what is on screen is what the core wrote.
+        const settled = (b: Block) => b.html.replace(/\n/g, "");
+        expect(host.innerHTML).toContain(settled(list(dir, "a")));
+        show([list(dir, "ab", "c")]); // one item rewritten, one appended
+        expect(host.innerHTML).toContain(settled(list(dir, "ab", "c")));
+        expect(
+          renderToStaticMarkup(<BrookMarkdown client={fakeClient([list(dir, "ab", "c")]).client} {...props} />),
+        ).toContain(settled(list(dir, "ab", "c")));
+      }
+    }
+  }
+});
+
+// A `.math` node's text is TeX, which `brookmd/enhance` reads back to typeset and copy.
+test("decorators leave math source alone by default, inline, display and in a table cell", () => {
+  const math = '<span class="math math-inline">a -&gt; b</span>';
+  const html = `<p>x -&gt; y ${math} <span class="math math-display">c -&gt; d</span></p>`;
+  const arrow = { match: "->", replace: () => "→" };
+  const row = open("Table", "<table></table>", { headers: [cell(math)], aligns: [null], rows: [[cell(math)]] });
+  const both = (b: Block, decorators: any[]) => [
+    dom([b], { decorators }).innerHTML,
+    renderToStaticMarkup(<BrookMarkdown client={fakeClient([b]).client} decorators={decorators} />),
+  ];
+  for (const out of both(block(html), [arrow])) expect(out).toContain(html.replace("x -&gt; y", "x → y"));
+  for (const out of both(row, [arrow])) expect(out.split(math).length - 1).toBe(2);
+  // `skipInside` still decides, and a class that only starts like it is not math.
+  for (const out of both(block(html), [{ ...arrow, skipInside: [] }])) expect(out).not.toContain("-&gt;");
+  for (const out of both(block('<p class="mathy">a -&gt; b</p>'), [arrow])) expect(out).toContain("a → b");
+});

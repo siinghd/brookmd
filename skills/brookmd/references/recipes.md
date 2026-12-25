@@ -355,6 +355,9 @@ const COMPONENTS: Components = {
 };
 ```
 
+The props include `disabled`: an override that spreads them needs `disabled={false}`
+after the spread.
+
 With `a11y: true` the core wraps the checkbox and its text in a `<label>`, which
 is what you want for screen readers.
 

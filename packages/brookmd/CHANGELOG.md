@@ -41,6 +41,12 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   - The DOM renderer (also Vue, Svelte, Solid and the element) applies it to what an
     override returns, for each URL that comes from the block's own HTML. URLs that your
     override writes itself, or has already proxied, stay as they are.
+- **Decorators skip math** (`skipInside` defaults to `a`, `code`, `pre`, `kbd` and now
+  `math`), so that they cannot change a formula.
+- **React: task checkboxes are `disabled` in every configuration**, as the markdown core
+  writes them. Before, `components`, `urlTransform` or `decorators` dropped the attribute.
+  An `input` override that spreads its props to make the boxes clickable must now set
+  `disabled={false}` after the spread.
 - **`<BrookMarkdownStatic>` highlights code** and uses the live renderer's code block
   markup, so a custom style on `.brook-block-codeblock` no longer matches there.
   `renderToString` output is unchanged.
@@ -50,6 +56,13 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   `.dark .brook-md { … }` anywhere, wins over the ancestor's palette.
 - **Tag overrides for tables, quotes and alerts apply while the block is streaming**, as
   they already did after it closed.
+- **TypeScript**, for code that builds on brookmd's types:
+  - `BrookMarkdown` in React has new props. An interface that extends its props and gives
+    one of these names another type needs `Omit<…, "children" | "content" | "streaming" |
+    "config" | "onError" | "fallback">` first.
+  - `brookmd/element` now declares `brook-markdown` in `HTMLElementTagNameMap`. Delete
+    your own declaration of that tag.
+  - `client` may be `null` or absent in the Vue and Solid prop types.
 - **Vue:** `className` lands on the renderer's root, not on the wrapper.
 - **`initBrook()`**: a failed load rejects with a message that names
   `initBrook({ wasm })`. The original error is its `cause`.
@@ -104,11 +117,13 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 - **Prices and shell variables no longer flash as math** while they stream.
 - **Two cases where a finished document differed from its one-shot parse**: a table before
   a line that was still growing, and a container cut inside a construct of several lines.
+- **`dirAuto` with `blockData`**: an open list has `dir="auto"` on its tags, as it does once
+  closed. A right-to-left list streamed from the left.
 - **An emoji split between two chunks** is no longer two replacement characters.
 - **React: a finished task stays ticked** when `components`, `urlTransform` or `decorators`
   is in use, and in `<BrookMarkdownStatic>`. `checked=""` was read as false. The same goes
-  for the other boolean attributes: `open` on `<details>` and `<dialog>`, and `hidden`, whose
-  text was shown.
+  for the other boolean attributes: `open` on `<details>` and `<dialog>`, `hidden`, whose
+  text was shown, and `disabled` (see "Changed").
 - **React: a single-use `stream` is read once under StrictMode**, and one that comes back
   after `null` does not duplicate its text.
 - **Solid: an option written inline no longer remounts the document on every token.** In

@@ -48,7 +48,8 @@ export interface Decorator {
   match: RegExp | string;
   /** PURE fn building the replacement for ONE match. Returns framework nodes. */
   replace: (matchText: string, groups: string[]) => BrookNode;
-  /** Ancestor tags to skip. Default `['a','code','pre','kbd']`. */
+  /** Ancestor tags to skip. Default `['a','code','pre','kbd','math']`, where `math` is
+   *  any element of class `math`. */
   skipInside?: string[];
 }
 

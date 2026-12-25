@@ -5,7 +5,7 @@ import { morph } from "./morph";
 import { incView, newIncCode, paintIncCode, spliceHtml, spliceKeep, type IncCode, type TailMode } from "./splice";
 import type { Align, Block, BlockComponentProps, BlockKindTag, ContainerData, Decorator, LinkClickInfo, ListData, RenderMetricsHook, TableData, UrlTransform } from "./types-core";
 import { blockProps, extractLang } from "./block-props";
-import { decorateSegments } from "./decorate";
+import { decorateSegments, isMathClass, MATH_ANCESTOR } from "./decorate";
 import { isTransformedUrlAttr, transformUrlAttr, urlsInAttr } from "./url-attrs";
 
 /**
@@ -117,7 +117,7 @@ export interface MountOptions {
    * Wrap or replace matched inline **text** while streaming (parity with the
    * React `decorators` prop). Each {@link Decorator} runs POST-render over the
    * block's real TEXT nodes via a `TreeWalker` (after `innerHTML`), once per
-   * committed block, honoring `skipInside` (default `a`/`code`/`pre`/`kbd`).
+   * committed block, honoring `skipInside` (default `a`/`code`/`pre`/`kbd`, and math).
    *
    * **Trusted surface.** A decorator's `replace` may return a `Node` or a string;
    * a returned Node is inserted as-is and is NOT sanitized (a `javascript:` href
@@ -349,6 +349,8 @@ interface KeyedList {
   ordered: boolean;
   /** The `start` currently reflected in the `start="N"` attribute. */
   start?: number;
+  /** Whether the tags carry `dir="auto"` (`dirAuto`), as they will once closed. */
+  dir: boolean;
   /** The html currently rendered into each `<li>`, index-aligned with them. */
   items: string[];
 }
@@ -930,20 +932,28 @@ export function mountBrookMarkdown(
     node.className = genericClassName(b);
     const ordered = !!ld?.ordered;
     const list = document.createElement(ordered ? "ol" : "ul");
+    const dir = hasAutoDir(b.html);
+    if (dir) list.setAttribute("dir", "auto");
     if (ordered && ld!.start !== undefined && ld!.start !== 1) {
       list.setAttribute("start", String(ld!.start));
     }
     const rendered: string[] = new Array(items.length);
     for (let i = 0; i < items.length; i++) {
-      const li = document.createElement("li");
-      setItemHtml(li, items[i].html, ordered);
+      const li = keyedItem(items[i].html, ordered, dir);
       list.appendChild(li);
       rendered[i] = items[i].html;
     }
     node.appendChild(list);
     // Remember what is on screen so the next patch rewrites only what moved.
-    mb.list = { list, ordered, start: ld?.start, items: rendered };
+    mb.list = { list, ordered, start: ld?.start, dir, items: rendered };
     return node;
+  }
+
+  function keyedItem(html: string, ordered: boolean, dir: boolean): HTMLElement {
+    const li = document.createElement("li");
+    if (dir) li.setAttribute("dir", "auto");
+    setItemHtml(li, html, ordered);
+    return li;
   }
 
   function setItemHtml(li: Element, html: string, ordered: boolean): void {
@@ -999,8 +1009,7 @@ export function mountBrookMarkdown(
     }
     // Append the items that have arrived since the last patch.
     for (let i = cur.length; i < n; i++) {
-      const li = document.createElement("li");
-      setItemHtml(li, items[i].html, km.ordered);
+      const li = keyedItem(items[i].html, km.ordered, km.dir);
       km.list.appendChild(li);
       cur.push(items[i].html);
     }
@@ -1107,7 +1116,7 @@ export function mountBrookMarkdown(
     const node = document.createElement("div");
     node.className = "brook-block brook-block-table brook-open" + (b.speculative ? " brook-speculative" : "");
     const table = document.createElement("table");
-    if (b.html.startsWith('<table dir="auto"')) table.setAttribute("dir", "auto");
+    if (hasAutoDir(b.html)) table.setAttribute("dir", "auto");
     const scope = b.html.includes('<th scope="col"');
 
     const thead = document.createElement("thead");
@@ -1688,6 +1697,9 @@ function openTagOf(html: string): string {
   return gt < 0 ? html : html.slice(0, gt);
 }
 
+/** Whether the block's own tag carries `dir="auto"`, which the core writes first. */
+const hasAutoDir = (html: string): boolean => /^<[a-z]+ dir="auto"/.test(html);
+
 function applyOpenTagAttrs(el: HTMLElement, html: string): void {
   const open = openTagOf(html);
   let m: RegExpExecArray | null;
@@ -1717,6 +1729,7 @@ function ancestorTags(node: Node, root: Element, outer: readonly string[]): stri
   let p = node.parentNode as HTMLElement | null;
   while (p && p !== root) {
     if (p.tagName) out.push(p.tagName.toLowerCase());
+    if (isMathClass(p.getAttribute?.("class") ?? "")) out.push(MATH_ANCESTOR);
     p = p.parentNode as HTMLElement | null;
   }
   return out;

@@ -1,7 +1,7 @@
 import { createElement, Fragment, version, type ComponentType, type ReactElement, type ReactNode } from "react";
 import type { Components } from "./types";
 import type { Decorator, UrlTransform } from "./types-core";
-import { decorateSegments } from "./decorate";
+import { decorateSegments, isMathClass, MATH_ANCESTOR } from "./decorate";
 import { isTransformedUrlAttr, transformUrlAttr } from "./url-attrs";
 import { decodeEntities, safeUrl } from "./url-safety";
 import { warnOnce } from "./warn";
@@ -464,9 +464,11 @@ function nodesToReact(
     } else {
       // Track the enclosing tag chain (mutated push/pop, no per-node alloc) so a
       // decorator's `skipInside` (default a/code/pre/kbd) can be honored.
-      ancestors.push(n.tag);
+      const depth = ancestors.length;
+      if (typeof n.attrs.class === "string" && isMathClass(n.attrs.class)) ancestors.push(MATH_ANCESTOR);
+      ancestors.push(n.tag); // last: the text branch above reads the parent's tag
       out.push(createElement(type, props, nodesToReact(n.children, components, key + ".", ctx, ancestors)));
-      ancestors.pop();
+      ancestors.length = depth;
     }
   }
   // `null` (not an empty array) for no children, so a self-closing / empty inline

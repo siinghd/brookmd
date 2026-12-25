@@ -18,8 +18,13 @@
 
 import type { Decorator } from "./types-core";
 
+/** What a walker adds to `ancestors` for an element of class `math`. Its text is TeX
+ *  that a typesetter reads back, so changing it would change the formula. */
+export const MATH_ANCESTOR = "math";
+export const isMathClass = (className: string): boolean => /(?:^|\s)math(?:\s|$)/.test(className);
+
 /** Ancestor tags inside which decoration is skipped by default. */
-export const DEFAULT_SKIP: readonly string[] = ["a", "code", "pre", "kbd"];
+export const DEFAULT_SKIP: readonly string[] = ["a", "code", "pre", "kbd", MATH_ANCESTOR];
 
 /** A run of the original text, or one matched span the caller turns into a node. */
 export type DecorateSegment =

@@ -1005,6 +1005,7 @@ function SplicedBlock({ className, block }: { className: string; block: Block })
 function KeyedListItemImpl({
   html,
   ordered,
+  dir,
   components,
   sanitize,
   decorators,
@@ -1012,13 +1013,14 @@ function KeyedListItemImpl({
 }: {
   html: string;
   ordered: boolean;
+  dir?: "auto";
   components?: Components;
   sanitize?: (html: string) => string;
 } & Transforms) {
   const safe = sanitize ? sanitize(html) : html;
   if (components || decorators || urlTransform) {
     return (
-      <li>
+      <li dir={dir}>
         <SafeHtml
           html={safe}
           components={components ?? NO_COMPONENTS}
@@ -1029,7 +1031,7 @@ function KeyedListItemImpl({
       </li>
     );
   }
-  return <li dangerouslySetInnerHTML={{ __html: safe }} />;
+  return <li dir={dir} dangerouslySetInnerHTML={{ __html: safe }} />;
 }
 const KeyedListItem = memo(KeyedListItemImpl);
 
@@ -1041,6 +1043,7 @@ function KeyedList({
   className,
   ordered,
   start,
+  dir,
   items,
   components,
   sanitize,
@@ -1050,6 +1053,8 @@ function KeyedList({
   className: string;
   ordered: boolean;
   start?: number;
+  /** `dirAuto`: the tags carry `dir="auto"`, as they will once the list closes. */
+  dir?: "auto";
   items: ListItemData[];
   components?: Components;
   sanitize?: (html: string) => string;
@@ -1059,6 +1064,7 @@ function KeyedList({
       key={i}
       html={it.html}
       ordered={ordered}
+      dir={dir}
       components={components}
       sanitize={sanitize}
       decorators={decorators}
@@ -1068,8 +1074,8 @@ function KeyedList({
   // `start` mirrors the `<ol start="N">` attribute the whole-block HTML carries
   // (omitted for 1, matching render_list); `<ul>` ignores it.
   const inner = ordered
-    ? createElement("ol", start !== undefined && start !== 1 ? { start } : null, children)
-    : createElement("ul", null, children);
+    ? createElement("ol", start !== undefined && start !== 1 ? { dir, start } : { dir }, children)
+    : createElement("ul", { dir }, children);
   return <div className={className}>{inner}</div>;
 }
 
@@ -1478,6 +1484,7 @@ function renderBlockContent({
           className={className}
           ordered={!!ld?.ordered}
           start={ld?.start}
+          dir={/^<[a-z]+ dir="auto"/.test(block.html) ? "auto" : undefined}
           items={items}
           components={components}
           sanitize={sanitize}

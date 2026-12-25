@@ -165,7 +165,7 @@ const DECORATORS: Decorator[] = [
   {
     match: /\$[A-Z]{1,5}\b/g,
     replace: (text) => wrapLink(text, { href: `/ticker/${text.slice(1)}`, class: "ticker" }),
-    skipInside: ["a", "code", "pre", "kbd"],
+    skipInside: ["a", "code", "pre", "kbd", "math"],
   },
 ];
 

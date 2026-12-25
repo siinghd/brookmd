@@ -1415,7 +1415,9 @@ const decorators = [
   (React renders a `javascript:` href without complaint). Treat `decorators`
   exactly like `components`: build only trusted nodes, and route any link href
   through `wrapLink` or the exported `safeUrl`.
-- **`skipInside`** defaults to `['a','code','pre','kbd']`; override per decorator.
+- **`skipInside`** defaults to `['a','code','pre','kbd','math']`; override per decorator.
+  `math` stands for any element of class `math`: its text is TeX, and a changed formula
+  would be typeset and copied as changed.
 - **Per-text-node.** A value split by inline markup (e.g. `$2.<em>5</em>B`) is two
   text nodes and won't match across them — match against settled, contiguous text.
 - Matching is pure and stateless, so a value streamed char-by-char decorates
@@ -1539,6 +1541,9 @@ The rendered markup is a **view** of the markdown: to persist a toggle, flip
 `blockData: true`, a `List` block's `props.list.items[i].start` is the
 document-absolute offset of that item's marker, which is enough to locate the
 checkbox to rewrite (nested items carry no offset).
+
+The props include `disabled`. An override that spreads them has to undo it:
+`<input {...p} disabled={false} onChange={onToggle} />`.
 
 #### Lazy images
 
