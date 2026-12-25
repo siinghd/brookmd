@@ -39,7 +39,8 @@ if (client.failed) showReloadPrompt();
 
 **Cause.** Vite's dependency pre-bundling hoists the wasm-bindgen glue into
 `.vite/deps/`, which breaks the relative `new URL("…_bg.wasm", import.meta.url)`
-lookup.
+lookup. brookmd then runs the worker embedded in the package, so markdown still
+renders, after a failed request and an extra download.
 
 **Fix.**
 
@@ -52,7 +53,7 @@ export default defineConfig({
 });
 ```
 
-Only `optimizeDeps.exclude` is strictly required. This is specific to Vite; no
+Only `optimizeDeps.exclude` is needed to avoid that. This is specific to Vite; no
 other bundler needs it.
 
 ---
@@ -207,15 +208,16 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 
 ## Content Security Policy
 
-Inferred from the loading mechanism — nothing in the repo states these
-directives, so treat them as a starting point:
+Checked in Chromium by `web/delivery.smoke.mjs`:
 
-- The worker is a **same-origin ES module worker**, so you need
-  `worker-src 'self'` and `script-src 'self'`.
-- Chromium with a restrictive `script-src` may additionally require
-  `'wasm-unsafe-eval'` to instantiate the module.
-- **No `blob:` and no `eval` are needed** — brookmd creates neither a blob
-  worker nor inlined base64 WASM. The package's own build asserts this.
+- In a bundled app the worker is a **same-origin ES module worker**, so you need
+  `worker-src 'self'` and `script-src 'self' 'wasm-unsafe-eval'` (the second one to
+  instantiate the WASM).
+- **`worker-src blob:` is needed only for the embedded worker**: when brookmd is
+  loaded from another origin, from `brookmd/standalone`, or the worker file cannot
+  load. `'unsafe-eval'` is never needed.
+- Where no worker is allowed at all, pass `createInProcessPool()` from
+  `brookmd/in-process` to the client. It still needs `'wasm-unsafe-eval'`.
 
 ---
 

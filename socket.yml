@@ -120,12 +120,14 @@ issueRules:
 
   # obfuscatedFile — minified esm-bundler builds of the framework
   # compilers/serializers read as "obfuscated". brookmd ships readable, compiled,
-  # non-minified ESM (dist/*.js) — these instances are upstream-framework only.
+  # non-minified ESM (dist/*.js), with two generated exceptions that carry its own
+  # code and WASM as text: dist/standalone.js (minified bundle for a <script> tag) and
+  # dist/embedded.js + dist/wasm/brook_md_core_inline.js (the on-demand fallback).
   obfuscatedFile: false
 
   # dynamicRequire — dynamic module resolution inside the framework
   # compiler/runtime internals (optional peers). Not present in brookmd source;
-  # server.tsx's only dynamic import is a single literal `import("node:fs/promises")`.
+  # every dynamic import there is a single string literal.
   dynamicRequire: false
 
   # NOTE: potentialVulnerability and gptSecurity are intentionally NOT set here —

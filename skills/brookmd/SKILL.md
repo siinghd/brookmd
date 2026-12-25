@@ -181,7 +181,8 @@ Rust core over JSI, no Web Worker.
 7. **Uncoloured code** = `brookmd/styles.css` was not imported.
 8. **KaTeX/Mermaid must skip open blocks** (`.brook-open` / `.brook-streaming`,
    or `props.open`) — a half-typed formula or diagram throws on every patch.
-9. **Vite needs `optimizeDeps.exclude`**; nothing else does.
+9. **Vite should have `optimizeDeps.exclude`** (it saves a fallback download); nothing
+   else needs config.
 10. **Next.js** — `'use client'`, and build the stream client-side.
 11. **`getDefaultPool()` is browser-only** and a per-page singleton; don't rely
     on it in SSR/RSC.

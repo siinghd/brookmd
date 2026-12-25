@@ -38,8 +38,9 @@ pulls `react` — import from `brookmd/client` if you want a framework-free core
 
 > **Vite — one-line config.** Vite's dependency pre-bundling (esbuild) hoists
 > the wasm-bindgen glue into `.vite/deps/`, which breaks the relative
-> `new URL("…_bg.wasm", import.meta.url)` lookup so the worker can't load WASM
-> (you'll see a 404 / "magic word" error). Exclude brookmd from pre-bundling:
+> `new URL("…_bg.wasm", import.meta.url)` lookup so the worker file can't start.
+> brookmd then falls back to a copy embedded in the package, an extra download.
+> Exclude brookmd from pre-bundling to avoid it:
 >
 > ```ts
 > // vite.config.ts

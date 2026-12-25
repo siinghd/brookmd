@@ -40,10 +40,16 @@ Turbopack *and* webpack, dev and build).
 
 The worker + WASM use the web-standard `new URL(asset, import.meta.url)` pattern,
 so they resolve in any bundler with asset-module support (Vite, webpack 5,
-Rollup, Parcel) — not just Vite. Vite additionally needs
-`optimizeDeps: { exclude: ["brookmd"] }` (its pre-bundler hoists the wasm-bindgen
-glue and breaks the relative `.wasm` lookup). Nothing is inlined and the worker is
-never a Blob URL — the consumer smoke test fails the build if either changes. If a
-real consumer hits a bundler without `new URL` asset support (e.g. raw no-bundler
-ESM, or older esbuild used directly), the fallback is an inline-everything build
-(base64 WASM + Blob-URL worker) — kept on the shelf, not built speculatively.
+Rollup, Parcel) — not just Vite.
+
+Where that worker cannot start (the package loaded from another origin, a CDN or
+bundler that moved the file, Vite's pre-bundled dependencies), `resilient-worker.ts`
+imports a copy embedded in the package (`dist/embedded.js` + the base64 WASM) and
+starts it from a Blob URL; with no `Worker` at all it parses in process. Vite users
+should still set `optimizeDeps: { exclude: ["brookmd"] }`, which saves that extra
+download in dev. The fallback must stay behind a dynamic import: the build and the
+consumer smoke test both fail if a normal entry reaches it statically.
+`node web/delivery.smoke.mjs` checks each of these cases in Chromium.
+
+`dist/standalone.js` is the one bundled, minified file: everything in one module for
+a `<script type="module">` tag, and what `unpkg` / `jsdelivr` serve by default.

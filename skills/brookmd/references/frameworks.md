@@ -233,11 +233,12 @@ Example: [server-render.ts](../assets/examples/server-render.ts).
 
 ## Bundlers
 
-### Vite — one required line
+### Vite — one recommended line
 
 Vite's dependency pre-bundling hoists the wasm-bindgen glue into `.vite/deps/`,
 which breaks the relative `new URL("…_bg.wasm", import.meta.url)` lookup, so the
-worker cannot load WASM (a 404, or a "magic word" error). Exclude brookmd:
+worker file cannot start and brookmd downloads the copy embedded in the package
+instead. Exclude brookmd to avoid that:
 
 ```ts
 // vite.config.ts
@@ -249,7 +250,7 @@ export default defineConfig({
 ```
 
 `worker: { format: "es" }` and `assetsInlineLimit: 0` are what the reference
-setup uses; only `optimizeDeps.exclude` is strictly required. No other bundler
+setup uses; only `optimizeDeps.exclude` matters here. No other bundler
 needs this — it is specific to Vite's optimizer.
 
 ### Next.js App Router
@@ -287,9 +288,17 @@ Vite and Node ESM/RSC are.
 
 ### Plain ESM / CDN, no bundler
 
-Not supported as a first-class path. Nothing is inlined and there is no blob
-worker — the wasm is a real asset fetched next to the worker script — so a
-no-bundler setup must serve `dist/` with its relative layout intact.
+`brookmd/standalone` is one file with the worker and the WASM inside. Loading it
+registers `<brook-markdown>`:
+
+```html
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/brookmd/dist/styles.css">
+<script type="module" src="https://cdn.jsdelivr.net/npm/brookmd/dist/standalone.js"></script>
+<brook-markdown># Hello **world**</brook-markdown>
+```
+
+The other entries also work from another origin: their worker file cannot start
+there, so they load the embedded copy.
 
 ### React Native
 
@@ -302,9 +311,11 @@ rather than a Web Worker (RN ≥ 0.76, new architecture).
 
 ## Content Security Policy
 
-Inferred from the loading mechanism — nothing in the repo states these:
+Checked in Chromium by `web/delivery.smoke.mjs`:
 
-- Same-origin **module worker** → `worker-src 'self'` (and `script-src 'self'`).
-- Chromium with a restrictive `script-src` may additionally need
-  `'wasm-unsafe-eval'` to instantiate the WASM module.
-- **No `blob:` and no `eval` are required** — brookmd uses neither.
+- Same-origin **module worker** → `worker-src 'self'`, and
+  `script-src 'self' 'wasm-unsafe-eval'` to instantiate the WASM module.
+- **`worker-src blob:`** only for the embedded worker: another origin,
+  `brookmd/standalone`, or a worker file that cannot load.
+- No worker allowed → `createInProcessPool()` from `brookmd/in-process`.
+- `'unsafe-eval'` is never required.
