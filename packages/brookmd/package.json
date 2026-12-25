@@ -21,6 +21,7 @@
     "./html-to-react": { "types": "./dist/html-to-react.d.ts", "import": "./dist/html-to-react.js", "default": "./dist/html-to-react.js" },
     "./block-props": { "types": "./dist/block-props.d.ts", "import": "./dist/block-props.js", "default": "./dist/block-props.js" },
     "./worker-core": { "types": "./dist/worker-core.d.ts", "import": "./dist/worker-core.js", "default": "./dist/worker-core.js" },
+    "./enhance": { "types": "./dist/enhance.d.ts", "import": "./dist/enhance.js", "default": "./dist/enhance.js" },
     "./types": { "types": "./dist/types.d.ts", "import": "./dist/types.js", "default": "./dist/types.js" },
     "./styles.css": "./dist/styles.css",
     "./package.json": "./package.json"

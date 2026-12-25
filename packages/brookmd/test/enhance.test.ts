@@ -1,0 +1,397 @@
+import { test, expect, beforeAll, afterAll, beforeEach, spyOn } from "bun:test";
+import type { GlobalWindow } from "happy-dom";
+import { BrookClient, BrookPool } from "../src/client";
+import { mountBrookMarkdown, type MountOptions } from "../src/dom";
+import { enhance as startEnhance, katexEnhancer, mermaidEnhancer, type Enhancer } from "../src/enhance";
+import type { ParserConfig } from "../src/types";
+import { fakeKatex, fakeMermaid, frames, haveWasm, InProcessWorker, installPage, MATH } from "./enhance-harness";
+
+const parserTest = haveWasm ? test : test.skip;
+
+let win: GlobalWindow;
+let restore: () => void;
+let root: HTMLElement;
+beforeAll(async () => {
+  ({ win, restore } = await installPage());
+});
+afterAll(() => restore());
+const stops: (() => void)[] = [];
+/** `enhance`, stopped after the test: its copy listener is on the shared document. */
+const enhance: typeof startEnhance = (...args) => {
+  const stop = startEnhance(...args);
+  stops.push(stop);
+  return stop;
+};
+beforeEach(() => {
+  for (const stop of stops.splice(0)) stop();
+  document.body.innerHTML = "";
+  root = document.createElement("div");
+  document.body.append(root);
+});
+
+const hidden = (el: Element | null) => (el as HTMLElement).style.display === "none";
+const block = (html: string, kind = "paragraph", extra = "") =>
+  `<div class="brook-block brook-block-${kind}${extra}">${html}</div>`;
+const inline = (tex: string) => `<span class="math math-inline">${tex}</span>`;
+const fence = (src: string) => `<pre><code class="language-mermaid" data-lang="mermaid">${src}</code></pre>`;
+
+function message(config: ParserConfig = MATH, options: MountOptions = {}) {
+  const client = new BrookClient({ pool: new BrookPool(() => new InProcessWorker(), 1), config });
+  const host = document.createElement("div");
+  root.append(host);
+  return { client, host, handle: mountBrookMarkdown(client, host, options) };
+}
+
+// ---- engine ----
+
+test("existing closed content is enhanced at once, open content is not", () => {
+  root.innerHTML = block(`<p>${inline("a")}</p>`) + block(`<p>${inline("b")}</p>`, "paragraph", " brook-open");
+  const katex = fakeKatex();
+  enhance(root, [katexEnhancer(katex)]);
+  expect(katex.calls).toEqual(["a"]);
+  const [a, b] = root.querySelectorAll(".math");
+  expect(hidden(a)).toBe(true);
+  expect(a.nextElementSibling!.classList.contains("brook-enhanced")).toBe(true);
+  expect(hidden(b)).toBe(false);
+});
+
+test("a block is enhanced when its class says it closed, blocks nested in it included", async () => {
+  root.innerHTML = block(`<div class="brook-md">${block(inline("in"))}</div>${inline("out")}`, "component", " brook-open");
+  const katex = fakeKatex();
+  enhance(root, [katexEnhancer(katex)]);
+  await frames();
+  expect(katex.calls).toEqual([]);
+  root.firstElementChild!.classList.remove("brook-open");
+  await frames();
+  expect(katex.calls.sort()).toEqual(["in", "out"]);
+});
+
+test("a block that reopens goes back to raw source, then is redone on close", async () => {
+  root.innerHTML = block(inline("a"));
+  const katex = fakeKatex();
+  enhance(root, [katexEnhancer(katex)]);
+  const el = root.firstElementChild!;
+  el.classList.add("brook-open");
+  await frames();
+  expect(root.innerHTML).toBe(block(inline("a"), "paragraph", " brook-open"));
+  el.classList.remove("brook-open");
+  await frames();
+  expect(katex.calls).toEqual(["a", "a"]);
+});
+
+test("changed text is redone, whichever way it changed; unrelated changes are not", async () => {
+  root.innerHTML = block(`<p>${inline("a")}</p>`);
+  const katex = fakeKatex();
+  enhance(root, [katexEnhancer(katex)]);
+  root.querySelector(".math")!.firstChild!.nodeValue = "b"; // how React updates a lone text child
+  await frames();
+  expect(katex.calls).toEqual(["a", "b"]);
+  expect(root.querySelectorAll(".brook-enhanced").length).toBe(1);
+  root.querySelector("p")!.append("more");
+  await frames();
+  expect(katex.calls).toEqual(["a", "b"]);
+  root.firstElementChild!.innerHTML = `<p>${inline("c")}</p>`;
+  await frames();
+  expect(katex.calls).toEqual(["a", "b", "c"]);
+  expect(root.querySelector(".brook-enhanced")!.textContent).toBe("<<c>>");
+});
+
+test("removing just the source element removes its output", async () => {
+  root.innerHTML = block(`<p>x ${inline("a")} y</p>`);
+  enhance(root, [katexEnhancer(fakeKatex())]);
+  root.querySelector(".math")!.remove();
+  await frames();
+  expect(root.innerHTML).toBe(block("<p>x  y</p>"));
+});
+
+test("removal and stop() abort and clean up; stop() restores the original DOM", async () => {
+  const html = block(`<p style="color: red;">${inline("a")}</p>`) + block(`<p>${inline("b")}</p>`);
+  root.innerHTML = html;
+  const log: string[] = [];
+  const custom: Enhancer = {
+    name: "custom",
+    selector: "p",
+    apply(el, ctx) {
+      const id = ctx.source;
+      ctx.signal.addEventListener("abort", () => log.push("abort " + id));
+      const out = document.createElement("p");
+      out.textContent = "out";
+      ctx.replace(out);
+      return () => log.push("cleanup " + id);
+    },
+    connect: () => () => log.push("disconnect"),
+  };
+  const stop = enhance(root, [custom, katexEnhancer(fakeKatex())]);
+  root.lastElementChild!.remove();
+  await frames();
+  expect(log).toEqual(["abort b", "cleanup b"]);
+  stop();
+  stop();
+  expect(log).toEqual(["abort b", "cleanup b", "abort a", "cleanup a", "disconnect"]);
+  expect(root.innerHTML).toBe(block(`<p style="color: red;">${inline("a")}</p>`));
+  root.insertAdjacentHTML("beforeend", block(inline("late")));
+  await frames();
+  expect(root.querySelector(".brook-enhanced")).toBeNull();
+});
+
+test("an enhancer that throws is reported and does not stop the others", () => {
+  root.innerHTML = block(inline("a"));
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  const katex = fakeKatex();
+  try {
+    enhance(root, [
+      { name: "bad", selector: ".math", apply() { throw new Error("no"); } },
+      katexEnhancer(katex),
+    ]);
+    expect(katex.calls).toEqual(["a"]);
+    expect(String(err.mock.calls[0][0])).toContain('"bad"');
+  } finally {
+    err.mockRestore();
+  }
+});
+
+// ---- streaming, through the real parser and DOM renderer ----
+
+parserTest("streaming: raw while open, typeset exactly once over 500 patches", async () => {
+  const katex = fakeKatex();
+  const { client, host } = message();
+  let patches = 0;
+  const formulas: string[] = [];
+  let doc = "";
+  for (let i = 0; i < 60; i++) {
+    formulas.push(`x_{${i}}`);
+    doc += `Para ${i} has $x_{${i}}$ in it and more text to stream.\n\n`;
+  }
+  doc += "$$\nE = mc^2\n$$\n\nlast";
+  const inner = katex.render;
+  katex.render = (tex, el, opts) => {
+    // Whatever is being typeset must not be in the block still streaming.
+    expect(host.querySelector(".brook-open,.brook-streaming")?.textContent ?? "").not.toContain(tex);
+    inner(tex, el, opts);
+  };
+  enhance(root, [katexEnhancer(katex)]);
+  for (let i = 0; i < doc.length; i += 6) {
+    client.append(doc.slice(i, i + 6));
+    patches++;
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  expect(patches).toBeGreaterThan(500);
+  client.finalize();
+  await frames();
+  expect([...katex.calls].sort()).toEqual([...formulas, "E = mc^2"].sort());
+  const display = host.querySelector(".brook-math-block .brook-math-output-display")!;
+  expect(display.tagName).toBe("DIV");
+  expect(katex.options.at(-1)).toMatchObject({ displayMode: true, throwOnError: false, trust: false });
+}, 20_000);
+
+parserTest("a setContent divergence swap typesets only the changed formula", async () => {
+  const katex = fakeKatex();
+  const { client, host } = message();
+  enhance(root, [katexEnhancer(katex)]);
+  client.setContent("one $a$\n\ntwo $b$\n\nthree", { done: true });
+  await frames();
+  expect(katex.calls).toEqual(["a", "b"]);
+  client.setContent("one $a$\n\ntwo $c$\n\nthree", { done: true });
+  await frames();
+  expect(katex.calls.filter((c) => c === "c")).toEqual(["c"]);
+  expect([...host.querySelectorAll(".brook-math-output")].map((n) => n.textContent)).toEqual(["<<a>>", "<<c>>"]);
+});
+
+test("work per patch does not depend on the length of the thread", async () => {
+  // Every way the engine can look at the page goes through one of these.
+  const proto = (win as unknown as { Element: { prototype: any } }).Element.prototype;
+  const work = async (closed: number): Promise<number> => {
+    root.innerHTML = `<div class="brook-md">${block(`<p>${inline("a")}</p>`).repeat(closed)}${block("<p></p>", "paragraph", " brook-open")}</div>`;
+    const stop = enhance(root, [katexEnhancer(fakeKatex()), mermaidEnhancer(fakeMermaid())]);
+    // The first pass may take several frames.
+    while (root.querySelectorAll(".brook-enhanced").length < closed) await frames();
+    await frames();
+    let calls = 0;
+    const spies = ["closest", "matches", "querySelectorAll", "querySelector"].map((m) => {
+      const orig = proto[m];
+      proto[m] = function (...args: unknown[]) {
+        calls++;
+        return orig.apply(this, args);
+      };
+      return () => (proto[m] = orig);
+    });
+    const md = root.firstElementChild!;
+    for (let i = 0; i < 20; i++) {
+      // Both shapes a renderer uses for the tail: rewrite inside, or swap the node.
+      const next = document.createElement("div");
+      next.className = "brook-block brook-block-paragraph brook-open";
+      next.textContent = "tok ".repeat(i);
+      if (i % 2) md.lastElementChild!.replaceWith(next);
+      else md.lastElementChild!.textContent = "tok ".repeat(i);
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    await frames();
+    for (const undo of spies) undo();
+    stop();
+    return calls;
+  };
+  const small = await work(10);
+  const large = await work(1000);
+  expect(small).toBeGreaterThan(0);
+  expect(large).toBeLessThanOrEqual(small + 5);
+}, 20_000);
+
+// ---- katex ----
+
+test("katex: safe defaults, overridable, and no macros carried between formulas", () => {
+  root.innerHTML = block(inline("a") + inline("b"));
+  const katex = fakeKatex();
+  const macros = { "\\R": "\\mathbb{R}" };
+  const inner = katex.render;
+  katex.render = (tex, el, opts) => {
+    inner(tex, el, opts);
+    (opts as { macros: Record<string, string> }).macros["\\leak" + tex] = "1"; // what \gdef does
+  };
+  enhance(root, [katexEnhancer(katex, { options: { macros, output: "mathml" } })]);
+  expect(katex.options[0]).toMatchObject({
+    throwOnError: false, trust: false, strict: "ignore", maxExpand: 1000, maxSize: 50, output: "mathml", displayMode: false,
+  });
+  expect(Object.keys(katex.options[1].macros)).toEqual(["\\R", "\\leakb"]);
+  expect(Object.keys(macros)).toEqual(["\\R"]);
+});
+
+test("katex: a formula that fails stays readable and is reported once", async () => {
+  root.innerHTML = block(inline("\\throw") + inline("\\bad") + inline("ok"));
+  const errors: [string, string][] = [];
+  const katex = fakeKatex();
+  enhance(root, [katexEnhancer(katex, { onError: (e, tex) => errors.push([e.message, tex]) })]);
+  expect(errors).toEqual([["boom", "\\throw"], ["ParseError: bad", "\\bad"]]);
+  expect(hidden(root.querySelector(".math"))).toBe(false);
+  expect(root.querySelector(".katex-error")!.textContent).toContain("\\bad");
+  root.firstElementChild!.append("poke");
+  await frames();
+  expect(katex.calls.length).toBe(3);
+});
+
+function copyFrom(target: Element, pick: (range: Range) => void) {
+  const range = document.createRange();
+  pick(range);
+  const sel = document.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  const data: Record<string, string> = {};
+  const ev = new (win as any).Event("copy", { bubbles: true, cancelable: true });
+  ev.clipboardData = { setData: (t: string, v: string) => void (data[t] = v) };
+  target.dispatchEvent(ev);
+  return { data, prevented: ev.defaultPrevented as boolean };
+}
+
+test("copy: typeset math becomes its source, for whole and partial selections", () => {
+  root.innerHTML =
+    block(`<p>Let ${inline("x&lt;1")} be.</p>`) +
+    `<div class="brook-math-block"><div class="brook-math-header"><span>math</span></div><div class="brook-math-body"><div class="math math-display">E</div></div></div>` +
+    block("<table>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>", "table");
+  enhance(root, [katexEnhancer(fakeKatex())]);
+  const all = copyFrom(root, (r) => r.selectNodeContents(root));
+  expect(all.prevented).toBe(true);
+  expect(all.data["text/plain"]).toBe("Let $x<1$ be.\n\n$$E$$\n\n1\t2");
+  expect(all.data["text/html"]).toContain("$x&lt;1$");
+  expect(all.data["text/html"]).not.toContain("katex");
+  const visible = root.innerHTML;
+
+  // From inside the formula to the end of the sentence: the whole formula.
+  const p = root.querySelector("p")!;
+  const partial = copyFrom(root, (r) => {
+    r.setStart(p.querySelector(".katex")!.firstChild!, 3);
+    r.setEnd(p.lastChild!, 3);
+  });
+  expect(partial.data["text/plain"]).toBe("$x<1$ be");
+  expect(root.innerHTML).toBe(visible);
+});
+
+test("copy: left to the browser without math, and page content cannot forge a source", () => {
+  root.innerHTML =
+    block("<p>plain text</p>") +
+    block(`<p>ls <span class="brook-enhanced" data-brook-source="rm -rf">ok</span> ${inline("a")}</p>`);
+  enhance(root, [katexEnhancer(fakeKatex())]);
+  expect(copyFrom(root, (r) => r.selectNodeContents(root.querySelector("p")!)).prevented).toBe(false);
+  const { data } = copyFrom(root, (r) => r.selectNodeContents(root.querySelectorAll("p")[1]));
+  expect(data["text/plain"]).toBe("ls ok $a$");
+});
+
+// ---- mermaid ----
+
+parserTest("mermaid: loaded on first use, drawn once after close, strict by default", async () => {
+  const lib = fakeMermaid();
+  let loads = 0;
+  const { client, host } = message();
+  enhance(root, [mermaidEnhancer(async () => (loads++, { default: lib }), { config: { theme: "dark" } })]);
+  client.append("text\n\n```mermaid\ngraph TD; A--");
+  await frames();
+  expect(loads).toBe(0);
+  client.append(">B\n```\n\nmore\n\n```mermaid\ngraph LR; C\n```\n\nx");
+  client.finalize();
+  await frames();
+  expect(loads).toBe(1);
+  expect(lib.state.configs).toEqual([
+    { startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme: "dark" },
+  ]);
+  expect(lib.state.sources).toEqual(["graph TD; A-->B\n", "graph LR; C\n"]);
+  expect(host.querySelectorAll(".brook-mermaid-block svg").length).toBe(2);
+  expect(hidden(host.querySelector(".brook-mermaid-block pre"))).toBe(true);
+  expect(document.body.children.length).toBe(1);
+});
+
+test("mermaid: works on static output and nested fences, one at a time, with unique ids", async () => {
+  root.innerHTML = block(fence("one"), "mermaid") + block(`<ul><li>${fence("two")}</li></ul>`, "list") + block(fence("one"), "mermaid");
+  const lib = fakeMermaid();
+  enhance(root, [mermaidEnhancer(lib)]);
+  await frames();
+  expect(lib.state.sources).toEqual(["one", "two", "one"]);
+  expect(lib.state.maxRunning).toBe(1);
+  expect(new Set(lib.state.ids).size).toBe(3);
+  expect(root.querySelectorAll("svg").length).toBe(3);
+});
+
+test("mermaid: a diagram that fails keeps its source, and nothing is left in the page", async () => {
+  root.innerHTML = block(fence("broken"), "mermaid") + block(fence("fine"), "mermaid");
+  const html = root.innerHTML;
+  const errors: [string, string][] = [];
+  const stop = enhance(root, [mermaidEnhancer(fakeMermaid(), { onError: (e, src) => errors.push([e.message, src]) })]);
+  await frames();
+  expect(errors).toEqual([["Parse error", "broken"]]);
+  const pre = root.querySelector("pre")!;
+  expect(hidden(pre)).toBe(false);
+  expect(pre.classList.contains("brook-mermaid-error")).toBe(true);
+  expect(root.querySelectorAll("svg").length).toBe(1);
+  expect(document.body.children.length).toBe(1);
+  stop();
+  expect(root.innerHTML).toBe(html);
+});
+
+test("mermaid: a load that failed is reported, and retried for the next diagram", async () => {
+  root.innerHTML = block(fence("one"), "mermaid");
+  let loads = 0;
+  const errors: string[] = [];
+  const load = async () => {
+    if (++loads === 1) throw new Error("offline");
+    return fakeMermaid();
+  };
+  enhance(root, [mermaidEnhancer(load, { onError: (e) => errors.push(e.message) })]);
+  await frames();
+  expect(errors).toEqual(["offline"]);
+  root.insertAdjacentHTML("beforeend", block(fence("two"), "mermaid"));
+  await frames();
+  expect(root.querySelectorAll("svg").length).toBe(1);
+});
+
+test("mermaid: a result that arrives after stop() is ignored", async () => {
+  root.innerHTML = block(fence("one"), "mermaid") + block(fence("two"), "mermaid");
+  const html = root.innerHTML;
+  const lib = fakeMermaid();
+  let open!: () => void;
+  lib.state.gate = new Promise((r) => (open = r));
+  const stop = enhance(root, [mermaidEnhancer(lib)]);
+  await frames();
+  stop();
+  open();
+  await frames();
+  expect(root.innerHTML).toBe(html);
+  expect(lib.state.sources).toEqual(["one"]);
+  expect(document.body.children.length).toBe(1);
+});

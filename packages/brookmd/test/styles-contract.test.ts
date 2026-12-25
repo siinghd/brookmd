@@ -24,6 +24,7 @@ const emitters = [
   join(srcDir, "react.tsx"),
   join(srcDir, "dom.ts"),
   join(srcDir, "server-react.tsx"),
+  join(srcDir, "enhance.ts"),
   ...readdirSync(join(srcDir, "renderers"))
     .filter((f) => f.endsWith(".tsx") || f.endsWith(".ts"))
     .map((f) => join(srcDir, "renderers", f)),

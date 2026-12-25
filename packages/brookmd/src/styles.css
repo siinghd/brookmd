@@ -438,6 +438,29 @@
 .brook-md .brook-math-body > .math.math-display { margin: 0; }
 .brook-md .math.math-inline { display: inline; }
 
+/* ---- enhancers (`brookmd/enhance`) ------------------------------------------ */
+/* Typeset math and drawn diagrams sit next to the source element, which is hidden
+   inline. `brook-enhanced` is on every such output, so it is the hook for styling
+   them all. The font, sizes and colors belong to KaTeX and Mermaid. */
+.brook-md .brook-enhanced { max-width: 100%; }
+.brook-md .brook-math-output { display: inline; }
+.brook-md .brook-math-output-display {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* Room for limits and tall delimiters that reach past the line box. */
+  padding: 0.25em 0;
+  text-align: center;
+  margin: var(--brook-gap) 0;
+}
+.brook-md .brook-math-body > .brook-math-output-display { margin: 0; }
+/* KaTeX's own margin would stack on the one above. */
+.brook-md .brook-math-output-display > .katex-display { margin: 0; }
+.brook-md .brook-mermaid-output { padding: 14px 16px; overflow-x: auto; text-align: center; }
+.brook-md .brook-mermaid-output > svg { max-width: 100%; height: auto; }
+/* A diagram Mermaid could not draw: the source stays, marked at the edge. */
+.brook-md pre.brook-mermaid-error { box-shadow: inset 3px 0 0 var(--brook-alert-caution); }
+
 /* ---- footnotes ------------------------------------------------------------- */
 .brook-md .footnotes {
   padding-top: var(--brook-gap);
