@@ -39,7 +39,10 @@ selectors:
 **Dark mode** is automatic via `prefers-color-scheme`. An ancestor's theme wins
 over the OS: `.dark` or `data-theme="dark"`, and `.light` or
 `data-theme="light"` for the reverse. Force a mode on the root itself, over both,
-with `class="brook-md brook-dark"` or `class="brook-md brook-light"`.
+with `class="brook-md brook-dark"` or `class="brook-md brook-light"`. One level of
+nesting works either way (a light section in a dark page, or a dark one in a light
+page). A dark section inside a light section inside a dark page resolves to light,
+so put `brook-dark` on the root there.
 
 ---
 

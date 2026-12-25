@@ -181,8 +181,32 @@ test("list markers are restated so a `list-style: none` reset cannot remove them
   expect(rule(".brook-md ul:where(:not([type]))")).toContain("list-style-type: disc");
   expect(rule(".brook-md :where(ul, ol) ul:where(:not([type]))")).toContain("list-style-type: circle");
   expect(rule(".brook-md ol:where(:not([type]))")).toContain("list-style-type: decimal");
-  // A task item shows its checkbox, not a bullet beside a checkbox.
-  expect(rule('.brook-md ul > li:has(> input[type="checkbox"]:first-child)')).toContain("list-style-type: none");
+  // `type` on a raw HTML list is a presentational hint, which the reset also beats.
+  for (const [sel, marker] of [
+    ['ol:where([type="1"])', "decimal"],
+    // Matches "A" and "I" too, and must precede the exact-case rules.
+    ['ol:where([type="a"], [type="i"])', "revert-layer"],
+    ['ol:where([type="a" s])', "lower-alpha"],
+    ['ol:where([type="A" s])', "upper-alpha"],
+    ['ol:where([type="i" s])', "lower-roman"],
+    ['ol:where([type="I" s])', "upper-roman"],
+    ['ul:where([type="disc" i])', "disc"],
+    ['ul:where([type="circle" i])', "circle"],
+    ['ul:where([type="square" i])', "square"],
+  ]) {
+    expect(rule(`.brook-md ${sel}`)).toContain(`list-style-type: ${marker}`);
+  }
+});
+
+test("a task item shows its checkbox and no bullet, with and without `a11y`", () => {
+  const m = /\.brook-md ul > li:has\(([^{]*)\) \{ list-style-type: none; \}/.exec(cssCode);
+  expect(m).not.toBeNull();
+  // Both shapes the core writes for a tight task item. `a11y` adds the label, and
+  // a selector that forgets it shows a bullet and a checkbox.
+  expect(splitSelectors(m![1])).toEqual([
+    '> input[type="checkbox"]:first-child',
+    '> label:first-child > input[type="checkbox"]:first-child',
+  ]);
 });
 
 test("dark mode follows an ancestor theme toggle, and light ancestors opt out of the OS", () => {
