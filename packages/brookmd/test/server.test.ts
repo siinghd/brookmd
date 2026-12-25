@@ -298,6 +298,14 @@ test.skipIf(!haveWasm)("BrookMarkdownStatic: code and language text cannot injec
   expect(out).toContain("&lt;script&gt;");
 });
 
+test.skipIf(!haveWasm)("BrookMarkdownStatic: hostile code cannot stall the synchronous render", () => {
+  // 195 KB of `$` in php fences took about 19 s when each `$` rescanned the run.
+  const md = ("```php\n" + "$".repeat(39_000) + "\n```\n\n").repeat(5);
+  const t0 = performance.now();
+  renderToStaticMarkup(createElement(serverReact.BrookMarkdownStatic, { content: md }));
+  expect(performance.now() - t0).toBeLessThan(4_000);
+});
+
 test.skipIf(!haveWasm)("BrookMarkdownStatic: pre / code / CodeBlock overrides still take over code blocks", () => {
   const md = "```js\nlet a;\n```\n";
   const viaPre = staticInner(md, {

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { highlight, supportedLangs } from "../src/hi";
+import { __resetLanguages, highlight, registerLanguage, supportedLangs } from "../src/hi";
 
 // Regression: the JS/TS `rx` and bash `str` patterns used to backtrack
 // quadratically on adversarial input (a `/` followed by thousands of `[`, or a
@@ -103,5 +103,70 @@ test("every supported language scales linearly on a hex run", () => {
       ratio = large / small;
     }
     if (ratio >= 8) throw new Error(`highlight(${lang}) scales ${ratio.toFixed(1)}x on a 4x larger hex run`);
+  }
+});
+
+// A form whose terminator never arrives must not be rescanned from every opener.
+// Each unit below repeats one such opener. This matters most on a server, where
+// `BrookMarkdownStatic` highlights a stranger's code in one synchronous pass.
+const UNTERMINATED: Array<[langs: string, unit: string]> = [
+  ["js rust go sql css java c cpp csharp swift kotlin php", "{/*"],
+  ["js rust python go bash json java c php ruby yaml toml dockerfile", '"\\'],
+  ["js python java c php ruby", "'\\"],
+  ["js", "`\\"],
+  ["js", "/\\"],
+  ["rust", "#["],
+  ["bash dockerfile", "${"],
+  ["php", "$"],
+  ["html", "<!--"],
+];
+
+test("an unterminated form costs linear time however often it is reopened", () => {
+  const time = (lang: string, code: string) => {
+    const t0 = performance.now();
+    highlight(code, lang);
+    return performance.now() - t0;
+  };
+  // Judged against ordinary punctuation of the same length, timed alongside it:
+  // rescanning costs 25x to 300x that at this size and one pass about 1x to 3x.
+  const n = 40_000;
+  const control = "{;".repeat(n / 2);
+  for (const [langs, unit] of UNTERMINATED) {
+    const evil = unit.repeat(Math.floor(n / unit.length));
+    for (const lang of langs.split(" ")) {
+      let ratio = Infinity;
+      let bestControl = Infinity;
+      let bestEvil = Infinity;
+      // Best times, so a busy machine that slows one run does not decide it.
+      for (let attempt = 0; attempt < 6 && ratio >= 10; attempt++) {
+        bestControl = Math.min(bestControl, time("js", control));
+        bestEvil = Math.min(bestEvil, time(lang, evil));
+        ratio = bestEvil / bestControl;
+      }
+      if (ratio >= 10) throw new Error(`highlight(${lang}) costs ${ratio.toFixed(0)}x ordinary code on ${JSON.stringify(unit)}`);
+    }
+  }
+}, 60_000);
+
+test("skipping a form known to be unterminated does not hide a later one that closes", () => {
+  const str = (s: string) => `<span class="t-str">${s}</span>`;
+  // The bad string stops at its newline; the next line's string is its own.
+  expect(highlight('"\\"a\n"b"', "json")).toEndWith(str("&quot;b&quot;"));
+  expect(highlight('"a\\\n"b"', "json")).toEndWith(str("&quot;b&quot;"));
+  // A run of `$` that names nothing, then a real variable.
+  expect(highlight("$$$ $$x", "php")).toEndWith('<span class="t-var">$$x</span>');
+  // `${` with no `}` fails, while the other `$` forms after it still match.
+  expect(highlight("${ $a $?", "bash")).toBe(
+    '$<span class="t-pun">{</span> <span class="t-var">$a</span> <span class="t-var">$?</span>',
+  );
+  expect(highlight('/* "a" b', "js")).toContain(str("&quot;a&quot;"));
+});
+
+test("a registered pattern with an empty capture group still counts as a match", () => {
+  registerLanguage("groups", { pats: [["num", /\d+(px|)/y], ["ws", /\s+/y]] });
+  try {
+    expect(highlight("12 3px", "groups")).toBe('<span class="t-num">12</span> <span class="t-num">3px</span>');
+  } finally {
+    __resetLanguages();
   }
 });

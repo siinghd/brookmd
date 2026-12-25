@@ -95,15 +95,24 @@ const KEYWORDS_DOCKER = new Set(
 // Each language is described by an ordered list of (token-class, regex) pairs.
 // The regex must be sticky (y flag) so it only matches at the current cursor.
 // First match wins.
-type Pat = [string, RegExp];
+//
+// `closes` marks a form that runs to a terminator which may be missing. Its last
+// group captures that terminator, or "" when the scan stopped without finding
+// one, and then the pattern counts as a miss. Matching the unterminated form,
+// instead of letting the regex fail, reports how far it looked: no opener inside
+// that span can find a terminator either, so the tokenizer skips the pattern
+// until past it. Without that, `/*/*/*…` rescans the rest of the block from every
+// opener, which is quadratic on input a stranger wrote. A form qualifies only if
+// that claim holds, and its group must be able to match empty.
+type Pat = [cls: string, re: RegExp, closes?: true];
 
 const jsPats: Pat[] = [
   ["com", /\/\/[^\n]*/y],
-  ["com", /\/\*[\s\S]*?\*\//y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
-  ["str", /'(?:\\.|[^'\\\n])*'/y],
-  ["str", /`(?:\\.|[^`\\])*`/y],
-  ["rx", /\/(?![*/])(?:\\.|[^/\\\n])+\/[gimsuy]*/y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
+  ["str", /'(?:\\.|[^'\\\n])*('|)/y, true],
+  ["str", /`(?:\\.|[^`\\])*(`|)/y, true],
+  ["rx", /\/(?![*/])(?:\\.|[^/\\\n])+(\/[gimsuy]*|)/y, true],
   ["num", /\b(?:0x[\da-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/y],
   ["ident", /[A-Za-z_$][\w$]*/y],
   ["pun", /[+\-*/=<>!&|^~?:;,.[\](){}]/y],
@@ -112,13 +121,13 @@ const jsPats: Pat[] = [
 
 const rustPats: Pat[] = [
   ["com", /\/\/[^\n]*/y],
-  ["com", /\/\*[\s\S]*?\*\//y],
-  ["str", /b?"(?:\\.|[^"\\])*"/y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
+  ["str", /b?"(?:\\.|[^"\\])*("|)/y, true],
   ["str", /b?'(?:\\.|[^'\\])'/y],
   ["lt", /'[a-zA-Z_][\w]*/y],
   ["num", /\b\d[\d_]*(?:\.\d[\d_]*)?(?:[ui](?:8|16|32|64|128|size)|f(?:32|64))?\b/y],
   ["mac", /[A-Za-z_]\w*!/y],
-  ["attr", /#!?\[[^\]]*\]/y],
+  ["attr", /#!?\[[^\]]*(\]|)/y, true],
   ["ident", /[A-Za-z_]\w*/y],
   ["pun", /[+\-*/=<>!&|^~?:;,.\[\](){}@]/y],
   ["ws", /\s+/y],
@@ -128,8 +137,8 @@ const pyPats: Pat[] = [
   ["com", /#[^\n]*/y],
   ["str", /[fFrRbB]{0,2}"""[\s\S]*?"""/y],
   ["str", /[fFrRbB]{0,2}'''[\s\S]*?'''/y],
-  ["str", /[fFrRbB]{0,2}"(?:\\.|[^"\\\n])*"/y],
-  ["str", /[fFrRbB]{0,2}'(?:\\.|[^'\\\n])*'/y],
+  ["str", /[fFrRbB]{0,2}"(?:\\.|[^"\\\n])*("|)/y, true],
+  ["str", /[fFrRbB]{0,2}'(?:\\.|[^'\\\n])*('|)/y, true],
   ["num", /\b(?:0x[\da-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?[jJ]?)\b/y],
   ["dec", /@[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/y],
   ["ident", /[A-Za-z_]\w*/y],
@@ -139,8 +148,8 @@ const pyPats: Pat[] = [
 
 const goPats: Pat[] = [
   ["com", /\/\/[^\n]*/y],
-  ["com", /\/\*[\s\S]*?\*\//y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["str", /`[^`]*`/y],
   ["str", /'(?:\\.|[^'\\\n])'/y],
   ["num", /\b\d[\d_]*(?:\.\d[\d_]*)?\b/y],
@@ -151,9 +160,10 @@ const goPats: Pat[] = [
 
 const bashPats: Pat[] = [
   ["com", /#[^\n]*/y],
-  ["str", /"(?:\\.|[^"\\])*"/y],
+  ["str", /"(?:\\.|[^"\\])*("|)/y, true],
   ["str", /'[^']*'/y],
-  ["var", /\$\{[^}]+\}|\$\w+|\$[*@#?!$0-9]/y],
+  ["var", /\$\{[^}]+(\}|)/y, true],
+  ["var", /\$\w+|\$[*@#?!$0-9]/y],
   ["num", /\b\d+\b/y],
   ["ident", /[A-Za-z_][\w-]*/y],
   ["pun", /[|&;<>(){}[\]=]/y],
@@ -161,7 +171,7 @@ const bashPats: Pat[] = [
 ];
 
 const jsonPats: Pat[] = [
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["num", /-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/y],
   ["kw", /\b(?:true|false|null)\b/y],
   ["pun", /[{}[\]:,]/y],
@@ -170,7 +180,7 @@ const jsonPats: Pat[] = [
 
 const sqlPats: Pat[] = [
   ["com", /--[^\n]*/y],
-  ["com", /\/\*[\s\S]*?\*\//y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
   ["str", /'(?:''|[^'])*'/y],
   ["str", /"(?:""|[^"])*"/y],
   ["num", /\b\d+(?:\.\d+)?\b/y],
@@ -180,7 +190,7 @@ const sqlPats: Pat[] = [
 ];
 
 const htmlPats: Pat[] = [
-  ["com", /<!--[\s\S]*?-->/y],
+  ["com", /<!--[\s\S]*?(-->|$)/y, true],
   ["tag", /<\/?[A-Za-z][\w-]*/y],
   ["str", /"[^"]*"/y],
   ["str", /'[^']*'/y],
@@ -190,7 +200,7 @@ const htmlPats: Pat[] = [
 ];
 
 const cssPats: Pat[] = [
-  ["com", /\/\*[\s\S]*?\*\//y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
   ["str", /"[^"]*"/y],
   ["str", /'[^']*'/y],
   ["num", /-?\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg)?/y],
@@ -205,9 +215,9 @@ const cssPats: Pat[] = [
 // in their keyword set. c/cpp prepend the preprocessor line (see `cPats`).
 const cFamilyPats: Pat[] = [
   ["com", /\/\/[^\n]*/y],
-  ["com", /\/\*[\s\S]*?\*\//y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
-  ["str", /'(?:\\.|[^'\\\n])*'/y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
+  ["str", /'(?:\\.|[^'\\\n])*('|)/y, true],
   // The suffix class after a hex literal must not overlap the hex digits:
   // `[\da-fA-F_]+` followed by `[lLfFdDuU]*` shares `d D f F`, and a long hex
   // run ending in a non-suffix word char then backtracks quadratically (a
@@ -229,11 +239,11 @@ const cPats: Pat[] = [["mac", /#[ \t]*[A-Za-z_]+/y], ...cFamilyPats];
 const phpPats: Pat[] = [
   ["com", /\/\/[^\n]*/y],
   ["com", /#[^\n]*/y],
-  ["com", /\/\*[\s\S]*?\*\//y],
+  ["com", /\/\*[\s\S]*?(\*\/|$)/y, true],
   ["tag", /<\?php\b|<\?=|\?>/y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
-  ["str", /'(?:\\.|[^'\\\n])*'/y],
-  ["var", /\$+[A-Za-z_]\w*/y],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
+  ["str", /'(?:\\.|[^'\\\n])*('|)/y, true],
+  ["var", /\$+([A-Za-z_]\w*|)/y, true],
   ["num", /\b(?:0x[\da-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/y],
   ["ident", /[A-Za-z_]\w*/y],
   ["pun", /[+\-*/=<>!&|^~?:;,.[\](){}%@\\]/y],
@@ -242,8 +252,8 @@ const phpPats: Pat[] = [
 
 const rubyPats: Pat[] = [
   ["com", /#[^\n]*/y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
-  ["str", /'(?:\\.|[^'\\\n])*'/y],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
+  ["str", /'(?:\\.|[^'\\\n])*('|)/y, true],
   ["lt", /:[A-Za-z_]\w*[?!]?/y],
   ["var", /@@?[A-Za-z_]\w*|\$[A-Za-z_]\w*/y],
   ["num", /\b\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?\b/y],
@@ -257,7 +267,7 @@ const rubyPats: Pat[] = [
 // never depends on a byte further ahead than hi-inc.ts's GAP reserve.
 const yamlPats: Pat[] = [
   ["com", /#[^\n]*/y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["str", /'(?:''|[^'\n])*'/y],
   ["attr", /[A-Za-z_][\w.\-]*(?=:(?:\s|$))/y],
   ["lt", /\b(?:true|false|null|True|False|Null|TRUE|FALSE|NULL|yes|no|on|off)\b/y],
@@ -274,7 +284,7 @@ const yamlPats: Pat[] = [
 const tomlPats: Pat[] = [
   ["com", /#[^\n]*/y],
   ["sel", /^\[\[?[^\]\n]*\]\]?/my],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["str", /'[^'\n]*'/y],
   ["lt", /\b(?:true|false)\b/y],
   ["attr", /[A-Za-z_][\w.\-]*(?=[ \t]{0,2}=)/y],
@@ -304,9 +314,10 @@ const diffPats: Pat[] = [
 // there), so this table has no unbounded form at all.
 const dockerPats: Pat[] = [
   ["com", /#[^\n]*/y],
-  ["str", /"(?:\\.|[^"\\\n])*"/y],
+  ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["str", /'[^'\n]*'/y],
-  ["var", /\$\{[^}\n]*\}|\$\w+/y],
+  ["var", /\$\{[^}\n]*(\}|)/y, true],
+  ["var", /\$\w+/y],
   ["num", /\b\d+\b/y],
   ["ident", /[A-Za-z_][\w.\-]*/y],
   ["pun", /[|&;<>(){}[\]=,:@/\\*+]/y],
@@ -490,11 +501,15 @@ export function stepHighlight(
   let pos = state.pos;
   const pats = conf.pats;
   const kw = conf.kw;
+  // Per pattern, the position before which it is known not to match (see `Pat`).
+  // Local to this call, so a resumed run over different text cannot inherit it.
+  const deadUntil: number[] = new Array(pats.length).fill(0);
   // Linear pass with sticky regex tracking lastIndex.
   while (pos < code.length && pos < stop) {
     let matched = false;
     for (let i = 0; i < pats.length; i++) {
-      const [cls, re] = pats[i];
+      if (pos < deadUntil[i]) continue;
+      const [cls, re, closes] = pats[i];
       re.lastIndex = pos;
       const m = re.exec(code);
       // A zero-length match would make no progress and spin forever; no
@@ -502,6 +517,10 @@ export function stepHighlight(
       // rejects tables that can, but a context-dependent zero-width match is
       // only detectable here.
       if (!m || m.index !== pos || m[0].length === 0) continue;
+      if (closes && m[m.length - 1] === "") {
+        deadUntil[i] = pos + m[0].length;
+        continue;
+      }
       const text = m[0];
       const after = pos + text.length;
       let finalCls = cls;
@@ -585,7 +604,7 @@ export interface LanguageDef {
  *     registerLanguage(["hcl", "tf"], {
  *       pats: [
  *         ["com", /#.+/y],
- *         ["str", /"(?:\\.|[^"\\\n])*"/y],
+ *         ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
  *         ["num", /\b\d+(?:\.\d+)?/y],
  *         ["ident", /\w+/y],
  *         ["pun", /[=[\]{}(),.]/y],
@@ -607,6 +626,12 @@ export interface LanguageDef {
  * know which of a table's forms can run past a newline (a block comment, a
  * multi-line string), and a caller-supplied table does not say. The size cap in
  * the streaming path bounds that work; nothing about the settled markup differs.
+ *
+ * Highlighting runs on whatever code the document contains, and on a server it
+ * runs to completion in one go. A form that scans ahead for a terminator, such as
+ * a block comment, is retried from every opener when the terminator is missing,
+ * which is quadratic. Bound such a form where you can: stop it at a newline, or
+ * accept the end of the input as its terminator (`/\/\*[\s\S]*?(?:\*\/|$)/y`).
  */
 export function registerLanguage(names: string | string[], def_: LanguageDef): void {
   const list = typeof names === "string" ? [names] : names;
