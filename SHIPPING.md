@@ -1,55 +1,88 @@
 # Shipping brookmd
 
-The repo is git-initialized, CI is wired (`.github/workflows/ci.yml`), and the
-npm package is publish-ready. The steps below are the ones that need **your**
-credentials/accounts — they are intentionally not automated.
+The steps that need the owner's accounts. Nothing here runs by itself except what a
+pushed tag starts.
 
-## Status (already done)
+A tag `vX.Y.Z` runs `publish.yml` (npm `brookmd`, and the GitHub Release from the
+changelog section) and `publish-crate.yml` (crates.io `brookmd-core`). A tag `rn-vX.Y.Z`
+runs `publish-rn.yml`. All three use trusted publishing, so there are no tokens to paste,
+and each skips a version that is already published.
 
-- ✅ `git init` + `.gitignore` (excludes `target/`, `node_modules/`, `web/dist/`)
-- ✅ CI: Rust suite (enforces CommonMark **652/652** + GFM floors) and the
-  WASM-build + JS package job (typecheck, component/pool/store tests, web build)
-- ✅ `packages/brookmd/package.json`: `publishConfig.access=public`,
-  `prepublishOnly` (rebuilds WASM), `repository`/`homepage`/`bugs`
-- ✅ `npm pack --dry-run` verified: the tarball is `dist/` (compiled ESM + `.d.ts`)
-  including `dist/wasm/`, `dist/worker.js` and `dist/styles.css`, plus
-  `README.md` / `CHANGELOG.md` — see `files` in `packages/brookmd/package.json`.
-- ✅ npm name `brookmd` is **available** (registry returns 404).
+## Release checklist
 
-## 1–2. Repo + push — ✅ DONE
+Work through it in this order: the demo site, the CDN snippets, the examples and the
+registry item all need the package to be on npm first.
 
-Public repo: **https://github.com/siinghd/brookmd** (branch `main`). First CI
-run is **green** (both the Rust and WASM/JS jobs). `repository`/`bugs` URLs in
-`packages/brookmd/package.json` point at it.
+### 1. Once, before the next release
 
-## 3. Publish to npm
+- [ ] Turn on private vulnerability reporting: repository **Settings**, **Advanced
+      Security**, **Private vulnerability reporting**. `SECURITY.md` and the issue forms
+      send people there, and it was off when they were written.
 
-```bash
-cd packages/brookmd       # run from HERE — prepublishOnly does `cd ../.. && bun run build:wasm`
-npm login                 # or set NPM_TOKEN in CI for automated release
-npm publish               # prepublishOnly rebuilds the WASM first
-```
+### 2. Versions
 
-## Distribution note (not a blocker)
+- [ ] `packages/brookmd/package.json`. Changed defaults or output make it a minor version.
+- [ ] `crates/brookmd-core/Cargo.toml` when the core changed, then `cargo update -p brookmd-core`
+      in `crates/brookmd-core`, `crates/brookmd-ffi` and `crates/brookmd-cabi` for their lock files.
+- [ ] `packages/brookmd-react-native/package.json`: its version, and its `brookmd` range.
+      `^0.30.0` does not accept 0.31.0. Then `bun install` for `bun.lock`.
+- [ ] `version` in `.claude-plugin/marketplace.json` (twice) and `skills/.claude-plugin/plugin.json`.
+- [ ] "Covered releases" in `crates/brookmd-core/WIRE.md`.
+- [ ] `packages/brookmd/CHANGELOG.md`: rename "Unreleased" to `X.Y.Z — date`. The first
+      bold phrase becomes the title of the GitHub Release.
+- [ ] Remove the "after 0.30.2" notes: `rg "0\.30\.2" --glob '*.md' --glob '!CHANGELOG.md'`.
+- [ ] `node web/scripts/build-llms.mjs`.
 
-Since 0.17.0 the package is distributed as **compiled, non-minified ESM** —
-`main`/`exports` point at `dist/*.js` with `.d.ts` types beside them, plus the
-compiled `dist/wasm/`; no raw `.ts`/`.tsx` ships. That is what removed the
-`transpilePackages` requirement on Next.js, which is now verified (App Router,
-Turbopack *and* webpack, dev and build).
+### 3. Check
 
-The worker + WASM use the web-standard `new URL(asset, import.meta.url)` pattern,
-so they resolve in any bundler with asset-module support (Vite, webpack 5,
-Rollup, Parcel) — not just Vite.
+- [ ] CI is green on `main`.
+- [ ] `bun run build:wasm`, the package build, then `node web/examples.smoke.mjs`.
+- [ ] Dry runs: `publish.yml` and `publish-crate.yml` from the Actions tab with `dry_run`.
+
+### 4. Publish
+
+- [ ] `git tag vX.Y.Z && git push origin vX.Y.Z`
+- [ ] `git tag rn-vX.Y.Z && git push origin rn-vX.Y.Z`, after `brookmd` is on npm.
+- [ ] `npm view brookmd version`, and open
+      `https://cdn.jsdelivr.net/npm/brookmd/dist/standalone.js`. jsDelivr can keep the old
+      "latest" for some hours; a URL with the version works at once.
+- [ ] Try `examples/html/index.html` and a fresh `npm install` in the other two examples.
+- [ ] Look at the package on Socket. It now has a minified file (`standalone.js`) and
+      base64 copies of the WASM, which may raise alerts. `socket.yml` explains them.
+
+### 5. Deploy the site
+
+- [ ] `bun run deploy` builds everything and copies `web/dist` to the web root. Read the
+      command first: it deletes what is there and uses `sudo`.
+- [ ] Open the demo, `/llms.txt`, `/llms-full.txt` and `/r/message-response.json`.
+- [ ] If you serve `web/dist-brook` anywhere, copy the whole folder. It has more files than
+      before, `sse.js` among them.
+
+### 6. The shadcn registry item
+
+- [ ] After the deploy, in a scratch app:
+      `npx shadcn@latest add https://md.hsingh.app/r/message-response.json`.
+- [ ] Only then put that command in the README. It is not documented there yet, because
+      it does not work before the deploy.
+- [ ] Listing it in a public directory of registries is your call; nothing was submitted.
+
+## Distribution notes
+
+The package is **compiled, non-minified ESM**: `exports` points at `dist/*.js` with
+`.d.ts` files beside them and `dist/wasm/`. No `.ts` or `.tsx` ships, so Next.js needs no
+`transpilePackages`.
+
+The worker and the WASM use the standard `new URL(asset, import.meta.url)` pattern, so
+they resolve in any bundler that supports it.
 
 Where that worker cannot start (the package loaded from another origin, a CDN or
 bundler that moved the file, Vite's pre-bundled dependencies), `resilient-worker.ts`
 imports a copy embedded in the package (`dist/embedded.js` + the base64 WASM) and
-starts it from a Blob URL; with no `Worker` at all it parses in process. Vite users
-should still set `optimizeDeps: { exclude: ["brookmd"] }`, which saves that extra
-download in dev. The fallback must stay behind a dynamic import: the build and the
-consumer smoke test both fail if a normal entry reaches it statically.
-`node web/delivery.smoke.mjs` checks each of these cases in Chromium.
+starts it from a Blob URL; with no `Worker` at all it parses in process. The normal path
+stays a plain worker file, which needs no `blob:` in a Content-Security-Policy. The
+fallback must stay behind a dynamic import: the build and the consumer smoke test both
+fail if a normal entry reaches it statically. `node web/delivery.smoke.mjs` checks each of
+these cases in Chromium, in CI too.
 
 A bundler that does not split code (esbuild without `--splitting`) puts that copy in
 the app's one file, about 135 KB gzip more. This is deliberate: such a build has no
@@ -58,3 +91,5 @@ and its download fails, Chromium does not request it again until a reload.
 
 `dist/standalone.js` is the one bundled, minified file: everything in one module for
 a `<script type="module">` tag, and what `unpkg` / `jsdelivr` serve by default.
+
+`node packages/brookmd/scripts/size.mjs` compares every entry with `size-budget.json`.
