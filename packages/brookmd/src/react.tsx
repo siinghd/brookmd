@@ -12,6 +12,7 @@ import {
   useDeferredValue,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
+  type ElementType,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -1115,7 +1116,7 @@ function KeyedContainer({
   for (let i = 0; i < nested.length; i++) {
     children.push(<SafeHtml key={i} html={nested[i].html} {...shared} />);
   }
-  return createElement(tagName, attrs, children) as ReactElement;
+  return createElement(tagType(components, tagName), attrs, children);
 }
 
 // Attributes the Rust renderer emits on a blockquote / alert wrapper open tag.
@@ -1151,6 +1152,10 @@ function alertTitleHtml(html: string): string {
 // innerHTML — so the 0.15.0 security hardening always applies).
 const NO_COMPONENTS: Components = Object.freeze(Object.create(null));
 
+/** What to render for a tag that a keyed path writes itself: the app's tag override
+ *  if there is one, exactly as `htmlToReact` picks it for the settled block. */
+const tagType = (components: Components, tag: string): ElementType => (components[tag] ?? tag) as ElementType;
+
 // One table cell. `memo` + `useMemo` keep its parsed React tree stable across
 // patches when its `html`/`components` are unchanged — so a committed row's
 // cells never re-tokenize. Only the OPEN trailing row (whose cell html grows
@@ -1183,14 +1188,12 @@ const TableCellView = memo(function TableCellView({
       }),
     [html, components, sanitize, decorators, urlTransform, tag],
   );
-  return createElement(
-    tag,
-    {
-      scope: tag === "th" && scope ? "col" : undefined,
-      style: align ? { textAlign: align } : undefined,
-    },
-    tree,
-  );
+  // Absent, not `undefined`: an override that spreads its props after its own
+  // defaults would have those defaults overwritten.
+  const props: { scope?: string; style?: CSSProperties } = {};
+  if (tag === "th" && scope) props.scope = "col";
+  if (align) props.style = { textAlign: align };
+  return createElement(tagType(components, tag), props, tree);
 });
 
 /**
@@ -1232,10 +1235,14 @@ function KeyedTable({
   );
   const scope = useMemo(() => headerPrefix.includes("<th scope=\"col\""), [headerPrefix]);
   const aligns = data.aligns;
+  const TableTag = tagType(comps, "table");
+  const Thead = tagType(comps, "thead");
+  const Tbody = tagType(comps, "tbody");
+  const Tr = tagType(comps, "tr");
   return (
-    <table dir={dir as "auto" | undefined}>
-      <thead>
-        <tr>
+    <TableTag {...(dir ? { dir } : null)}>
+      <Thead>
+        <Tr>
           {data.headers.map((c, j) => (
             <TableCellView
               key={j}
@@ -1249,12 +1256,12 @@ function KeyedTable({
               urlTransform={urlTransform}
             />
           ))}
-        </tr>
-      </thead>
+        </Tr>
+      </Thead>
       {data.rows.length > 0 && (
-        <tbody>
+        <Tbody>
           {data.rows.map((row, i) => (
-            <tr key={i}>
+            <Tr key={i}>
               {row.map((c, j) => (
                 <TableCellView
                   key={j}
@@ -1268,11 +1275,11 @@ function KeyedTable({
                   urlTransform={urlTransform}
                 />
               ))}
-            </tr>
+            </Tr>
           ))}
-        </tbody>
+        </Tbody>
       )}
-    </table>
+    </TableTag>
   );
 }
 

@@ -257,6 +257,30 @@ for (const [name, first, second] of KEYED) {
   });
 }
 
+// The keyed paths write some tags themselves. An override of one has to apply
+// there too, or the element type changes when the block closes.
+test("React: tag overrides apply to an open table, blockquote and alert as they will once closed", async () => {
+  await initBrook();
+  const tag = (Tag: "table" | "thead" | "tbody" | "tr" | "th" | "td" | "blockquote" | "div" | "p") =>
+    ({ children, ...attrs }: any) => <Tag data-default="1" style={{ color: "red" }} {...attrs} data-ov={Tag}>{children}</Tag>;
+  const components = Object.fromEntries(
+    (["table", "thead", "tbody", "tr", "th", "td", "blockquote", "div", "p"] as const).map((t) => [t, tag(t)]),
+  );
+  const markdown = `| a | b |\n|:-:|---|\n| ${LINK} | x |\n| y | z |\n\n> one\n>\n> two\n\n> [!NOTE]\n> three\n`;
+  const blocks = parseToBlocks(markdown, { config: { blockData: true, dirAuto: true, a11y: true } });
+  expect(blocks.map((b) => b.kind.type)).toEqual(["Table", "Blockquote", "Alert"]);
+  for (const props of [{}, { urlTransform: (url: string) => url }, { decorators: [pct] }]) {
+    for (const b of blocks) {
+      const html = (open: boolean) =>
+        renderToStaticMarkup(
+          <BrookMarkdown client={fakeClient([{ ...b, open }]).client} components={components} {...props} />,
+        ).replace(" brook-open", "").replace(/\n/g, "");
+      expect(html(false)).toContain(b.kind.type === "Table" ? 'data-ov="tr"' : 'data-ov="p"');
+      expect(html(true)).toBe(html(false));
+    }
+  }
+});
+
 test("the sanitizer drops attributionsrc, which is requested before any renderer could rewrite it", async () => {
   await initBrook();
   const config = { htmlAllowlist: [], blockHtml: true, blockData: true };
