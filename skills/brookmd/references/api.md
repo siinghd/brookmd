@@ -38,15 +38,15 @@ from `brookmd/client` for a framework-free core.
 ## 2. `<BrookMarkdown>` (React) — props
 
 `BrookMarkdownProps` is not exported as a type; use the prop names directly.
-Exactly one of `client` or `stream` is required (`client` wins); passing neither
-throws.
+One of `client`, `stream` or `content` (or string children) is required; the first
+one given wins, in that order. Passing none throws.
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
 | `client` | `BrookClient` | — | Caller-owned client. The component never destroys it. |
 | `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | One-line mode: the component owns an internal client via `useBrookStream`. |
-| `streamConfig` | `ParserConfig` | — | Config for the internally created client (stream mode only). |
-| `onStreamError` | `(err: Error) => void` | — | Pipe/source errors, and worker fatals carrying `err.fatal`. |
+| `streamConfig` | `ParserConfig` | — | Config for the internally created client (`stream` and `content` modes). Alias of `config`. |
+| `onStreamError` | `(err: Error & { fatal?: boolean }) => void` | `console.error` | Pipe/source errors, parse errors, and worker fatals carrying `err.fatal`. Alias of `onError`. |
 | `components` | `Components` | — | Override map. See §5 — it has **two prop contracts**. |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` wrapper on **closed** blocks only. |
 | `stickToBottom` | `boolean` | `false` | Emits `<div class="brook-bottom-anchor" style="scroll-snap-align:end">`; you add `scroll-snap-type: y proximity` to the scroller. |

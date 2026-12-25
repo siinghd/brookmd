@@ -267,8 +267,9 @@ export function ChatMessage({ stream }: { stream: AsyncIterable<string> }) {
 </details>
 
 > **StrictMode note:** a stream (SSE generator / `Response`) can be consumed only
-> once, so React StrictMode's dev-only double-mount may truncate it in
-> development. Production mounts once and is unaffected.
+> once. `<BrookMarkdown stream>` and `useBrookStream` keep the running pipe across
+> React StrictMode's dev-only double-mount, so it renders whole. The hand-written
+> effects above abort and re-pipe, so there it may be truncated in development.
 
 Multiple concurrent streams just need multiple clients — each runs in its own worker, so they don't share main-thread budget.
 
@@ -1015,9 +1016,9 @@ Component and the Vue/Svelte/Solid adapters.
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `client` | `BrookClient` | — | A client you own and drive; the component never destroys it. |
-| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | 1-line mode: the component owns an internal client. Exactly one of `client` / `stream` is required (neither → throws); `client` wins if both are given. |
-| `streamConfig` | `ParserConfig` | — | [Per-stream config](#per-stream-config) for that internally created client (stream mode only). |
-| `onStreamError` | `(err: Error) => void` | — | The `stream` source rejected. Worker/parse errors go to the client's `onError` instead. |
+| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | 1-line mode: the component owns an internal client. One of `client` / `stream` / `content` (or string children) is required (none → throws); the first one given wins, in that order. |
+| `streamConfig` | `ParserConfig` | — | [Per-stream config](#per-stream-config) for the internally created client (`stream` and `content` modes). Alias of `config`. |
+| `onStreamError` | `(err: Error & { fatal?: boolean }) => void` | `console.error` | The `stream` source rejected, a parse error, or a terminal worker failure (`stream` and `content` modes). Alias of `onError`. |
 | `components` | `Components` | — | [Overrides](#custom-components--overrides). **Hoist it.** |
 | `decorators` | `Decorator[]` | — | [Inline text decorators](#inline-text-decorators). **Hoist it.** |
 | `urlTransform` | `UrlTransform` | — | Rewrite `href`/`src`/`poster`; the output is re-sanitized. **Hoist it.** |

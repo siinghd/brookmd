@@ -31,9 +31,9 @@ const client = useBrookMarkdownString(text, { streaming });
 `useBrookStream(stream, { config, onError })` owns a client with
 `coalesce: true`, `reattach()`es on mount, `destroy()`s on unmount, and aborts +
 `reset()`s when the stream identity changes. A single-use stream (a `Response`,
-a `ReadableStream`, an async generator) can only be consumed once, so React
-**StrictMode**'s dev-only double mount may truncate it in development;
-production mounts once and is unaffected.
+a `ReadableStream`, an async generator) can only be consumed once; the hook keeps
+the running pipe across React **StrictMode**'s dev-only double mount, so it
+renders whole. A real unmount tears down one macrotask later.
 
 `useBrookMarkdownString(content, { config, streaming, onError })` drives
 `client.setContent(content, { done: streaming === false })`.

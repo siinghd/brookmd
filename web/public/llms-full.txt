@@ -277,8 +277,9 @@ export function ChatMessage({ stream }: { stream: AsyncIterable<string> }) {
 </details>
 
 > **StrictMode note:** a stream (SSE generator / `Response`) can be consumed only
-> once, so React StrictMode's dev-only double-mount may truncate it in
-> development. Production mounts once and is unaffected.
+> once. `<BrookMarkdown stream>` and `useBrookStream` keep the running pipe across
+> React StrictMode's dev-only double-mount, so it renders whole. The hand-written
+> effects above abort and re-pipe, so there it may be truncated in development.
 
 Multiple concurrent streams just need multiple clients — each runs in its own worker, so they don't share main-thread budget.
 
@@ -535,7 +536,7 @@ SSR, React Server Components, or a build step:
 ```ts
 import { initBrook, renderToString } from "brookmd/server";
 
-await initBrook();                                       // once at startup (loads the WASM)
+await initBrook();                                       // in each server entry (loads the WASM; repeats are free)
 const html = renderToString("# Hello\n\n**world**");   // sync HTML string, no worker
 ```
 
@@ -563,9 +564,12 @@ export default function Doc({ md }: { md: string }) {
 ```
 
 - **`initBrook()`** — async, idempotent. In Node it reads the package's `.wasm` off
-  disk (Node's `fetch` can't load `file://`); on the web it fetches the
-  bundler-resolved asset. On edge runtimes pass bytes yourself:
-  `initBrookSync(wasmBytes)`.
+  disk (Node's `fetch` can't load `file://`); in a bundled server, where that file
+  is out of reach, it uses a copy embedded in the package; on the web it fetches
+  the bundler-resolved asset. Await it in **each** server entry that renders: a
+  framework may bundle a startup file and a page separately, and each then has its
+  own copy of the module. On edge runtimes pass the module or bytes yourself:
+  `initBrook({ wasm })`.
 - **`renderToString(md, { config })`** — synchronous HTML string, **zero React
   dependency** (imports cleanly with no `react` installed).
 - **`parseToBlocks(md, { config })`** — the block array, for custom rendering.
@@ -583,11 +587,11 @@ it's what makes the output byte-identical to a reference CommonMark/GFM renderer
 - **`<BrookMarkdownStatic content config components />`** (from
   `brookmd/server/react`) — synchronous React tree for **render-once** contexts;
   render it with your framework's server renderer
-  (`renderToStaticMarkup`, RSC, …). For live streaming, client-side code
-  highlighting, or Mermaid, render `<BrookMarkdown>` on the client instead — it's a
-  separate component. (If you SSR-then-hydrate, use the *same* component on both
-  sides; the dedicated client renderers in `<BrookMarkdown>` don't hydrate
-  `<BrookMarkdownStatic>`'s plainer markup.)
+  (`renderToStaticMarkup`, RSC, …). Code blocks are highlighted, in the live
+  renderer's markup with an inert Copy button. For live streaming or Mermaid,
+  render `<BrookMarkdown>` on the client instead — it's a separate component. (If
+  you SSR-then-hydrate, use the *same* component on both sides; the client
+  renderer doesn't hydrate `<BrookMarkdownStatic>`'s markup.)
 
 ## What it does
 
@@ -652,8 +656,9 @@ HTML** — skip the import and nothing is styled.
 > `.brook-md` styles.
 
 Re-theme by overriding a few CSS variables; it's light by default and switches to
-dark automatically via `prefers-color-scheme` (force a mode with
-`class="brook-md brook-dark"` or `brook-light`):
+dark automatically via `prefers-color-scheme`, or when an ancestor carries
+`.dark` / `data-theme="dark"` (`.light` / `data-theme="light"` for the reverse).
+Force a mode on the root with `class="brook-md brook-dark"` or `brook-light`:
 
 ```css
 .brook-md {
@@ -1021,9 +1026,9 @@ Component and the Vue/Svelte/Solid adapters.
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `client` | `BrookClient` | — | A client you own and drive; the component never destroys it. |
-| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | 1-line mode: the component owns an internal client. Exactly one of `client` / `stream` is required (neither → throws); `client` wins if both are given. |
-| `streamConfig` | `ParserConfig` | — | [Per-stream config](#per-stream-config) for that internally created client (stream mode only). |
-| `onStreamError` | `(err: Error) => void` | — | The `stream` source rejected. Worker/parse errors go to the client's `onError` instead. |
+| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | 1-line mode: the component owns an internal client. One of `client` / `stream` / `content` (or string children) is required (none → throws); the first one given wins, in that order. |
+| `streamConfig` | `ParserConfig` | — | [Per-stream config](#per-stream-config) for the internally created client (`stream` and `content` modes). Alias of `config`. |
+| `onStreamError` | `(err: Error & { fatal?: boolean }) => void` | `console.error` | The `stream` source rejected, a parse error, or a terminal worker failure (`stream` and `content` modes). Alias of `onError`. |
 | `components` | `Components` | — | [Overrides](#custom-components--overrides). **Hoist it.** |
 | `decorators` | `Decorator[]` | — | [Inline text decorators](#inline-text-decorators). **Hoist it.** |
 | `urlTransform` | `UrlTransform` | — | Rewrite `href`/`src`/`poster`; the output is re-sanitized. **Hoist it.** |
@@ -2419,8 +2424,8 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
-| `client` / `stream` | `BrookClient` / `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | Exactly one is required; `client` wins. |
-| `streamConfig` | `ParserConfig` | — | Config for the internally created client (stream mode). |
+| `client` / `stream` | `BrookClient` / `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | One of these or `content` (a markdown string) is required; `client` wins. |
+| `streamConfig` | `ParserConfig` | — | Config for the internally created client (`stream` / `content` modes). Alias of `config`. |
 | `components` | `Components` | — | Overrides. **Two prop contracts** — see below. |
 | `sanitize` | `(html: string) => string` | — | Runs before every injection **including the open tail**. |
 | `decorators` | `Decorator[]` | — | Inline TEXT-node matcher. Output is **trusted**. |
@@ -2571,15 +2576,15 @@ from `brookmd/client` for a framework-free core.
 ## 2. `<BrookMarkdown>` (React) — props
 
 `BrookMarkdownProps` is not exported as a type; use the prop names directly.
-Exactly one of `client` or `stream` is required (`client` wins); passing neither
-throws.
+One of `client`, `stream` or `content` (or string children) is required; the first
+one given wins, in that order. Passing none throws.
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
 | `client` | `BrookClient` | — | Caller-owned client. The component never destroys it. |
 | `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | One-line mode: the component owns an internal client via `useBrookStream`. |
-| `streamConfig` | `ParserConfig` | — | Config for the internally created client (stream mode only). |
-| `onStreamError` | `(err: Error) => void` | — | Pipe/source errors, and worker fatals carrying `err.fatal`. |
+| `streamConfig` | `ParserConfig` | — | Config for the internally created client (`stream` and `content` modes). Alias of `config`. |
+| `onStreamError` | `(err: Error & { fatal?: boolean }) => void` | `console.error` | Pipe/source errors, parse errors, and worker fatals carrying `err.fatal`. Alias of `onError`. |
 | `components` | `Components` | — | Override map. See §5 — it has **two prop contracts**. |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` wrapper on **closed** blocks only. |
 | `stickToBottom` | `boolean` | `false` | Emits `<div class="brook-bottom-anchor" style="scroll-snap-align:end">`; you add `scroll-snap-type: y proximity` to the scroller. |
@@ -2819,14 +2824,16 @@ import { BrookMarkdownStatic } from "brookmd/server/react";
 ```
 
 - `initBrook(opts?)` — async, idempotent. Node reads the co-located `.wasm` off
-  disk; the web path fetches the bundler-resolved asset. `initBrook({ wasm })`
-  supplies bytes yourself. A failed init is not cached, so it can be retried.
+  disk; a bundled server that cannot reach it uses an embedded copy; the web path
+  fetches the bundler-resolved asset. `initBrook({ wasm })` supplies bytes or a
+  compiled module yourself. Await it in each server entry that renders. A failed
+  init is not cached, so it can be retried.
 - `initBrookSync(bytes)` — for edge runtimes with no filesystem.
 - `renderToString(md, { config })` — synchronous HTML string, zero React.
 - `parseToBlocks(md, { config })` — the block array.
 - `<BrookMarkdownStatic content config components className id role aria-live aria-atomic />`
-  — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid, no
-  client-side highlighting. Do not SSR `BrookMarkdownStatic` and hydrate with
+  — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid; code
+  is highlighted, with an inert Copy button. Do not SSR `BrookMarkdownStatic` and hydrate with
   `BrookMarkdown`: use the same component on both sides.
 
 **Document assembly rule.** A `Block.html` never ends with a newline. Insert a
@@ -2874,9 +2881,9 @@ const client = useBrookMarkdownString(text, { streaming });
 `useBrookStream(stream, { config, onError })` owns a client with
 `coalesce: true`, `reattach()`es on mount, `destroy()`s on unmount, and aborts +
 `reset()`s when the stream identity changes. A single-use stream (a `Response`,
-a `ReadableStream`, an async generator) can only be consumed once, so React
-**StrictMode**'s dev-only double mount may truncate it in development;
-production mounts once and is unaffected.
+a `ReadableStream`, an async generator) can only be consumed once; the hook keeps
+the running pipe across React **StrictMode**'s dev-only double mount, so it
+renders whole. A real unmount tears down one macrotask later.
 
 `useBrookMarkdownString(content, { config, streaming, onError })` drives
 `client.setContent(content, { done: streaming === false })`.
@@ -3046,7 +3053,7 @@ Also: `mountSolid`, `setupTailBlockId`, `createTailBlockId`,
 
 ```ts
 import { initBrook, renderToString } from "brookmd/server";
-await initBrook();                    // once at startup
+await initBrook();                    // in each server entry; repeats are free
 const html = renderToString(markdown); // sync, no worker
 ```
 
@@ -3815,10 +3822,13 @@ selectors:
 | Motion | `--brook-caret` (colour), `--brook-caret-anim`, `--brook-pill-anim` — both animations are set to `none` under `prefers-reduced-motion: reduce` |
 | Sizing | `--brook-radius`, `--brook-gap` |
 
-**Dark mode** is automatic via `prefers-color-scheme`. Force a mode with
-`class="brook-md brook-dark"` or `class="brook-md brook-light"` — the
-`prefers-color-scheme` block is written as `.brook-md:not(.brook-light)`, so
-`brook-light` wins in a dark OS and `.brook-md.brook-dark` wins in a light one.
+**Dark mode** is automatic via `prefers-color-scheme`. An ancestor's theme wins
+over the OS: `.dark` or `data-theme="dark"`, and `.light` or
+`data-theme="light"` for the reverse. Force a mode on the root itself, over both,
+with `class="brook-md brook-dark"` or `class="brook-md brook-light"`. One level of
+nesting works either way (a light section in a dark page, or a dark one in a light
+page). A dark section inside a light section inside a dark page resolves to light,
+so put `brook-dark` on the root there.
 
 ---
 
@@ -4069,8 +4079,8 @@ differ between the server markup and the client render.
 
 **Fix.** Pass identical root a11y props on both sides. Also: do not SSR
 `<BrookMarkdownStatic>` and hydrate with `<BrookMarkdown>` — the client
-renderer's markup (code chrome, Mermaid slots) does not hydrate the static
-renderer's plainer markup. Use the same component on both sides.
+renderer's markup (Copy button, math and Mermaid slots) does not hydrate the
+static renderer's. Use the same component on both sides.
 
 ---
 

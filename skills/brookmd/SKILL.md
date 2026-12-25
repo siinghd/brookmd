@@ -108,8 +108,8 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
-| `client` / `stream` | `BrookClient` / `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | Exactly one is required; `client` wins. |
-| `streamConfig` | `ParserConfig` | — | Config for the internally created client (stream mode). |
+| `client` / `stream` | `BrookClient` / `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | One of these or `content` (a markdown string) is required; `client` wins. |
+| `streamConfig` | `ParserConfig` | — | Config for the internally created client (`stream` / `content` modes). Alias of `config`. |
 | `components` | `Components` | — | Overrides. **Two prop contracts** — see below. |
 | `sanitize` | `(html: string) => string` | — | Runs before every injection **including the open tail**. |
 | `decorators` | `Decorator[]` | — | Inline TEXT-node matcher. Output is **trusted**. |
