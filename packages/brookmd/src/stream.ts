@@ -7,7 +7,7 @@
  *
  * Framework-free and without side effects.
  */
-import { decodeTextDeltas, type TextDeltasOptions, type TextSource } from "./sse";
+import { decodeTextDeltas, singleUse, type TextDeltasOptions, type TextSource } from "./sse";
 import { warnOnce } from "./warn";
 
 export type { StreamError, StreamEvent, StreamFormat, TextDeltasOptions } from "./sse";
@@ -20,8 +20,11 @@ const smoothed = new WeakMap<AsyncIterable<string>, AsyncIterable<string>>();
 
 /**
  * The text of a streaming LLM response, delta by delta, for `stream` or
- * `BrookClient.pipeFrom`. Reads the event streams of OpenAI, Anthropic, the AI SDK
- * and compatible servers, and any other through a `format` function.
+ * `BrookClient.pipeFrom`. Reads the event streams of OpenAI, Anthropic, Gemini,
+ * the AI SDK and compatible servers, and any other through a `format` function.
+ *
+ * Text that resumes after a tool call or reasoning starts on a new line, with a blank
+ * line before it, so that its markdown is parsed as a block of its own.
  *
  * Reasoning, tool calls and other events are skipped. An error event, or a response
  * that is not `ok`, throws a {@link StreamError}.
@@ -286,17 +289,7 @@ function pace(source: AsyncIterable<string>, options: SmoothOptions & { signal?:
     }
   }
 
-  const chunks = read();
-  return {
-    next: () => chunks.next(),
-    return() {
-      close();
-      return chunks.return();
-    },
-    [Symbol.asyncIterator]() {
-      return this;
-    },
-  };
+  return singleUse(read(), close);
 }
 
 export interface SmoothText {

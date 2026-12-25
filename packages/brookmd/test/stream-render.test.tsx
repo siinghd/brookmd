@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll, afterEach, describe } from "bun:test
 import { existsSync, readFileSync } from "node:fs";
 import { GlobalWindow } from "happy-dom";
 import { StrictMode, act, createElement, useState } from "react";
-import { BrookClient, BrookPool } from "../src/client";
+import { BrookClient, BrookPool, __resetDefaultPool } from "../src/client";
 import { BrookMarkdown } from "../src/react";
 import { smoothStream, textDeltas, type SmoothClock } from "../src/stream";
 import { useSmoothText } from "../src/stream-react";
@@ -56,8 +56,12 @@ beforeAll(async () => {
     const value = key === "Worker" ? InProcessWorker : key === "window" ? win : key.startsWith("IS_") ? true : w[key];
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   }
+  // The default pool belongs to the process: an earlier file may have filled it with
+  // its own fake workers, and a later one must not get ours.
+  __resetDefaultPool();
 });
 afterAll(() => {
+  __resetDefaultPool();
   for (const [key, d] of saved) {
     if (d) Object.defineProperty(globalThis, key, d);
     else delete (globalThis as Record<string, unknown>)[key];
@@ -129,6 +133,22 @@ describe.skipIf(!haveWasm)("pipeFrom", () => {
     await wait(0);
     expect(html(c)).toContain("before");
     await expect(newClient().pipeFrom(respond("{}", { status: 503 }))).rejects.toThrow("503");
+  });
+
+  test("a block that starts after a tool call is parsed as one, and a stream it cannot read rejects", async () => {
+    const parts = [
+      { type: "text-start", id: "1" }, { type: "text-delta", id: "1", delta: "Let me check." }, { type: "text-end", id: "1" },
+      { type: "tool-input-available", toolCallId: "c", toolName: "t", input: {} },
+      { type: "text-start", id: "2" }, { type: "text-delta", id: "2", delta: "# Result\n- a" }, { type: "text-end", id: "2" },
+    ];
+    const frames = (list: object[]) => list.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
+    const c = newClient();
+    await c.pipeFrom(respond(frames(parts)));
+    await wait(0);
+    expect(html(c)).toBe(await expected("Let me check.\n\n# Result\n- a"));
+    expect(html(c)).toContain("<h1");
+    const custom = frames([{ type: "start" }, { type: "token", content: "Hi" }, { type: "finish" }]);
+    await expect(newClient().pipeFrom(respond(custom))).rejects.toThrow("format");
   });
 
   test("an abort cancels the response at once, whether it is idle or not started", async () => {

@@ -72,6 +72,18 @@ const FIXTURES: Record<string, { format: StreamFormat; body: string }> = {
   },
 };
 
+FIXTURES.gemini = {
+  format: "gemini",
+  body: sse(
+    { candidates: [{ content: { role: "model", parts: [{ text: "hidden", thought: true }] }, index: 0 }] },
+    { candidates: [{ content: { parts: [{ text: "Héllo" }, { text: " 👍" }] }, index: 0 }], usageMetadata: { totalTokenCount: 3 } },
+    { candidates: [{ content: { parts: [{ text: "other candidate" }] }, index: 1 }] },
+    { candidates: [{ content: { parts: [{ text: " wörld\n\n- a: b" }] } }] },
+    { candidates: [{ finishReason: "STOP" }] },
+    { usageMetadata: { totalTokenCount: 9 } },
+  ),
+};
+
 /** A stream of exactly these chunks. `open` never closes it. */
 function streamOf(chunks: (string | Uint8Array)[], opts: { open?: boolean; onCancel?: () => void } = {}) {
   let i = 0;
@@ -133,6 +145,147 @@ describe("textDeltas", () => {
       "\uFEFF: keep-alive\n\nid: 1\nretry: 10\ndata: {\"choices\":\ndata: [{\"delta\":{\"content\":\"a\"}}]}\n\n" +
       'event: x\n\ndata:{"choices":[{"delta":{"content":"b"}}]}';
     expect(await read(body)).toBe("ab");
+  });
+
+  test("an event of several data lines is the same at every split, whatever ends its lines", async () => {
+    const lines = ["data: a", "data: b", "data:", "data: c", "", "event: x", "data: d", "data: e", "", ""];
+    for (const eol of ["\n", "\r\n", "\r"]) {
+      const bytes = enc.encode(lines.join(eol));
+      const format: StreamFormat = ({ event = "-", data }) => `[${event}|${data}]`;
+      const splits = [Array.from(bytes, (b) => new Uint8Array([b]))];
+      for (let i = 0; i <= bytes.length; i++) {
+        for (let j = i; j <= bytes.length; j++) splits.push([bytes.slice(0, i), bytes.slice(i, j), bytes.slice(j)]);
+      }
+      for (const chunks of splits) {
+        expect(await collect(textDeltas(streamOf(chunks), { format }))).toBe("[-|a\nb\n\nc][x|d\ne]");
+      }
+    }
+  });
+
+  test("text that resumes after something else starts a new block, at every split", async () => {
+    const block = (index: number, content_block: object, delta?: object) => [
+      { type: "content_block_start", index, content_block },
+      ...(delta ? [{ type: "content_block_delta", index, delta }] : []),
+      { type: "content_block_stop", index },
+    ];
+    const say = (id: string, delta: string) => [{ type: "text-start", id }, { type: "text-delta", id, delta }, { type: "text-end", id }];
+    const out = (item_id: string, delta: string) => [
+      { type: "response.output_item.added", item: { type: "message", id: item_id } },
+      { type: "response.content_part.added", item_id, part: { type: "output_text", text: "" } },
+      { type: "response.output_text.delta", item_id, delta },
+    ];
+    const cases: Record<string, object[]> = {
+      "ai-sdk tool": [...say("1", "Let me check."), { type: "tool-input-start", toolCallId: "c" }, { type: "tool-output-available", toolCallId: "c" }, ...say("2", "# Result")],
+      "ai-sdk step": [{ type: "start-step" }, ...say("0", "Let me check."), { type: "finish-step" }, { type: "start-step" }, ...say("0", "# Result")],
+      anthropic: [
+        ...block(0, { type: "text", text: "" }, { type: "text_delta", text: "Let me check." }),
+        ...block(1, { type: "tool_use", name: "t" }, { type: "input_json_delta", partial_json: "{}" }),
+        ...block(2, { type: "text", text: "" }, { type: "text_delta", text: "# Result" }),
+      ],
+      responses: [...out("a", "Let me check."), { type: "response.output_item.added", item: { type: "web_search_call" } }, ...out("b", "# Result")],
+      chat: [chat({ content: "Let me check." }), chat({ tool_calls: [{}] }), { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }, chat({ content: "# Result" })],
+      gemini: [{ text: "Let me check." }, { functionCall: { name: "t" } }, { text: "# Result" }].map((p) => ({ candidates: [{ content: { parts: [p] } }] })),
+    };
+    for (const [name, list] of Object.entries(cases)) {
+      const bytes = enc.encode(sse(...list));
+      for (let i = 0; i <= bytes.length; i++) {
+        expect([name, await collect(textDeltas(streamOf([bytes.slice(0, i), bytes.slice(i)])))]).toEqual([name, "Let me check.\n\n# Result"]);
+      }
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("a cited answer, split into blocks within a sentence, is not broken up", async () => {
+    const cited = ["The grass is ", "green", " and the sky is blue."];
+    const anthropic = cited.flatMap((text, index) => [
+      // The first block follows thinking, which must not put a gap before the answer.
+      ...(index === 0 ? [{ type: "content_block_start", index: 9, content_block: { type: "thinking", thinking: "" } }] : []),
+      { type: "content_block_start", index, content_block: { type: "text", text: "", citations: [] } },
+      { type: "content_block_delta", index, delta: { type: "citations_delta", citation: {} } },
+      { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+      { type: "content_block_stop", index },
+    ]);
+    expect(await read(sse(...anthropic))).toBe(cited.join(""));
+    const aiSdk = cited.flatMap((delta, i) => [
+      { type: "text-start", id: `${i}` }, { type: "source-document", sourceId: `${i}` }, { type: "text-delta", id: `${i}`, delta }, { type: "text-end", id: `${i}` },
+    ]);
+    expect(await read(sse({ type: "start-step" }, ...aiSdk))).toBe(cited.join(""));
+  });
+
+  test("text in the older Completions shape and in content parts is read", async () => {
+    expect(await read(sse({ choices: [{ index: 0, text: "Hel" }] }, { choices: [{ index: 0, text: "lo", finish_reason: "stop" }] }, "[DONE]"))).toBe("Hello");
+    expect(await read(sse(chat({ content: [{ type: "thinking", thinking: [] }] }), chat({ content: [{ type: "text", text: "Hi" }] })))).toBe("Hi");
+  });
+
+  test("events whose text cannot be read fail instead of rendering nothing", async () => {
+    const secret = "s3cret";
+    const cases: [string, StreamFormat?][] = [
+      [sse({ type: "start" }, { type: "token", content: secret }, { type: "finish" })],
+      [sse({ type: "start" }, chat({ content: secret }), "[DONE]")],
+      [sse({ choices: [{ index: 0, message: { role: "assistant", content: secret } }] })],
+      [sse(chat({ content: { value: secret } }))],
+      [sse({ type: "text-delta", textDelta: secret })],
+      [sse({ type: "content_block_delta", delta: { type: "text_delta", text: secret } }), "openai"],
+      // Not an event stream at all.
+      [JSON.stringify({ choices: [{ message: { content: secret } }] }), "openai"],
+      [JSON.stringify({ error: secret }), ({ data }) => data],
+      [`id: my notes\n# ${secret}\nbody\n`],
+    ];
+    for (const [body, format] of cases) {
+      const { text, error } = await failure(textDeltas(streamOf([body]), { format }));
+      expect(text).toBe("");
+      expect(error.message).toMatch(/^brookmd: .*no text|nothing to show/);
+      expect(error.message).not.toContain(secret);
+    }
+  });
+
+  test("an answer that has no text for a reason ends quietly", async () => {
+    const extra = { type: "gateway-usage", tokens: 1 };
+    const bodies = [
+      sse(chat({ role: "assistant", content: null, tool_calls: [{ index: 0 }] }), extra, "[DONE]"),
+      sse(chat({ role: "assistant", content: "" }), extra, "[DONE]"),
+      sse({ type: "start" }, { type: "tool-input-available", toolCallId: "c" }, extra, { type: "finish" }),
+      sse({ type: "content_block_start", content_block: { type: "tool_use" } }, extra, { type: "message_stop" }),
+      sse({ type: "response.output_item.added", item: { type: "function_call" } }, extra),
+      sse({ candidates: [{ content: { parts: [{ functionCall: {} }] } }] }, extra),
+      "retry: 10\nid: 1\n\n",
+      "",
+    ];
+    for (const body of bodies) expect(await read(body)).toBe("");
+    expect(await read(sse({ a: 1 }), () => null)).toBe("");
+  });
+
+  test("a prompt that Gemini blocks is an error", async () => {
+    const { error } = await failure(textDeltas(streamOf([sse({ promptFeedback: { blockReason: "SAFETY" } })])));
+    expect([error.type, error.message]).toEqual(["SAFETY", "the prompt was blocked (SAFETY)"]);
+  });
+
+  test("reading a stream twice, or by two readers, warns", async () => {
+    const body = () => streamOf([sse(chat({ content: "a" })), sse(chat({ content: "b" }))]);
+    for (const wrap of [(s: AsyncIterable<string>) => s, (s: AsyncIterable<string>) => smoothStream(s, { maxLagMs: 0 })]) {
+      __resetWarnOnce();
+      warn.mockClear();
+      const source = body();
+      expect(await collect(wrap(textDeltas(source)))).toBe("ab");
+      expect(warn).not.toHaveBeenCalled();
+      expect(await collect(wrap(textDeltas(source)))).toBe("");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("already been read");
+
+      __resetWarnOnce();
+      warn.mockClear();
+      const shared = body();
+      await Promise.all([collect(wrap(textDeltas(shared))), collect(wrap(textDeltas(shared)))]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("two readers");
+    }
+
+    __resetWarnOnce();
+    warn.mockClear();
+    const failed = new Response("no", { status: 500 });
+    await failure(textDeltas(failed));
+    expect(await collect(textDeltas(failed))).toBe("");
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   test("[DONE] ends the stream and cancels a response the server leaves open", async () => {

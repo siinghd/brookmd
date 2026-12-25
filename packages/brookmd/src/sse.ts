@@ -10,6 +10,7 @@ import { warnOnce } from "./warn";
 //   https://developers.openai.com/api/reference/resources/responses/streaming-events
 //   https://platform.claude.com/docs/en/build-with-claude/streaming
 //   https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol
+//   https://ai.google.dev/api/generate-content
 
 /** One server-sent event. `json` is the parsed `data`, or `undefined` when it is not JSON. */
 export interface StreamEvent {
@@ -19,13 +20,14 @@ export interface StreamEvent {
   json?: unknown;
 }
 
-type Provider = "openai" | "anthropic" | "ai-sdk";
+type Provider = "openai" | "anthropic" | "ai-sdk" | "gemini";
 
 /**
  * How to read the events:
  *   - `"openai"`: Chat Completions and Responses, and compatible servers
  *   - `"anthropic"`: Messages
  *   - `"ai-sdk"`: the AI SDK UI message stream
+ *   - `"gemini"`: `streamGenerateContent` with `alt=sse`
  *   - `"auto"`: whichever of these the first recognised event belongs to
  *   - a function: returns the text of an event, or nothing to skip it. It sees
  *     every event except `[DONE]`, including error events: throw to report one.
@@ -59,25 +61,13 @@ function providerOf(json: Json): Provider | null {
   const type = str(json.type);
   if (type.startsWith("response.")) return "openai";
   if (/^(?:message_(?:start|delta|stop)|content_block_(?:start|delta|stop))$/.test(type)) return "anthropic";
-  return AI_SDK_PART.test(type) ? "ai-sdk" : null;
+  if (AI_SDK_PART.test(type)) return "ai-sdk";
+  return Array.isArray(json.candidates) || isObject(json.promptFeedback) || isObject(json.usageMetadata) ? "gemini" : null;
 }
 
-function textOf(provider: Provider, json: Json): string {
-  if (provider === "openai") {
-    // A refusal is the answer the user is meant to read, sent in its own field.
-    if (json.type === "response.output_text.delta" || json.type === "response.refusal.delta") return str(json.delta);
-    if (!Array.isArray(json.choices)) return "";
-    // With `n` > 1 the choices arrive interleaved, one per chunk.
-    const choice: unknown = json.choices.find((c) => isObject(c) && (c.index ?? 0) === 0);
-    const delta = isObject(choice) ? choice.delta : undefined;
-    return isObject(delta) ? str(delta.content) + str(delta.refusal) : "";
-  }
-  if (provider === "anthropic") {
-    const { delta } = json;
-    return json.type === "content_block_delta" && isObject(delta) && delta.type === "text_delta" ? str(delta.text) : "";
-  }
-  return json.type === "text-delta" ? str(json.delta) : "";
-}
+/** The first answer, when several were asked for. They arrive interleaved. */
+const first = (answers: unknown): unknown =>
+  Array.isArray(answers) ? answers.find((a) => isObject(a) && (a.index ?? 0) === 0) : undefined;
 
 function streamError(message: string, extra: { status?: number; type?: string }): StreamError {
   return Object.assign(new Error(message), extra);
@@ -87,7 +77,10 @@ function errorOf({ event, data, json }: StreamEvent): StreamError | null {
   if (!isObject(json)) return event === "error" ? streamError(data.slice(0, 500), { type: "error" }) : null;
   let cause: unknown;
   if (json.type === "response.failed") cause = isObject(json.response) ? (json.response.error ?? {}) : {};
-  else if (json.error) cause = json.error; // a wrapper around it, whatever its `type`
+  else if (isObject(json.promptFeedback) && json.promptFeedback.blockReason) {
+    const type = String(json.promptFeedback.blockReason);
+    return streamError(`the prompt was blocked (${type})`, { type });
+  } else if (json.error) cause = json.error; // a wrapper around it, whatever its `type`
   else if (json.type === "error" || event === "error") cause = json;
   else return null;
   const e = isObject(cause) ? cause : { message: cause };
@@ -122,9 +115,24 @@ class EventDecoder {
   private data = "";
   private event = "";
   private hasData = false;
-  private unrecognised = false;
+  /** Text was returned. */
+  private wrote = false;
+  /** The next text starts a new block of the answer. */
+  private gap = false;
+  /** `ai-sdk` only: something other than text came since the last text block began. */
+  private between = false;
+  // For `finish`, to tell an answer without text from one that could not be read.
+  private sawData = false;
+  /** A line that no event stream has. */
+  private junk = false;
+  /** An event of no known format. */
+  private unknown = false;
+  /** Content that was understood, shown or not: text, reasoning, a tool call. */
+  private known = false;
+  /** Text in a shape that cannot be read. */
+  private lost = false;
 
-  constructor(private readonly format: StreamFormat) {
+  constructor(format: StreamFormat) {
     this.custom = typeof format === "function" ? format : null;
     this.provider = typeof format === "function" || format === "auto" ? null : format;
     this.kind = format === "auto" ? null : "events";
@@ -155,16 +163,97 @@ class EventDecoder {
     return out;
   }
 
-  // Nothing at all to show, although there were events, would be a blank message
-  // with no explanation. Report it instead.
+  // Nothing at all to show, although something came that could not be read, would be
+  // a blank message with no explanation. Report it instead. An answer that is only a
+  // tool call or reasoning is blank for a reason, and so is what a function skipped.
   private finish(): void {
     this.ended = true;
-    if (this.format === "auto" && this.provider === null && this.unrecognised) {
+    if (!this.sawData) {
+      if (this.junk) {
+        this.error = new Error("brookmd: this response is not a server-sent event stream, so there is no text to show.");
+      }
+    } else if (this.custom === null && !this.wrote && (this.lost || (this.unknown && !this.known))) {
       this.error = new Error(
-        "brookmd: none of the events in this stream has a known format, so there is no text to " +
+        "brookmd: none of the events in this stream has text in a known format, so there is nothing to " +
           "show. Pass a `format` function to `textDeltas` from brookmd/stream to read them.",
       );
     }
+  }
+
+  /**
+   * The text of an event. Text blocks that something else separates, such as a tool
+   * call, get a blank line between them: joined, "Let me check." and "# Result" would
+   * not be a heading. Blocks that follow each other directly are joined as they are,
+   * because a cited answer is split into blocks in the middle of its sentences.
+   */
+  private read(provider: Provider, json: Json): string {
+    const type = str(json.type);
+    if (provider === "openai") {
+      // A refusal is the answer the user is meant to read, sent in its own field.
+      if (type === "response.output_text.delta" || type === "response.refusal.delta") return this.text(json.delta);
+      if (type === "response.output_item.added") {
+        this.gap = true;
+        if (isObject(json.item) && json.item.type !== "message") this.known = true;
+      } else if (type === "response.content_part.added") this.gap = true; // cited text is not split here
+      return this.readChoice(first(json.choices));
+    }
+    if (provider === "anthropic") {
+      const { delta, content_block: block } = json;
+      if (type === "content_block_start" && isObject(block) && block.type !== "text") this.gap = this.known = true;
+      return type === "content_block_delta" && isObject(delta) && delta.type === "text_delta" ? this.text(delta.text) : "";
+    }
+    if (provider === "gemini") {
+      const candidate = first(json.candidates);
+      const content = isObject(candidate) ? candidate.content : undefined;
+      let out = "";
+      for (const part of isObject(content) && Array.isArray(content.parts) ? content.parts : []) {
+        if (isObject(part) && part.text !== undefined && part.thought !== true) out += this.text(part.text);
+        else this.gap = this.known = true; // a thought, a function call, code
+      }
+      return out;
+    }
+    if (type === "text-delta") return this.text(json.delta);
+    if (type === "text-start") {
+      this.gap ||= this.between;
+      this.between = false;
+    } else if (type === "start-step") this.between = true;
+    else if (/^(?:file$|reasoning-|tool-|data-)/.test(type)) this.between = this.known = true;
+    return "";
+  }
+
+  private readChoice(choice: unknown): string {
+    if (!isObject(choice)) return "";
+    const { delta, message } = choice;
+    let out = "";
+    if (isObject(delta)) {
+      const { role: _, content, refusal, ...rest } = delta;
+      if (Array.isArray(content)) {
+        for (const part of content) {
+          if (isObject(part) && part.type !== undefined && part.type !== "text") this.known = true;
+          else out += this.text(isObject(part) ? part.text : part);
+        }
+      } else if (content != null) out = this.text(content);
+      if (refusal != null) out += this.text(refusal);
+      if (Object.values(rest).some((v) => v != null)) this.known = true;
+    } else if (choice.text != null) out = this.text(choice.text); // the older Completions API
+    // A whole message, not a delta. After deltas it would repeat them.
+    else if (isObject(message) && message.content) this.lost = true;
+    // A server that runs the tools itself carries on with the answer after them.
+    if (choice.finish_reason === "tool_calls") this.gap = true;
+    return out;
+  }
+
+  private text(value: unknown): string {
+    if (typeof value !== "string") {
+      this.lost = true;
+      return "";
+    }
+    this.known = true;
+    if (value === "") return "";
+    const text = this.gap && this.wrote ? "\n\n" + value : value;
+    this.gap = false;
+    this.wrote = true;
+    return text;
   }
 
   private settle(kind: "events" | "text"): string {
@@ -198,7 +287,10 @@ class EventDecoder {
     if (line === "") return this.dispatch();
     const colon = line.indexOf(":");
     const field = colon < 0 ? line : line.slice(0, colon);
-    if (field !== "data" && field !== "event") return ""; // a comment, `id`, `retry`
+    if (field !== "data" && field !== "event") {
+      if (field !== "" && field !== "id" && field !== "retry") this.junk = true; // else a comment, `id`, `retry`
+      return "";
+    }
     let value = colon < 0 ? "" : line.slice(colon + 1);
     if (value[0] === " ") value = value.slice(1);
     if (field === "event") this.event = value;
@@ -214,6 +306,7 @@ class EventDecoder {
     this.data = this.event = "";
     this.hasData = false;
     if (!hasData) return "";
+    this.sawData = true;
     if (data.trim() === "[DONE]") {
       this.finish();
       return "";
@@ -238,8 +331,8 @@ class EventDecoder {
     if (isKeepAlive(type)) return "";
     const provider = isObject(json) ? providerOf(json) : null;
     this.provider ??= provider;
-    if (provider !== null && provider === this.provider) return textOf(provider, json as Json);
-    this.unrecognised = true;
+    if (provider !== null && provider === this.provider) return this.read(provider, json as Json);
+    this.unknown = true;
     if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
       // The type only: the payload can hold a conversation.
       warnOnce(
@@ -259,13 +352,63 @@ class EventDecoder {
   }
 }
 
+/**
+ * The iterator over `chunks`, for one reader. `close` must stop a pending read, which
+ * `return()` on an async generator alone would wait for.
+ */
+export function singleUse(
+  chunks: AsyncGenerator<string, void, undefined>,
+  close: () => void,
+): AsyncIterableIterator<string> {
+  let pending = 0;
+  let over = false;
+
+  function warnReused(): void {
+    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+      warnOnce(
+        "stream-text-reused",
+        over
+          ? "brookmd: this text stream has already been read or closed, so there is nothing left in it. " +
+              "It can be read once, like its response. Keep the text, or read a `response.clone()`."
+          : "brookmd: two readers share one text stream, so each gets only a part of the text. " +
+              "Give each its own, from `response.clone()`.",
+      );
+    }
+  }
+
+  return {
+    async next() {
+      if (pending > 0 && !over) warnReused();
+      pending++;
+      try {
+        const step = await chunks.next();
+        if (step.done) over = true;
+        return step;
+      } catch (error) {
+        over = true;
+        throw error;
+      } finally {
+        pending--;
+      }
+    },
+    return() {
+      over = true;
+      close();
+      return chunks.return();
+    },
+    [Symbol.asyncIterator]() {
+      if (over) warnReused();
+      return this;
+    },
+  };
+}
+
 /** A `fetch` response, or its body. */
 export type TextSource = Response | ReadableStream<Uint8Array>;
 
 /**
  * Read `source` as text deltas. The result can be iterated once. `return()` takes
- * effect at once, even while a read is pending, which an async generator alone
- * would leave waiting for the next chunk.
+ * effect at once, even while a read is pending.
  */
 export function decodeTextDeltas(
   source: TextSource,
@@ -314,15 +457,5 @@ export function decodeTextDeltas(
     }
   }
 
-  const chunks = read();
-  return {
-    next: () => chunks.next(),
-    return() {
-      close();
-      return chunks.return();
-    },
-    [Symbol.asyncIterator]() {
-      return this;
-    },
-  };
+  return singleUse(read(), close);
 }
