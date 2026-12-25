@@ -217,7 +217,7 @@ try {
     await shot("dialog");
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => document.activeElement.textContent), "the docs");
+    await page.waitForFunction(() => document.activeElement.textContent === "the docs", null, { timeout: 5000 });
     assert.equal(context.pages().length, 1);
     // From the keyboard, and Enter again right away lands on Cancel.
     await page.keyboard.press("Enter");
@@ -370,7 +370,8 @@ try {
     assert.ok(replaced, "the link was not rendered anew, so this checks nothing");
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    assert.ok(await second.evaluate((el) => el === document.activeElement));
+    // `open` goes at once, but the `close` event that moves the focus comes a task later.
+    await page.waitForFunction((el) => el === document.activeElement, await second.elementHandle(), { timeout: 5000 });
     ok("the focus goes back to a link that was rendered anew");
 
     await second.click();
