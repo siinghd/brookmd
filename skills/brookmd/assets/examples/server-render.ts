@@ -43,11 +43,11 @@ export async function outlineOf(md: string): Promise<{ level: number; text: stri
  * and terminate the document with a single newline.
  */
 export function assemble(blocks: Block[]): string {
-  let out = "";
-  for (const b of blocks) {
-    if (out.length > 0 && !out.endsWith("\n")) out += "\n";
-    out += b.html;
+  // Look at the last block, not at the text so far: `out.endsWith()` on a string that is
+  // still being built can copy all of it for every block.
+  const parts: string[] = [];
+  for (const { html } of blocks) {
+    if (html) parts.push(html, html.endsWith("\n") ? "" : "\n");
   }
-  if (out.length > 0 && !out.endsWith("\n")) out += "\n";
-  return out;
+  return parts.join("");
 }

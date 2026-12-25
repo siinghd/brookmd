@@ -1,21 +1,18 @@
 ---
 name: brookmd
 description: >-
-  Render streaming markdown with brookmd — a Rust→WASM core in a Web Worker that
-  incrementally parses an LLM token stream, speculatively closes mid-stream
-  constructs, and keeps stable block identities so committed blocks never
-  re-render. Use this skill when: installing or setting up brookmd
-  (`npm i brookmd`); rendering streaming AI/LLM markdown in React, Vue, Svelte,
-  Solid, a `<brook-markdown>` Web Component, or vanilla DOM; wiring a chat UI to
-  the Vercel AI SDK, `useChat`, SSE deltas, or a growing string; SSR / Next.js
-  App Router / Vite / RSC integration; overriding rendering with `components`,
-  `decorators`, `blockData` toolbars, or component tags; math, KaTeX, or Mermaid;
-  syntax highlighting, Shiki, or `registerLanguage`; security — `sanitize`,
-  `unsafeHtml`, `htmlAllowlist`, `allowSchemes`, `urlTransform`, `onLinkClick`;
-  styling, Tailwind, dark mode, or the streaming caret; performance —
-  `virtualize`, `stickToBottom`, `hydrate`/`persist`, `warm()`, `getMetrics()`;
-  or troubleshooting a blank `.brook-md`, a worker/WASM load failure, or blocks
-  re-rendering on every patch.
+  Render streaming markdown with brookmd: a Rust→WASM parser in a Web Worker that
+  handles an LLM token stream incrementally and never re-renders finished blocks.
+  Use when installing or setting up brookmd (`npm i brookmd`); rendering streaming
+  AI/LLM markdown in React, Vue, Svelte, Solid, a `<brook-markdown>` Web Component
+  or vanilla DOM; wiring a chat UI to the Vercel AI SDK, `useChat`, SSE event streams
+  or a growing string; SSR, Next.js App Router, RSC or Vite; `components`,
+  `decorators`, `blockData` or component tags; math, KaTeX, Mermaid, table export;
+  syntax highlighting, Shiki or `registerLanguage`; security with `sanitize`,
+  `htmlAllowlist`, `createUrlPolicy`, `urlTransform` or `onLinkClick`; styling,
+  Tailwind, dark mode or the streaming caret; performance with `virtualize`,
+  `stickToBottom`, `hydrate`, `warm()` or `getMetrics()`; or troubleshooting a blank
+  `.brook-md`, a worker/WASM load failure, or blocks that re-render on every patch.
 ---
 
 # brookmd
@@ -38,8 +35,10 @@ npm i brookmd
 import "brookmd/styles.css"; // optional theme; skip it to bring your own CSS
 ```
 
-**Vite — one required line.** Pre-bundling hoists the wasm-bindgen glue into
-`.vite/deps/`, which breaks the relative WASM lookup (404 / "magic word"):
+**Vite 5 to 7 — one recommended line.** In `vite dev`, pre-bundling moves the worker
+away from its WASM file. brookmd still renders, from a copy embedded in the package, after
+an extra download and a console warning. This avoids both; `vite build` and Vite 8 do not
+need it:
 
 ```ts
 // vite.config.ts
@@ -51,31 +50,38 @@ component must be `'use client'` (it uses hooks and spawns a Worker), and the
 stream must be created in client code (a `Response`/`ReadableStream` is not
 serializable across the RSC boundary).
 
+**No build step:** `brookmd/standalone` is one file that registers `<brook-markdown>`.
+It, and everything below marked **new**, needs a release after 0.30.2.
+
 ## Basic usage
 
-**From a stream** — the component owns the client, pipes the stream, supersedes
-it if it changes, and cleans up on unmount:
+**From a growing string** — what most chat UIs, `useChat` included, already hold:
 
 ```tsx
-import { BrookMarkdown } from "brookmd/react";
+import { BrookMarkdown, chatDefaults } from "brookmd/react";
 
-// stream: AsyncIterable<string> | ReadableStream<Uint8Array> | Response
-<BrookMarkdown stream={stream} />;
+<BrookMarkdown content={text} streaming={isStreaming} config={chatDefaults} />;
 ```
 
-**From a growing string** — the shape most React chat UIs already have:
+A prefix-extension parses only the delta; a divergence resets and reparses. The text can
+also be the children.
+
+**From a stream** — the component pipes it, supersedes it if it changes, and cleans up on
+unmount:
 
 ```tsx
-import { BrookMarkdown, useBrookMarkdownString } from "brookmd/react";
-
-const client = useBrookMarkdownString(text, { streaming });
-<BrookMarkdown client={client} />;
+// AsyncIterable<string> | ReadableStream<Uint8Array> | Response | null
+<BrookMarkdown stream={response} config={chatDefaults} />;
 ```
 
-`setContent` diffing is done for you: a prefix-extension appends only the delta,
-a divergence resets and reparses.
+A `text/event-stream` `Response` from OpenAI, Anthropic, Gemini or the AI SDK is decoded
+for you. Keep `stream` in state: a new identity replaces the document.
 
-> **Pass `streaming: false` once the content is final.** Omitted or `true`
+**When you need the client** (`outline()`, `getMetrics()`):
+`useBrookStream(stream, options)` or `useBrookMarkdownString(text, options)`, then
+`<BrookMarkdown client={client} />`.
+
+> **Pass `streaming={false}` once the content is final.** Omitted or `true`
 > leaves the stream OPEN, so the last block never commits — a finished code
 > fence never highlights and never shows its Copy button. brookmd deliberately
 > refuses to infer "done" from an absent flag: doing so would re-finalize on
@@ -83,17 +89,13 @@ a divergence resets and reparses.
 
 ## Chat UI defaults
 
-These four parser flags default **off** but are what a chat app almost always
-wants, plus two client-side habits:
+The library's defaults are strict CommonMark. `chatDefaults` (**new**) is a frozen
+`ParserConfig` for model output: `softBreaks`, `cjkFriendly`, `dirAuto`, `a11y`,
+`blockData`, `gfmMath`, and the raw tags `br`, `sub` and `sup`. Extend it with a spread at
+module scope. In a Server Component import it from `brookmd/server`.
 
 ```tsx
-const CONFIG: ParserConfig = {
-  softBreaks: true, // a single \n becomes <br> — the chat convention models emit for
-  dirAuto: true,    // per-block bidi, so an Arabic paragraph sits correctly beside an English one
-  a11y: true,       // <label>-wrapped task checkboxes, scope="col" on table headers
-  blockData: true,  // typed table/heading/code/math data → toolbars without an HTML re-parse
-  gfmMath: true,    // $…$ / $$…$$ → KaTeX-ready markup (off by default so `$` in prose stays literal)
-};
+const CONFIG = { ...chatDefaults, componentTags: ["think"] };
 
 // 1. HOIST the components map (and decorators / urlTransform / sanitize) to module
 //    scope. A fresh identity each render busts the per-block memo, so every
@@ -108,19 +110,23 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
-| `client` / `stream` | `BrookClient` / `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | One of these or `content` (a markdown string) is required; `client` wins. |
-| `streamConfig` | `ParserConfig` | — | Config for the internally created client (`stream` / `content` modes). Alias of `config`. |
+| `content` or children | `string \| null` | — | **New.** The whole text so far. |
+| `streaming` | `boolean` | open | **New.** `false` finalizes `content`. |
+| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response \| null` | — | One of `client`, `stream`, `content` is required; the first given wins. |
+| `client` | `BrookClient` | — | A client you own. |
+| `config` (alias `streamConfig`) | `ParserConfig` | — | For `content` and `stream`; read once at mount. |
+| `fallback` | `ReactNode` | — | **New.** Shown until the first block, on the server too. |
+| `onError` (alias `onStreamError`) | `(err) => void` | `console.error` | Pipe errors; worker fatals carry `err.fatal`. |
 | `components` | `Components` | — | Overrides. **Two prop contracts** — see below. |
 | `sanitize` | `(html: string) => string` | — | Runs before every injection **including the open tail**. |
 | `decorators` | `Decorator[]` | — | Inline TEXT-node matcher. Output is **trusted**. |
-| `urlTransform` | `UrlTransform` | — | Rewrites `href`/`src`/`poster`; output is re-sanitized. |
+| `urlTransform` | `UrlTransform` | — | Rewrites every URL; output is re-sanitized. `createUrlPolicy()` (**new**) makes one that limits image and link origins. |
 | `onLinkClick` | `(event, { href, text, element }) => void` | — | *Since 0.30.0.* One delegated listener on the root; `preventDefault()` cancels. |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` on **closed** blocks. |
 | `stickToBottom` | `boolean` | `false` | Emits a snap sentinel; you add `scroll-snap-type: y proximity`. |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `"wavefront"` | Highlight an open fence. |
 | `className`, `id`, `role`, `aria-live`, `aria-atomic` | | — | Land on the `.brook-md` root. |
 | `onBlockError` | `(error, info) => void` | — | Per-block error boundary hook. |
-| `onStreamError` | `(err) => void` | — | Pipe errors; worker fatals carry `err.fatal`. |
 | `onRenderMetrics` | `RenderMetricsHook` | — | Fires per ACTUAL block render. |
 | `childMemo`, `deferTail` | `boolean` | `false` | Open-block child reuse / `useDeferredValue` routing. |
 
@@ -137,6 +143,7 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 | `lenientLists` | `false` | | `allowSchemes` | `[]` |
 | `softBreaks` | `false` | | `blockData` | `false` |
 | `a11y` | `false` | | `retainCommittedHtml` | `false` (worker path) |
+| `cjkFriendly` (**new**) | `false` | | `footnoteIdPrefix` (**new**) | none |
 
 Config is applied once when the stream's parser is created and is **immutable**
 for that stream's lifetime — `reset()` keeps it; use a new client for different
@@ -155,6 +162,13 @@ import { brookMarkdown } from "brookmd/svelte";    // <div use:brookMarkdown={{ 
 import { BrookMarkdown } from "brookmd/solid";     // <BrookMarkdown client={client} />
 import { renderToString } from "brookmd/server";   // sync, worker-free, React-free
 import { BrookMarkdownStatic } from "brookmd/server/react"; // hookless, RSC-safe
+
+// New, each a separate import:
+import { textDeltas, smoothText } from "brookmd/stream";   // LLM event streams, even pacing
+import { useSmoothText } from "brookmd/stream/react";
+import { katexEnhancer, mermaidEnhancer, tableToolbar } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";           // wrap the thread once
+import { createInProcessPool } from "brookmd/in-process";  // no Worker allowed
 ```
 
 On React Native use the **`brookmd-react-native`** package instead — the same
@@ -179,15 +193,18 @@ Rust core over JSI, no Web Worker.
    a stale hashed URL after a deploy). Watch `client.failed` / `onError`;
    `recovery` (default true) heals the first death invisibly, the second is fatal.
 7. **Uncoloured code** = `brookmd/styles.css` was not imported.
-8. **KaTeX/Mermaid must skip open blocks** (`.brook-open` / `.brook-streaming`,
-   or `props.open`) — a half-typed formula or diagram throws on every patch.
-9. **Vite should have `optimizeDeps.exclude`** (it saves a fallback download); nothing
-   else needs config.
+8. **Use `brookmd/enhance` for KaTeX and Mermaid.** It runs once per closed block. If you
+   write your own, skip open blocks: a half-typed formula or diagram throws on every patch.
+9. **Images leak data.** A model can be made to write an image URL that carries the user's
+   text. Pass `urlTransform={createUrlPolicy()}`, and send a CSP `img-src` too.
 10. **Next.js** — `'use client'`, and build the stream client-side.
 11. **`getDefaultPool()` is browser-only** and a per-page singleton; don't rely
     on it in SSR/RSC.
-12. **Don't SSR `BrookMarkdownStatic` and hydrate with `BrookMarkdown`** — use
-    the same component on both sides.
+12. **Don't SSR `BrookMarkdownStatic` and hydrate with `BrookMarkdown`** — pass the
+    static one as `fallback` instead.
+13. **Footnotes in a thread** need a `footnoteIdPrefix` per message, or every link jumps to
+    the first message.
+14. **`Block.start` / `end` can fall mid-line.** Don't map blocks to source lines.
 
 ## References
 
@@ -205,9 +222,9 @@ Rust core over JSI, no Web Worker.
   (and why `prose` users should skip the theme import).
 - [references/security.md](references/security.md) — the URL policy and
   never-allowed schemes, `allowSchemes`, raw-HTML tiers, the `sanitize` hook,
-  trusted surfaces, `onLinkClick` interstitials.
+  trusted surfaces, `createUrlPolicy`, `onLinkClick` interstitials.
 - [references/recipes.md](references/recipes.md) — Vercel AI SDK `useChat`,
-  KaTeX, Mermaid, Shiki, `registerLanguage`, a CSV table toolbar off `blockData`,
+  event streams, pacing, KaTeX, Mermaid, Shiki, `registerLanguage`, table toolbars,
   interactive checkboxes, lazy images, accessible chat, persist/hydrate,
   `getMetrics()`.
 - [references/troubleshooting.md](references/troubleshooting.md) — symptom →

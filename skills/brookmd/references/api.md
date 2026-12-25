@@ -2,6 +2,7 @@
 
 Everything here is verified against the package source. Entries labelled
 **since 0.30.0** are new in that release.
+**New** marks what needs a release after 0.30.2.
 
 ---
 
@@ -12,13 +13,20 @@ is no default export; import from the narrowest subpath you need.
 
 | Subpath | Exports | SSR-safe? |
 |---|---|---|
-| `brookmd` | `BrookClient`, `BrookPool`, `getDefaultPool`, `sourceFingerprint`, `BrookMarkdown`, `useBrookStream`, `useBrookMarkdownString`, `highlight`, `registerLanguage`, `supportedLangs`, `htmlToReact`, `parseTrustedHtml`, `safeUrl`, `wrapLink` + all public types | yes |
-| `brookmd/client` | `BrookClient`, `BrookPool`, `getDefaultPool`, `sourceFingerprint`, `applyPatch`, `emptyBlockStore`; types `BlockStore`, `OutlineEntry`, `PersistableSnapshot` | yes — the constructor never touches `Worker` |
-| `brookmd/react` | `BrookMarkdown`, `useBrookStream`, `useBrookMarkdownString`, `blockKindProps`, `blocksEqual`; type `BlockErrorInfo` | yes |
-| `brookmd/server` | `isBrookReady`, `initBrookSync`, `initBrook`, `parseToBlocks`, `renderToString` | server-only by design; **React-free** |
+| `brookmd` | `BrookClient`, `BrookPool`, `getDefaultPool`, `sourceFingerprint`, `BrookMarkdown`, `useBrookStream`, `useBrookMarkdownString`, `chatDefaults`, `createUrlPolicy` (both **new**), `highlight`, `registerLanguage`, `supportedLangs`, `htmlToReact`, `parseTrustedHtml`, `safeUrl`, `wrapLink` + all public types | yes |
+| `brookmd/client` | `BrookClient`, `BrookPool`, `getDefaultPool`, `sourceFingerprint`, `chatDefaults`, `createUrlPolicy`, `applyPatch`, `emptyBlockStore`; types `BlockStore`, `OutlineEntry`, `PersistableSnapshot` | yes — the constructor never touches `Worker` |
+| `brookmd/react` | `BrookMarkdown`, `useBrookStream`, `useBrookMarkdownString`, `chatDefaults`, `createUrlPolicy`, `blockKindProps`, `blocksEqual`; types `BlockErrorInfo`, `UrlPolicyOptions` | yes |
+| `brookmd/server` | `isBrookReady`, `initBrookSync`, `initBrook`, `parseToBlocks`, `renderToString`, `chatDefaults`, `createUrlPolicy` | server-only by design; **React-free** |
 | `brookmd/server/react` | `BrookMarkdownStatic` (hookless, RSC-safe) | server / RSC |
-| `brookmd/dom` | `mountBrookMarkdown`, `tailOpenBlockId`; types `MountHandle`, `MountOptions`, `DomComponents`, `DomBlockComponent` | import-safe; `mountBrookMarkdown` **throws** without `document` |
+| `brookmd/stream` (**new**) | `textDeltas`, `smoothStream`, `smoothText`; types `StreamFormat`, `StreamEvent`, `StreamError`, `TextDeltasOptions`, `SmoothOptions`, `SmoothText` | yes |
+| `brookmd/stream/react` (**new**) | `useSmoothText` | yes |
+| `brookmd/enhance` (**new**) | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable`; types `Enhancer`, `EnhanceContext`, … | import-safe; `enhance` needs a DOM |
+| `brookmd/enhance/react` (**new**) | `Enhance` | yes |
+| `brookmd/standalone` (**new**) | one bundled file: registers `<brook-markdown>`; exports `BrookClient`, `BrookPool`, `getDefaultPool`, `mountBrookMarkdown`, `defineBrookMarkdown`, `chatDefaults`, `createUrlPolicy` | browser |
+| `brookmd/in-process` (**new**) | `createInProcessPool`, `createInProcessWorker`: parse on the current thread | yes |
+| `brookmd/dom` | `mountBrookMarkdown`, `tailOpenBlockId`, `createUrlPolicy`, `MOUNT_OPTION_KEYS`, `pickMountOptions`; types `MountHandle`, `MountOptions`, `DomComponents`, `DomBlockComponent` | import-safe; `mountBrookMarkdown` **throws** without `document` |
 | `brookmd/element` | `defineBrookMarkdown`, `parseTriBool`; type `LinkClickHandler` | import-safe; `defineBrookMarkdown` is a no-op without `customElements` |
+| `brookmd/element/jsx` (**new**) | types only: `<brook-markdown>` in React TSX | type-only |
 | `brookmd/vue` | `useBrookMarkdown`, `useTailBlockId`, `BrookMarkdown`, `useBrookMarkdownString` | yes |
 | `brookmd/svelte` | `brookMarkdown`, `tailBlockId`, `brookMarkdownString` | yes |
 | `brookmd/solid` | `BrookMarkdown`, `mountSolid`, `setupTailBlockId`, `createTailBlockId`, `setupBrookMarkdownString`, `createBrookMarkdownString` | yes |
@@ -38,21 +46,24 @@ from `brookmd/client` for a framework-free core.
 ## 2. `<BrookMarkdown>` (React) — props
 
 `BrookMarkdownProps` is not exported as a type; use the prop names directly.
-One of `client`, `stream` or `content` (or string children) is required; the first
-one given wins, in that order. Passing none throws.
+One of `client`, `stream` or `content` (or string children) is required; the first one with a value wins, in that order. If they are all `null`, the root is empty.
+Naming none throws. `content`, `streaming`, `config`, `onError` and `fallback` are **new**.
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
 | `client` | `BrookClient` | — | Caller-owned client. The component never destroys it. |
-| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response` | — | One-line mode: the component owns an internal client via `useBrookStream`. |
-| `streamConfig` | `ParserConfig` | — | Config for the internally created client (`stream` and `content` modes). Alias of `config`. |
-| `onStreamError` | `(err: Error & { fatal?: boolean }) => void` | `console.error` | Pipe/source errors, parse errors, and worker fatals carrying `err.fatal`. Alias of `onError`. |
+| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response \| null` | — | The component owns a client and reads the stream. Keep its identity stable. A `text/event-stream` `Response` is decoded. `null` stops reading and keeps the text. |
+| `content` | `string \| null` | — | The whole text so far; only the added part is parsed. Children (text only) are the same, and `content` wins. |
+| `streaming` | `boolean` | — | With `content`: `false` finalizes. Never inferred. |
+| `config` | `ParserConfig` | — | For `stream` and `content`, read once at mount. Alias `streamConfig`. |
+| `onError` | `(err: Error & { fatal?: boolean }) => void` | `console.error` | For `stream` and `content`: source errors, parse errors, and worker fatals carrying `err.fatal`. Alias `onStreamError`. A `client` reports to its own `onError`. |
+| `fallback` | `ReactNode` | — | Shown until the first block arrives, on the server too. Not a loading spinner: an answer that stays empty keeps it. |
 | `components` | `Components` | — | Override map. See §5 — it has **two prop contracts**. |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` wrapper on **closed** blocks only. |
 | `stickToBottom` | `boolean` | `false` | Emits `<div class="brook-bottom-anchor" style="scroll-snap-align:end">`; you add `scroll-snap-type: y proximity` to the scroller. |
 | `sanitize` | `(html: string) => string` | — | Runs before every `innerHTML` injection **including the open tail**. Built-in code/math/mermaid renderers bypass it. |
 | `decorators` | `Decorator[]` | — | Post-parse inline TEXT-node matcher. **Output is trusted / unsanitized.** |
-| `urlTransform` | `UrlTransform` | — | Rewrites `href`/`src`/`poster`; output is re-sanitized. |
+| `urlTransform` | `UrlTransform` | — | Rewrites every URL (see §6); output is re-sanitized. |
 | `onLinkClick` | `(event: React.MouseEvent<HTMLElement>, link: LinkClickInfo) => void` | — | **Since 0.30.0.** One delegated listener on the `.brook-md` root. `event.preventDefault()` cancels navigation. Streaming links with no href yet (`<a data-brook-pending>`) never fire it. |
 | `childMemo` | `boolean` | `false` | Reuse unchanged top-level children of an OPEN block (only on the `components`/`sanitize` walk path). |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `true` ⇒ `"wavefront"` | Highlight an open fence. `"eager"` recolours the tail per patch; `false` = plain until close. |
@@ -162,9 +173,15 @@ for different flags.
 | `htmlAllowlist` | `string[]` | unset = off | Engages the safe raw-HTML sanitizer even when `[]` (= allow all but a dangerous set). A non-empty array renders only those tags. |
 | `dropHtmlTags` | `string[]` | unset = off | Tags removed entirely (inner text stays). Also engages the sanitizer. |
 | `blockHtml` | `boolean` | `false` | Extends the sanitizer to CommonMark HTML block types 6–7. Needs `htmlAllowlist`/`dropHtmlTags` to do anything. |
+| `cjkFriendly` | `boolean` | `false` | **New.** `**`, `*` and `~~` work beside Chinese, Japanese and Korean text, and a bare URL ends at `。`. On in `chatDefaults`. |
+| `footnoteIdPrefix` | `string` | none | **New.** Goes into footnote ids (`fn-m1-1`), so that several documents can share a page. `[A-Za-z0-9_-]`, up to 64 characters. |
 | `allowSchemes` | `string[]` | `[]` | Un-blocklist for overridable-blocked schemes (currently only `file`). Bare names, no colon. |
 | `blockData` | `boolean` | `false` | Populate `block.kind.data` with typed table/heading/code/math/list/container data. |
 | `retainCommittedHtml` | `boolean` | `false` on the worker path | Keep every committed block's HTML inside the parser. The server renderers pin it on. |
+
+`chatDefaults` (**new**) is a frozen `ParserConfig`: `softBreaks`, `cjkFriendly`,
+`dirAuto`, `a11y`, `blockData`, `gfmMath`, `htmlAllowlist: ["br", "sub", "sup"]`,
+`blockHtml`. React Native ignores `cjkFriendly` and `footnoteIdPrefix`.
 
 `streamingHighlight` is a **renderer** option (React prop / `MountOptions`), not
 part of `ParserConfig`.
@@ -222,7 +239,7 @@ Tag-level overrides are React-only.
 | `children` | `unknown` | React only, when a `components` map is supplied; cast to `ReactNode` |
 | `open` | `boolean` | always — true while the block is still streaming |
 | `speculative` | `boolean` | always — closed speculatively, may yet be revised |
-| `text` | `string?` | decoded source for `CodeBlock` / `MathBlock` (populated even with `blockData` off) |
+| `text` | `string?` | decoded source for `CodeBlock` / `MathBlock` (populated even with `blockData` off). **Not set for `Mermaid`**: use `mermaidEnhancer`, or the text of `html` |
 | `language` | `string?` | info-string language for `CodeBlock` (always on) |
 | `meta` | `string?` | everything after the language word, trimmed (always on); appears only once it can no longer change |
 | `tag` | `string?` | component tag name for `Component` blocks |
@@ -236,7 +253,8 @@ Tag-level overrides are React-only.
 
 `Block = { id: number; kind: BlockKind; start: number; end: number; html: string; open: boolean; speculative: boolean }`
 and `BlockKind = { type: BlockKindTag; data?: unknown }`. `start`/`end` are
-offsets into the source.
+offsets into the source, and can fall in the middle of a line: after a closing `$$`, or a
+closing component tag, that has text behind it.
 
 ### `blockData` shapes
 
@@ -268,6 +286,15 @@ interface Decorator {
 }
 
 type UrlTransform = (url: string, ctx: { tag: string; attr: "href" | "src" | "poster" }) => string;
+// `ping`, `srcset`, `background` and `attributionsrc` are passed too, as attr "src".
+
+interface UrlPolicyOptions {            // createUrlPolicy(options?): UrlTransform
+  images?: string[] | "same-origin" | false;  // default "same-origin"
+  links?: string[] | "same-origin";            // default: anywhere
+  dataImages?: boolean;                         // default true
+  baseUrl?: string;                             // the page's URL, on a server
+  onBlocked?: (url: string, ctx: { tag: string; attr: string }) => void;
+}
 
 interface OutlineEntry { level: number; text: string; id: number }
 ```
@@ -278,7 +305,37 @@ block — they never see URLs, code or markup, and a value split by inline marku
 
 ---
 
-## 7. Server API
+## 7. Streams and enhancers (**new**)
+
+```ts
+import { textDeltas, smoothStream, smoothText } from "brookmd/stream";
+
+textDeltas(response, { format?, signal? }): AsyncIterable<string>
+// format: "auto" | "openai" | "anthropic" | "gemini" | "ai-sdk"
+//       | (event: { event?, data, json? }) => string | null | undefined
+smoothStream(deltas, { maxLagMs?, charsPerSecond?, unit? }): AsyncIterable<string>
+smoothText(onText: (text, done) => void, options?): { update(text, { done? }?), dispose() }
+useSmoothText(text, { streaming, ...options }): { content, streaming } // brookmd/stream/react
+```
+
+`textDeltas` throws a `StreamError` (`status?`, `type?`) for an error event, a status that is
+not ok, or a stream with no text it can find. Reasoning and tool calls are skipped.
+
+```ts
+import { enhance, katexEnhancer, mermaidEnhancer, tableToolbar } from "brookmd/enhance";
+
+const stop = enhance(element, [katexEnhancer(katex), mermaidEnhancer(() => import("mermaid"))]);
+```
+
+- `katexEnhancer(katex, { options?, onError? })`, `mermaidEnhancer(mermaid | loader, { config?, onError? })`
+- `tableToolbar({ formats?, copy?, download?, fileName?, labels?, csvFormulaGuard?, onCopy?, onError? })`
+- An `Enhancer` is `{ name, selector, key?, apply(el, ctx), connect?(root) }`; `apply` may
+  return a cleanup, and `ctx.replace(output)` shows `output` in place of the element.
+- Works on blocks that have closed and sit in a `.brook-block` wrapper.
+
+---
+
+## 8. Server API
 
 ```ts
 import { initBrook, initBrookSync, isBrookReady, parseToBlocks, renderToString } from "brookmd/server";
@@ -293,10 +350,10 @@ import { BrookMarkdownStatic } from "brookmd/server/react";
 - `initBrookSync(bytes)` — for edge runtimes with no filesystem.
 - `renderToString(md, { config })` — synchronous HTML string, zero React.
 - `parseToBlocks(md, { config })` — the block array.
-- `<BrookMarkdownStatic content config components className id role aria-live aria-atomic />`
+- `<BrookMarkdownStatic content config components urlTransform decorators className id role aria-live aria-atomic />`
   — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid; code
-  is highlighted, with an inert Copy button. Do not SSR `BrookMarkdownStatic` and hydrate with
-  `BrookMarkdown`: use the same component on both sides.
+  is highlighted, with an inert Copy button. `BrookMarkdown` does not hydrate its markup;
+  pass it as `fallback`. `renderToString` takes no `urlTransform`.
 
 **Document assembly rule.** A `Block.html` never ends with a newline. Insert a
 `\n` before a block only when the output does not already end with one, and end

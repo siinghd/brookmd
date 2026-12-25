@@ -7,22 +7,24 @@
  * no lowercase tag-level override path here (that is React-only).
  */
 import "brookmd/styles.css";
-import { BrookClient, getDefaultPool } from "brookmd/client";
+import { BrookClient, chatDefaults, createUrlPolicy, getDefaultPool } from "brookmd/client";
 import { mountBrookMarkdown, type MountHandle, type MountOptions } from "brookmd/dom";
-import type { BlockComponentProps } from "brookmd/types";
 
 // Hoisted: a stable identity keeps the renderer off the rebuild path.
 const OPTIONS: MountOptions = {
   components: {
-    // Block contract: `props.text` is the decoded source, `props.open` is true
-    // while the fence is still streaming.
-    Mermaid: (props: BlockComponentProps): HTMLElement => {
-      const el = document.createElement("pre");
-      el.className = props.open ? "mermaid-source brook-streaming" : "mermaid-source";
-      el.textContent = props.text ?? "";
+    // Block contract: `props` has the rendered `html`, the typed data and `open`, true
+    // while the block is still streaming. For KaTeX, Mermaid and table buttons see
+    // `brookmd/enhance`.
+    Rule: (): HTMLElement => {
+      const el = document.createElement("div");
+      el.className = "divider";
+      el.setAttribute("role", "separator");
       return el;
     },
   },
+  // Images load from your own origin only.
+  urlTransform: createUrlPolicy(),
   className: "brook-caret",
   stickToBottom: true,
   virtualize: true,
@@ -42,7 +44,7 @@ export async function renderChat(container: HTMLElement, url: string): Promise<M
   getDefaultPool().warm();
 
   const client = new BrookClient({
-    config: { softBreaks: true, gfmMath: true, blockData: true },
+    config: chatDefaults,
     // Default true: one transparent re-feed if the worker dies (e.g. a stale
     // hashed worker URL after a deploy). A second death is terminal.
     recovery: true,
@@ -55,7 +57,8 @@ export async function renderChat(container: HTMLElement, url: string): Promise<M
   const handle = mountBrookMarkdown(client, container, OPTIONS);
 
   // pipeFrom accepts a Response, a ReadableStream<Uint8Array>, or an
-  // AsyncIterable<string>; it calls finalize() at the end (an abort does not).
+  // AsyncIterable<string>. It decodes an event-stream Response, and calls finalize() at
+  // the end (an abort does not).
   const ac = new AbortController();
   await client.pipeFrom(await fetch(url, { signal: ac.signal }), { signal: ac.signal });
 
@@ -76,7 +79,7 @@ export async function renderChat(container: HTMLElement, url: string): Promise<M
  * `{ done: true }` once the text is final so the last block commits.
  */
 export function renderControlledString(container: HTMLElement) {
-  const client = new BrookClient();
+  const client = new BrookClient({ config: chatDefaults });
   const handle = mountBrookMarkdown(client, container, OPTIONS);
   return {
     update(fullText: string, done: boolean) {

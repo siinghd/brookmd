@@ -47,17 +47,29 @@ const PUBLIC_DOCS = [
   path.join(ROOT, "web/public/llms-full.txt"),
 ];
 
+/** Every public subpath, as people import it. */
+const ENTRIES = Object.keys(PKG.exports)
+  .filter((k) => k !== "./package.json")
+  .map((k) => `brookmd${k.slice(1)}`);
+
+/** Between backticks or quotes, so `brookmd/stream/react` does not stand in for `brookmd/stream`. */
+const unnamedIn = (doc: string) => ENTRIES.filter((n) => !["`", '"'].some((q) => doc.includes(q + n + q)));
+
+test("the API reference of the skill names every package export", () => {
+  expect(unnamedIn(readFileSync(path.join(ROOT, "skills/brookmd/references/api.md"), "utf8"))).toEqual([]);
+});
+
+test("the site serves the same llms.txt as the repository", () => {
+  const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
+  expect(read("web/public/llms.txt")).toBe(read("llms.txt"));
+});
+
 describe("package README", () => {
   const readme = readFileSync(path.join(ROOT, "packages/brookmd/README.md"), "utf8");
 
   test("names every package export", () => {
-    const names = Object.keys(PKG.exports)
-      .filter((k) => k !== "./package.json")
-      .map((k) => `brookmd${k.slice(1)}`);
-    expect(names.length).toBeGreaterThan(20);
-    // Between backticks or quotes, so that `brookmd/stream/react` does not stand in
-    // for `brookmd/stream`.
-    expect(names.filter((n) => !["`", '"'].some((q) => readme.includes(q + n + q)))).toEqual([]);
+    expect(ENTRIES.length).toBeGreaterThan(20);
+    expect(unnamedIn(readme)).toEqual([]);
   });
 
   test("every in-page link has a target", () => {

@@ -55,7 +55,7 @@
     <brook-markdown markdown="## Release notes" gfm-alerts="false"></brook-markdown>
 
     <script type="module">
-      import { BrookClient } from "brookmd/client";
+      import { BrookClient, createUrlPolicy } from "brookmd/client";
 
       // Caller-owned client: the element subscribes and renders but NEVER
       // destroys it — you own the worker/stream lifecycle. A self-owned element
@@ -66,13 +66,13 @@
 
       // Objects and functions can't be attributes — they are properties.
       el.components = {
-        Mermaid: (props) => {
-          const pre = document.createElement("pre");
-          pre.textContent = props.text ?? "";
-          return pre;
+        Rule: () => {
+          const el = document.createElement("div");
+          el.className = "divider";
+          return el;
         },
       };
-      el.sanitize = (html) => window.DOMPurify.sanitize(html);
+      el.urlTransform = createUrlPolicy(); // images from your own origin only
 
       // Holding a growing string rather than a stream? Drive setContent.
       // client.setContent(fullTextSoFar, { done: false });

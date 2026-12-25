@@ -4,27 +4,36 @@ Copy-pasteable solutions to the things people actually build. Every map,
 function and array below belongs at **module scope**: a fresh identity each
 render busts the per-block memo and re-renders the whole document per patch.
 
-Runnable versions: [../assets/examples/](../assets/examples/tsconfig.json).
+Typechecked files: [../assets/examples/](../assets/examples/tsconfig.json). Whole apps:
+[examples/](https://github.com/siinghd/brookmd/tree/main/examples) in the repository.
+
+**New** marks what needs a release after 0.30.2.
 
 ---
 
 ## Vercel AI SDK `useChat`
 
 `useChat` gives you a growing **string** per message (joined from
-`message.parts`), not a stream — so bridge it with `useBrookMarkdownString`.
+`message.parts`), not a stream. Pass it as `content`.
 
 ```tsx
-import { memo } from "react";
+import { memo, useEffect } from "react";
 import { useChat } from "@ai-sdk/react";
-import { BrookMarkdown, useBrookMarkdownString } from "brookmd/react";
+import { BrookMarkdown, chatDefaults, createUrlPolicy } from "brookmd/react";
 import { getDefaultPool } from "brookmd/client";
-import type { ParserConfig } from "brookmd";
 
-const CONFIG: ParserConfig = { softBreaks: true, dirAuto: true, a11y: true, blockData: true };
+const urlTransform = createUrlPolicy(); // images from your own origin only
 
 const Message = memo(function Message({ text, streaming }: { text: string; streaming: boolean }) {
-  const client = useBrookMarkdownString(text, { config: CONFIG, streaming });
-  return <BrookMarkdown client={client} components={COMPONENTS} className="brook-caret" />;
+  return (
+    <BrookMarkdown
+      content={text}
+      streaming={streaming}
+      config={chatDefaults}
+      urlTransform={urlTransform}
+      className="brook-caret"
+    />
+  );
 });
 
 export function Chat() {
@@ -57,53 +66,85 @@ Full file: [ai-sdk-chat.tsx](../assets/examples/ai-sdk-chat.tsx).
 
 ---
 
-## KaTeX
+## An LLM event stream without an SDK
 
-With `gfmMath: true` the core emits KaTeX-ready markup — `<span class="math
-math-inline">` / `<div class="math math-display">` carrying the LaTeX — and
-stays zero-dep. Two ways to typeset it.
-
-### A. One observer pass over the subtree (what the demo app ships)
-
-Cheap, framework-agnostic, and correct for the streaming case. The two
-non-obvious guards are the ones that matter: **skip anything still inside an
-open block** (half-typed LaTeX makes KaTeX throw on every patch) and mark what
-you typeset so the pass is idempotent.
+**New.** Pass the `Response` and brookmd decodes it, if its type is `text/event-stream`:
 
 ```tsx
-useEffect(() => {
-  const root = scrollerRef.current;
-  if (!root) return;
-  let retry = 0;
+const [answer, setAnswer] = useState<Response | null>(null);
+const ask = async () => setAnswer(await fetch("/api/chat", { method: "POST" }));
 
-  const pass = () => {
-    const katex = (window as any).katex;
-    if (!katex) { retry = window.setTimeout(pass, 200); return; } // CDN not up yet
-    root.querySelectorAll<HTMLElement>(".math:not([data-tex])").forEach((el) => {
-      if (el.closest(".brook-streaming, .brook-open")) return; // still streaming
-      el.setAttribute("data-tex", "1");                        // idempotence marker
-      try {
-        katex.render(el.textContent ?? "", el, {
-          displayMode: el.classList.contains("math-display"),
-          throwOnError: false,
-          output: "html",
-        });
-      } catch { /* leave the raw LaTeX in place */ }
-    });
-  };
-
-  const obs = new MutationObserver(() => pass());
-  obs.observe(root, { childList: true, subtree: true });
-  pass();
-  return () => { obs.disconnect(); if (retry) clearTimeout(retry); };
-}, []);
+<BrookMarkdown stream={answer} config={chatDefaults} />;
 ```
 
-### B. A `components.MathBlock` override
+To keep the text, or for a format of your own, read it with `textDeltas`:
 
-Uses the **block** contract, so `props.text` is the decoded LaTeX (populated
-even with `blockData` off; `props.math.latex` is the typed form when it is on)
-and `props.open` tells you whether it is safe to typeset yet.
+```ts
+import { textDeltas } from "brookmd/stream";
+
+let text = "";
+for await (const delta of textDeltas(response, { signal })) setText((text += delta));
+
+// Your own events: return the text of one event, or null to skip it. Throw to report an error.
+textDeltas(response, { format: ({ json }) => (json as { chunk?: string })?.chunk });
+```
+
+---
+
+## Show text at an even pace
+
+**New.** Tokens arrive in bursts. In React:
+
+```tsx
+import { useSmoothText } from "brookmd/stream/react";
+
+<BrookMarkdown {...useSmoothText(text, { streaming })} config={chatDefaults} />;
+```
+
+Elsewhere, `smoothText((text, done) => client.setContent(text, { done }))` and call its
+`update(fullText, { done })` on every change. Pacing is off in hidden tabs and under
+`prefers-reduced-motion`.
+
+---
+
+## Saved messages in the server's HTML
+
+**New.** `fallback` shows until the first block arrives, on the server too:
+
+```tsx
+<BrookMarkdown content={text} fallback={<BrookMarkdownStatic content={text} config={chatDefaults} />} />
+```
+
+In Next.js render `<BrookMarkdownStatic>` in the Server Component, after
+`await initBrook()`, and pass it down as a prop.
+
+---
+
+## KaTeX
+
+With `gfmMath: true` (on in `chatDefaults`) brookmd marks math up and leaves the drawing to
+KaTeX. `brookmd/enhance` (**new**) typesets each formula once its block has closed, on
+whatever renderer produced it:
+
+```tsx
+import katex from "katex";
+import "katex/dist/katex.min.css";
+import { katexEnhancer } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";
+
+const ENHANCERS = [katexEnhancer(katex, { onError: (error, tex) => console.warn(tex, error) })];
+
+<Enhance with={ENHANCERS}>{messages.map(renderMessage)}</Enhance>; // once, around the thread
+```
+
+Without React: `const stop = enhance(element, ENHANCERS)`.
+
+Copying a formula gives its LaTeX. The limits are strict because a model writes the
+source: a formula that could freeze the page, or that defines a macro with parameters,
+stays raw and goes to `onError`. Put shared macros in `options.macros`. Math in a long list
+appears when the list closes.
+
+For **display math only** you can use a component instead. `props.text` is the LaTeX:
 
 ```tsx
 const MathBlock = memo((props: BlockComponentProps) => {
@@ -119,41 +160,23 @@ const MathBlock = memo((props: BlockComponentProps) => {
 });
 ```
 
-Note that `components.MathBlock` replaces the *block* slot only; **inline** math
-still needs pass A (or your own inline walk).
-
 ---
 
 ## Mermaid
 
-`mermaid.render` throws on a half-arrived diagram, which during streaming is
-every patch but the last. Gate strictly on `!open`:
+**New.** Same wrapper. Mermaid 10 or later is loaded when the first diagram closes:
 
 ```tsx
-const Mermaid = memo((props: BlockComponentProps) => {
-  const [svg, setSvg] = useState<string | null>(null);
-  const id = useRef(`mmd-${Math.random().toString(36).slice(2)}`);
+import { mermaidEnhancer } from "brookmd/enhance";
 
-  useEffect(() => {
-    if (props.open) { setSvg(null); return; }          // never render a partial diagram
-    let live = true;
-    mermaid.render(id.current, props.text ?? "")
-      .then((r) => { if (live) setSvg(r.svg); })
-      .catch(() => {});
-    return () => { live = false; };
-  }, [props.text, props.open]);
-
-  return svg
-    ? <div dangerouslySetInnerHTML={{ __html: svg }} />
-    : <pre className="mermaid-source">{props.text}</pre>;   // readable while streaming
-});
-
-const COMPONENTS: Components = { Mermaid };
+const ENHANCERS = [mermaidEnhancer(() => import("mermaid"))];
 ```
 
-The DOM renderer's variant returns `HTMLElement | string` instead of JSX.
-brookmd's own default `Mermaid` slot just renders the source verbatim — it ships
-no Mermaid runtime.
+It runs with `securityLevel: "strict"`. Links and images inside a diagram do not go through
+`urlTransform`, so a URL policy does not cover them. A diagram that does not parse stays as
+source.
+
+A `components.Mermaid` override gets no `props.text`; the source is only in `props.html`.
 
 ---
 
@@ -243,7 +266,22 @@ language, or code longer than 50 000 characters, renders as plain escaped text.
 
 ---
 
-## Table toolbar from `blockData`
+## Copy and download buttons on tables
+
+**New.** `tableToolbar()` adds them to every top-level table, as CSV and Markdown:
+
+```tsx
+import { tableToolbar } from "brookmd/enhance";
+
+const ENHANCERS = [tableToolbar({ formats: ["csv", "tsv", "markdown"], fileName: "answer" })];
+```
+
+Cells that a spreadsheet would run as a formula get a leading `'`. For buttons of your own,
+`toCsv(tableToRows(tableElement))` gives the same text.
+
+---
+
+## A table component from `blockData`
 
 With `blockData: true` a `Table` block's `props.table` is
 `{ headers, rows, aligns }` where every cell is `{ text, html }` — `text` is
@@ -251,13 +289,7 @@ inline-stripped plaintext for sort/filter/CSV/chart, `html` is the display
 markup. No HTML re-parse, no AST walk.
 
 ```tsx
-// RFC-4180: quote any field containing a comma, quote, or newline; double
-// internal quotes. Built from cell.text — never from the display HTML.
-function toCsv(table: TableData): string {
-  const quote = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  const line = (cells: { text: string }[]) => cells.map((c) => quote(c.text)).join(",");
-  return [line(table.headers), ...table.rows.map(line)].join("\n");
-}
+import { toCsv } from "brookmd/enhance";
 
 const Table = memo((props: BlockComponentProps) => {
   const table = props.table;
@@ -276,7 +308,9 @@ const Table = memo((props: BlockComponentProps) => {
   return (
     <div>
       <input value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter rows" />
-      <button onClick={() => navigator.clipboard.writeText(toCsv(table))}>Copy CSV</button>
+      <button onClick={() => navigator.clipboard.writeText(
+        toCsv([table.headers, ...table.rows].map((row) => row.map((c) => c.text))),
+      )}>Copy CSV</button>
       {props.open && <span className="live-dot" title="streaming" />}
       <table>{/* render headers/rows from table.headers / rows, aligns[i] for text-align */}</table>
     </div>
@@ -294,19 +328,30 @@ every streaming patch.
 GFM task-list checkboxes are emitted `disabled` (byte-exact GFM). Override the
 `input` **tag** to make them live. That is the element contract — attributes and
 `children`, **no `block` prop** — so map back to the source via the block you
-render it in, using `block.start` / `block.end`.
+render it in, using `block.start` / `block.end`. React gets the tick as
+`defaultChecked`, not `checked`.
 
 ```tsx
 const COMPONENTS: Components = {
   input: (p: any) =>
     p.type === "checkbox"
-      ? <input type="checkbox" checked={!!p.checked} onChange={onToggle} />
+      ? <input type="checkbox" checked={!!p.defaultChecked} onChange={onToggle} />
       : <input {...p} />,
 };
 ```
 
 With `a11y: true` the core wraps the checkbox and its text in a `<label>`, which
 is what you want for screen readers.
+
+---
+
+## Limit where images load from
+
+**New.** See [security.md](security.md#1-url-policy) for what it does not cover:
+
+```tsx
+const urlTransform = createUrlPolicy({ images: ["https://cdn.example.com"] });
+```
 
 ---
 
@@ -338,14 +383,14 @@ are yours to add.
   role="log"            // a running record of messages
   aria-live="polite"    // coalesced announcements, not per-token
   aria-atomic={false}
-  streamConfig={{ a11y: true }}
 />
 ```
 
 `role`, `aria-live`, `aria-atomic`, `id` and `className` all land on the
 `.brook-md` root, on React and on the DOM mount (and therefore on the web
-component and the Vue/Svelte/Solid bindings). `a11y: true` adds `<label>`-wrapped
-task checkboxes and `scope="col"` on table headers. If you SSR and hydrate, the
+component and the Vue/Svelte/Solid bindings). `a11y: true` in the client's
+config (on in `chatDefaults`) adds `<label>`-wrapped task checkboxes and `scope="col"` on
+table headers. If you SSR and hydrate, the
 root's a11y attributes must match on both sides or React reports a hydration
 mismatch.
 

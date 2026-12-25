@@ -1,6 +1,6 @@
 /**
  * Everything at once: hoisted overrides for both prop contracts, a Shiki
- * CodeBlock, KaTeX math, gated Mermaid, a CSV table toolbar off `blockData`,
+ * CodeBlock, KaTeX and Mermaid through `brookmd/enhance`, a table built from `blockData`,
  * decorators, `urlTransform`, `onLinkClick`, a DOMPurify `sanitize`, the opt-in
  * streaming caret, `stickToBottom` and `virtualize`.
  *
@@ -9,32 +9,28 @@
  * `urlTransform` / `sanitize` identity on each render busts the per-block memo,
  * so every committed block re-renders on every patch (O(n^2) over a stream).
  */
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BrookMarkdown } from "brookmd/react";
+import { memo, useEffect, useState, type ReactNode } from "react";
+import { katexEnhancer, mermaidEnhancer, toCsv } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";
+import { BrookMarkdown, chatDefaults } from "brookmd/react";
 import { safeUrl, wrapLink } from "brookmd/html-to-react";
 import type {
   BlockComponentProps,
   Components,
   Decorator,
   ParserConfig,
-  TableData,
   UrlTransform,
 } from "brookmd";
 import DOMPurify from "dompurify";
 import katex from "katex";
-import mermaid from "mermaid";
 import { codeToHtml } from "shiki";
 
 /* ── config ──────────────────────────────────────────────────────────────── */
 
-const CONFIG: ParserConfig = {
-  softBreaks: true,
-  dirAuto: true,
-  a11y: true,
-  blockData: true, // powers the table toolbar + `props.math.latex` / `props.code.code`
-  gfmMath: true,
-  gfmFootnotes: true,
-};
+const CONFIG: ParserConfig = { ...chatDefaults, gfmFootnotes: true, componentTags: ["Thinking"] };
+
+// They draw each formula and diagram once, when its block has closed.
+const ENHANCERS = [katexEnhancer(katex), mermaidEnhancer(() => import("mermaid"))];
 
 /* ── block-contract overrides (BlockComponentProps) ──────────────────────── */
 
@@ -73,59 +69,6 @@ const CodeBlock = memo(function CodeBlock(props: BlockComponentProps) {
 });
 
 /**
- * KaTeX from `props.text` (the decoded LaTeX). Half-typed LaTeX throws on almost
- * every patch, so typeset only once the block has closed.
- */
-const MathBlock = memo(function MathBlock(props: BlockComponentProps) {
-  const { text = "", open } = props;
-  const rendered = useMemo(() => {
-    if (open) return null;
-    try {
-      return katex.renderToString(text, { displayMode: true, throwOnError: false });
-    } catch {
-      return null;
-    }
-  }, [text, open]);
-
-  if (!rendered) return <pre className="math-raw">{text}</pre>;
-  return <div className="math math-display" dangerouslySetInnerHTML={{ __html: rendered }} />;
-});
-
-/** Mermaid only ever sees a complete diagram: `mermaid.render` throws on a partial one. */
-const Mermaid = memo(function Mermaid(props: BlockComponentProps) {
-  const { text = "", open } = props;
-  const [svg, setSvg] = useState<string | null>(null);
-  const idRef = useRef(`mmd-${Math.random().toString(36).slice(2)}`);
-
-  useEffect(() => {
-    if (open) {
-      setSvg(null);
-      return;
-    }
-    let live = true;
-    mermaid
-      .render(idRef.current, text)
-      .then((r: { svg: string }) => {
-        if (live) setSvg(r.svg);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [text, open]);
-
-  if (!svg) return <pre className="mermaid-source">{text}</pre>;
-  return <div className="mermaid-svg" dangerouslySetInnerHTML={{ __html: svg }} />;
-});
-
-/** RFC-4180 CSV built from `cell.text` (plaintext) — never from the display HTML. */
-function toCsv(table: TableData): string {
-  const quote = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  const line = (cells: { text: string }[]) => cells.map((c) => quote(c.text)).join(",");
-  return [line(table.headers), ...table.rows.map(line)].join("\n");
-}
-
-/**
  * A `Table` override driven entirely by `props.table` (`blockData: true`). It is
  * invoked on OPEN blocks too, so keep only UI state in React and DERIVE the rows
  * — the table keeps growing as rows stream in.
@@ -141,7 +84,9 @@ const Table = memo(function Table(props: BlockComponentProps) {
   }
 
   const copy = () => {
-    navigator.clipboard?.writeText(toCsv(table)).then(
+    // `text` is the plain text of a cell, `html` is what it shows.
+    const rows = [table.headers, ...table.rows].map((row) => row.map((cell) => cell.text));
+    navigator.clipboard?.writeText(toCsv(rows)).then(
       () => setCopied(true),
       () => {},
     );
@@ -205,8 +150,6 @@ function Thinking(props: Partial<BlockComponentProps> & TagProps) {
 
 const COMPONENTS: Components = {
   CodeBlock,
-  MathBlock,
-  Mermaid,
   Table,
   img: Img,
   Thinking,
@@ -242,31 +185,33 @@ const sanitize = (html: string) => DOMPurify.sanitize(html);
 export function RichAnswer({ stream }: { stream: AsyncIterable<string> }) {
   return (
     <div style={{ overflowY: "auto", scrollSnapType: "y proximity", height: "100%" }}>
-      <BrookMarkdown
-        stream={stream}
-        streamConfig={CONFIG}
-        components={COMPONENTS}
-        decorators={DECORATORS}
-        urlTransform={URL_TRANSFORM}
-        sanitize={sanitize}
-        // Blinking caret at the end of the open block (opt-in, from styles.css).
-        className="brook-caret"
-        stickToBottom
-        // content-visibility:auto on CLOSED blocks — for very long documents.
-        virtualize
-        role="log"
-        aria-live="polite"
-        onLinkClick={(event, link) => {
-          // One delegated listener on the `.brook-md` root. Streaming links with
-          // no href yet (`<a data-brook-pending>`) never reach here.
-          if (!/^https:\/\/(docs\.)?example\.com\//.test(safeUrl(link.href))) {
-            event.preventDefault();
-            showInterstitial(link.href, link.text);
-          }
-        }}
-        onBlockError={(err, info) => console.error("block failed", info.kind, err)}
-        onStreamError={(err) => console.error(err)}
-      />
+      <Enhance with={ENHANCERS}>
+        <BrookMarkdown
+          stream={stream}
+          config={CONFIG}
+          components={COMPONENTS}
+          decorators={DECORATORS}
+          urlTransform={URL_TRANSFORM}
+          sanitize={sanitize}
+          // Blinking caret at the end of the open block (opt-in, from styles.css).
+          className="brook-caret"
+          stickToBottom
+          // content-visibility:auto on CLOSED blocks — for very long documents.
+          virtualize
+          role="log"
+          aria-live="polite"
+          onLinkClick={(event, link) => {
+            // One delegated listener on the `.brook-md` root. Streaming links with
+            // no href yet (`<a data-brook-pending>`) never reach here.
+            if (!/^https:\/\/(docs\.)?example\.com\//.test(safeUrl(link.href))) {
+              event.preventDefault();
+              showInterstitial(link.href, link.text);
+            }
+          }}
+          onBlockError={(err, info) => console.error("block failed", info.kind, err)}
+          onError={(err) => console.error(err)}
+        />
+      </Enhance>
     </div>
   );
 }

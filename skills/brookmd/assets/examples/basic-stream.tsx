@@ -5,10 +5,12 @@
  *
  * Setup once in your app entry:
  *   import "brookmd/styles.css";
- * Vite users must also add `optimizeDeps: { exclude: ["brookmd"] }`.
+ * With Vite 5 to 7, `optimizeDeps: { exclude: ["brookmd"] }` saves a download in dev.
+ *
+ * A `Response` of type `text/event-stream` (OpenAI, Anthropic, Gemini, AI SDK) is decoded.
  */
 import { useEffect, useState } from "react";
-import { BrookMarkdown } from "brookmd/react";
+import { BrookMarkdown, chatDefaults } from "brookmd/react";
 import { getDefaultPool } from "brookmd/client";
 
 export function Answer({ prompt }: { prompt: string }) {
@@ -30,11 +32,10 @@ export function Answer({ prompt }: { prompt: string }) {
     return () => ac.abort();
   }, [prompt]);
 
-  if (!stream) return <div className="brook-md" />;
-
   // A new `stream` identity supersedes the previous one: the old pipe is
   // aborted, the parser is reset, the new stream is piped.
-  return <BrookMarkdown stream={stream} onStreamError={(e) => console.error(e)} />;
+  // `null` renders an empty root.
+  return <BrookMarkdown stream={stream} config={chatDefaults} onError={(e) => console.error(e)} />;
 }
 
 /**
@@ -42,5 +43,5 @@ export function Answer({ prompt }: { prompt: string }) {
  * most hand-rolled LLM clients produce.
  */
 export function AnswerFromDeltas({ deltas }: { deltas: AsyncIterable<string> }) {
-  return <BrookMarkdown stream={deltas} streamConfig={{ softBreaks: true, gfmMath: true }} />;
+  return <BrookMarkdown stream={deltas} config={chatDefaults} />;
 }

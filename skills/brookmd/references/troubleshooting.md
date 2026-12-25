@@ -6,9 +6,10 @@ Symptom → cause → fix.
 
 ## The container is empty: `<div class="brook-md">` with nothing in it and no console output
 
-**Cause.** The worker script 404'd or its boot never completed — most often a
-stale hashed worker URL in a long-lived tab after a deploy, or a bundler that
-did not emit the worker/WASM asset.
+**Cause.** The parser could not start. After 0.30.2, a worker file that is missing or on
+another origin is replaced by a copy embedded in the package, and only a failure of both
+leaves the page blank: usually a Content-Security-Policy (see below), or a tab from before a
+deploy whose files are all gone. On 0.30.2 and older, any 404 of the worker does it.
 
 **Fix.**
 - Be on ≥ 0.24.0, where the client registers `error` / `messageerror` listeners
@@ -35,11 +36,10 @@ if (client.failed) showReloadPrompt();
 
 ---
 
-## Vite: WASM 404, or "magic word" / bad module error
+## Vite dev: WASM 404, "magic word", or a warning about the embedded copy
 
-**Cause.** Vite's dependency pre-bundling hoists the wasm-bindgen glue into
-`.vite/deps/`, which breaks the relative `new URL("…_bg.wasm", import.meta.url)`
-lookup. brookmd then runs the worker embedded in the package, so markdown still
+**Cause.** Vite 5 to 7 pre-bundle dependencies into `.vite/deps/` in development, and the
+worker cannot find its WASM from there. brookmd then runs the worker embedded in the package, so markdown still
 renders, after a failed request and an extra download.
 
 **Fix.**
@@ -48,13 +48,11 @@ renders, after a failed request and an extra download.
 // vite.config.ts
 export default defineConfig({
   optimizeDeps: { exclude: ["brookmd"] },
-  worker: { format: "es" },
-  build: { assetsInlineLimit: 0 },
 });
 ```
 
-Only `optimizeDeps.exclude` is needed to avoid that. This is specific to Vite; no
-other bundler needs it.
+`vite build` and Vite 8 do not need it, nor does any other bundler. On 0.30.2 and older
+there is no embedded copy, so there the line is required.
 
 ---
 
@@ -82,7 +80,7 @@ differ between the server markup and the client render.
 **Fix.** Pass identical root a11y props on both sides. Also: do not SSR
 `<BrookMarkdownStatic>` and hydrate with `<BrookMarkdown>` — the client
 renderer's markup (Copy button, math and Mermaid slots) does not hydrate the
-static renderer's. Use the same component on both sides.
+static renderer's. Pass the static one as `fallback` to `<BrookMarkdown>` instead.
 
 ---
 
@@ -155,10 +153,39 @@ direct `highlight()` call.
 **Cause.** By design. An open block holds partial LaTeX, and KaTeX throws on it
 on essentially every patch.
 
-**Fix.** Skip anything inside `.brook-open` / `.brook-streaming` in your typeset
-pass, mark what you have typeset (`data-tex`) so the pass is idempotent, and
-re-run it from a `MutationObserver`. Same rule for Mermaid: gate strictly on
-`!props.open`. See [recipes.md](recipes.md#katex).
+**Fix.** Use `katexEnhancer` and `mermaidEnhancer` from `brookmd/enhance`, which wait for the
+block to close. In your own component, gate on `!props.open`. A formula that stays raw
+after that was refused for a reason: pass `onError` to see it. See [recipes.md](recipes.md#katex).
+
+---
+
+## A stream ends in a `StreamError`, or shows `data: {…}` as text
+
+**Cause.** An LLM event stream reached brookmd without its type, or in a format it does not
+know. It decodes a `Response` whose `Content-Type` is `text/event-stream`; a bare
+`ReadableStream` is read as plain text.
+
+**Fix.** Pass the whole `Response`. For another format, or a body without the header, use
+`textDeltas(source, { format })` from `brookmd/stream`, where `format` can be a function that
+returns the text of one event.
+
+---
+
+## Prices show as math, or math shows as text
+
+**Cause.** `gfmMath` is on (`chatDefaults` turns it on). Prices such as `$5 and $6` are
+recognised, better after 0.30.2, but telling a price from a formula is a guess.
+
+**Fix.** Escape a literal dollar as `\$`, or use `\(…\)` for math. Turn it off with
+`{ ...chatDefaults, gfmMath: false }`.
+
+---
+
+## Footnote links jump to the wrong message
+
+**Cause.** Every message numbers its footnotes from 1, so the ids collide.
+
+**Fix.** Set `footnoteIdPrefix` in the config to something unique per message.
 
 ---
 

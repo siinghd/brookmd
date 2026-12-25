@@ -1,29 +1,26 @@
 # brookmd — framework bindings & bundler setup
 
 One Rust→WASM core, one framework-neutral DOM renderer, thin bindings on top.
-Entries labelled **since 0.30.0** are new in that release.
+Entries labelled **since 0.30.0** are new in that release. **New** marks what needs a release after 0.30.2.
 
 ---
 
 ## React — `brookmd/react`
 
 ```tsx
-import { BrookMarkdown } from "brookmd/react";
+import { BrookMarkdown, chatDefaults } from "brookmd/react";
 
-<BrookMarkdown stream={stream} />;              // component owns the client
+<BrookMarkdown content={text} streaming={busy} config={chatDefaults} />; // a growing string
+<BrookMarkdown stream={response} config={chatDefaults} />;               // a stream
 ```
 
-```tsx
-import { BrookMarkdown, useBrookStream } from "brookmd/react";
-
-const client = useBrookStream(stream);          // returns the owned client
-<BrookMarkdown client={client} />;              // read outline()/getMetrics() off it
-```
+The component owns the client in both. To get the client, for `outline()` or
+`getMetrics()`, use the hooks:
 
 ```tsx
-import { BrookMarkdown, useBrookMarkdownString } from "brookmd/react";
+import { BrookMarkdown, useBrookMarkdownString, useBrookStream } from "brookmd/react";
 
-// Already holding a growing string? setContent-diffing is done for you.
+const client = useBrookStream(stream);                        // or
 const client = useBrookMarkdownString(text, { streaming });
 <BrookMarkdown client={client} />;
 ```
@@ -105,7 +102,8 @@ default-on flag.
 |---|---|
 | Content | `markdown`, `src` |
 | Lists | `component-tags`, `allow-schemes` |
-| Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
+| Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html`, `cjk-friendly` (**new**) |
+| Text | `footnote-id-prefix` (**new**) |
 | Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
@@ -117,7 +115,10 @@ There is no attribute for `inline-component-tags`, `html-allowlist`,
 **Methods:** `append(chunk)`, `finalize()`, `reset()`, `getClient()`.
 
 A self-owned element (`src` / `markdown` / inline text / `append()`) destroys its
-client on disconnect; a caller-supplied `client` is left alone.
+client on disconnect; a caller-supplied `client` is left alone. `src` reads plain markdown,
+not an LLM event stream: for that, `el.client.pipeFrom(response)`.
+
+In React TSX, `import type {} from "brookmd/element/jsx"` (**new**) types the element.
 
 Angular consumes the same element — add `CUSTOM_ELEMENTS_SCHEMA` and call
 `defineBrookMarkdown()` once at bootstrap.
@@ -137,6 +138,7 @@ const client = new BrookClient();
 
 <template>
   <BrookMarkdown :client="client" :stick-to-bottom="true" />
+  <!-- or a growing string: <BrookMarkdown :content="text" :streaming="busy" /> -->
 </template>
 ```
 
@@ -165,8 +167,10 @@ stay on the wrapper `<div>`. `className` goes to the inner `.brook-md` root.
   const tail = tailBlockId(client);
 </script>
 
-<div use:brookMarkdown={{ client, stickToBottom: true }} />
+<div use:brookMarkdown={{ client, stickToBottom: true }}></div>
 ```
+
+For a growing string: `<div use:brookMarkdownString={{ content: text, streaming: busy }}></div>`.
 
 Plain `.ts` actions — no `.svelte` compile step, so `use:` works unchanged in 4
 and 5. `brookMarkdown` owns only the mount; the caller owns the client. It
@@ -223,9 +227,9 @@ works with no `react` installed. `BrookMarkdownStatic` is hookless and RSC-safe.
 **SSR invariants.** The `BrookClient` constructor never touches `Worker` — the
 pool is acquired lazily on the first worker-bound operation. Every entrypoint
 cold-imports on a server with `window`/`document`/`navigator`/`Worker` deleted,
-and the controlled-string helpers never feed the parser on the server. Do not
-SSR `BrookMarkdownStatic` and hydrate with `BrookMarkdown`: use the same
-component on both sides.
+and the controlled-string helpers never feed the parser on the server. `BrookMarkdown`
+does not hydrate `BrookMarkdownStatic`'s markup. To show saved messages in the server's
+HTML, pass the static one as `<BrookMarkdown fallback={…}>` (**new**).
 
 Example: [server-render.ts](../assets/examples/server-render.ts).
 
@@ -235,28 +239,22 @@ Example: [server-render.ts](../assets/examples/server-render.ts).
 
 ### Vite — one recommended line
 
-Vite's dependency pre-bundling hoists the wasm-bindgen glue into `.vite/deps/`,
-which breaks the relative `new URL("…_bg.wasm", import.meta.url)` lookup, so the
-worker file cannot start and brookmd downloads the copy embedded in the package
-instead. Exclude brookmd to avoid that:
+In `vite dev`, Vite 5 to 7 pre-bundle dependencies into `.vite/deps/`, where the worker
+cannot find its WASM. brookmd then downloads the copy embedded in the package, with a
+console warning. Exclude brookmd to avoid that:
 
 ```ts
 // vite.config.ts
 export default defineConfig({
   optimizeDeps: { exclude: ["brookmd"] },
-  worker: { format: "es" },
-  build: { assetsInlineLimit: 0 },
 });
 ```
 
-`worker: { format: "es" }` and `assetsInlineLimit: 0` are what the reference
-setup uses; only `optimizeDeps.exclude` matters here. No other bundler
-needs this — it is specific to Vite's optimizer.
+`vite build` never needed it, and neither does Vite 8. No other bundler does either.
 
 ### Next.js App Router
 
-Verified on Next 16 with Turbopack (the default for `next dev` and `next build`)
-and with webpack. Two rules:
+Verified on Next 16 with Turbopack (`next build`, `next start`, `next dev`). Two rules:
 
 1. **`'use client'`.** `<BrookMarkdown>` uses hooks and spawns a Web Worker on
    mount, so it cannot be a Server Component. It is still SSR-safe: on the
@@ -288,8 +286,9 @@ Vite and Node ESM/RSC are.
 
 ### Plain ESM / CDN, no bundler
 
-`brookmd/standalone` is one file with the worker and the WASM inside. Loading it
-registers `<brook-markdown>`:
+`brookmd/standalone` (**new**) is one file with the worker and the WASM inside. Loading it
+registers `<brook-markdown>`. These URLs work once a release after 0.30.2 is on npm; pin
+the version in production:
 
 ```html
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/brookmd/dist/styles.css">

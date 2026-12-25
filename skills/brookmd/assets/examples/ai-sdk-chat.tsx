@@ -2,12 +2,11 @@
  * Vercel AI SDK `useChat` → brookmd.
  *
  * `useChat` hands you a growing STRING per message (joined from `message.parts`),
- * not a stream — so bridge it with `useBrookMarkdownString`, which diffs the
- * string for you: a prefix-extension appends only the delta, a divergence
- * resets and reparses.
+ * not a stream. Pass it as `content`: only the added text is parsed, and a text that
+ * changed in the middle is parsed again.
  *
  * Three non-obvious points, all load-bearing:
- *   1. Pass `streaming: false` when the message is finished. brookmd never
+ *   1. Pass `streaming={false}` when the message is finished. brookmd never
  *      infers "done" from an absent flag (that would re-finalize on every token
  *      — an O(n^2) reparse trap), so without it the last block stays open
  *      forever: a finished fence never highlights and never shows its Copy button.
@@ -19,18 +18,14 @@
  */
 import { memo, useEffect } from "react";
 import { useChat } from "@ai-sdk/react";
-import { BrookMarkdown, useBrookMarkdownString } from "brookmd/react";
+import { BrookMarkdown, chatDefaults, createUrlPolicy } from "brookmd/react";
 import { getDefaultPool } from "brookmd/client";
-import type { Components, ParserConfig } from "brookmd";
+import type { Components } from "brookmd";
 
 // Hoisted — module scope, one stable identity for the life of the app.
-const CHAT_CONFIG: ParserConfig = {
-  softBreaks: true, // models emit single newlines and expect a visible break
-  dirAuto: true, // per-block bidi for multilingual answers
-  a11y: true, // <label>-wrapped task checkboxes, scope="col" headers
-  blockData: true, // typed table/heading/code/math data for toolbars
-  gfmMath: true, // $…$ / $$…$$ → KaTeX-ready .math markup
-};
+// Images load from your own origin only: an image URL written by a model can carry the
+// user's text to another server.
+const URL_TRANSFORM = createUrlPolicy();
 
 const COMPONENTS: Components = {
   a: (props: { href?: string; children?: unknown }) => (
@@ -48,10 +43,12 @@ const Message = memo(function Message({
   text: string;
   streaming: boolean;
 }) {
-  const client = useBrookMarkdownString(text, { config: CHAT_CONFIG, streaming });
   return (
     <BrookMarkdown
-      client={client}
+      content={text}
+      streaming={streaming}
+      config={chatDefaults}
+      urlTransform={URL_TRANSFORM}
       components={COMPONENTS}
       className="brook-caret"
       stickToBottom

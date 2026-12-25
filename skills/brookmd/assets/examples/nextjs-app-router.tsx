@@ -1,5 +1,5 @@
 /**
- * Next.js App Router (Turbopack or webpack, verified on Next 16).
+ * Next.js App Router (verified on Next 16 with Turbopack).
  *
  * No `transpilePackages` and no asset/loader config: brookmd ships compiled ESM
  * and references its worker + .wasm with `new URL(asset, import.meta.url)`,
@@ -8,7 +8,8 @@
  * Two requirements:
  *   1. `"use client"` — `<BrookMarkdown>` uses hooks and spawns a Web Worker on
  *      mount. It is still SSR-safe (it renders an empty shell on the server),
- *      but it cannot be a Server Component.
+ *      but it cannot be a Server Component. For saved messages in the server's HTML, pass a
+ *      `<BrookMarkdownStatic>` from `brookmd/server/react` as its `fallback`.
  *   2. Open the stream in CLIENT code. A Response / ReadableStream /
  *      AsyncIterable is not serializable, so a Server Component cannot pass one
  *      as a prop ("Only plain objects can be passed to Client Components").
@@ -20,15 +21,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BrookMarkdown } from "brookmd/react";
+import { BrookMarkdown, chatDefaults } from "brookmd/react";
 import { getDefaultPool } from "brookmd/client";
-import type { Components, ParserConfig } from "brookmd";
+import type { Components } from "brookmd";
 
-const CONFIG: ParserConfig = { softBreaks: true, dirAuto: true, a11y: true };
 const COMPONENTS: Components = {};
 
 export default function Answer({ endpoint, prompt }: { endpoint: string; prompt: string }) {
-  const [stream, setStream] = useState<ReadableStream<Uint8Array> | null>(null);
+  const [stream, setStream] = useState<Response | null>(null);
   const [dead, setDead] = useState(false);
 
   useEffect(() => {
@@ -38,8 +38,8 @@ export default function Answer({ endpoint, prompt }: { endpoint: string; prompt:
 
   const start = useCallback(async () => {
     setDead(false);
-    const res = await fetch(endpoint, { method: "POST", body: JSON.stringify({ prompt }) });
-    setStream(res.body);
+    // The whole Response, not its body: its type says whether it is an event stream.
+    setStream(await fetch(endpoint, { method: "POST", body: JSON.stringify({ prompt }) }));
   }, [endpoint, prompt]);
 
   useEffect(() => {
@@ -47,19 +47,18 @@ export default function Answer({ endpoint, prompt }: { endpoint: string; prompt:
   }, [start]);
 
   if (dead) return <p>Rendering failed. Reload the page.</p>;
-  if (!stream) return <div className="brook-md" />;
 
   return (
     <BrookMarkdown
       stream={stream}
-      streamConfig={CONFIG}
+      config={chatDefaults}
       components={COMPONENTS}
       className="brook-caret"
       stickToBottom
-      onStreamError={(err) => {
+      onError={(err) => {
         // `fatal` marks a dead worker (view frozen); a transient death heals
         // invisibly via the client's `recovery` option and never lands here.
-        if ((err as Error & { fatal?: boolean }).fatal) setDead(true);
+        if (err.fatal) setDead(true);
       }}
     />
   );
