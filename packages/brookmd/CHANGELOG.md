@@ -4,6 +4,111 @@ Notable changes to brookmd (formerly `flux-md`). Format based on
 [Keep a Changelog](https://keepachangelog.com/); this project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**String and stream input for chat, a URL policy, math and diagrams, and a worker that
+starts from any origin.** Needs the matching `brookmd-core` changes. The wire contract is
+unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and "Fixed".
+
+### Changed — read before upgrading
+
+- **`Block.start` and `Block.end` can fall in the middle of a line**: when text follows
+  the closer of a display-math block, or a closing component tag. Code that maps blocks
+  back to the source must not assume that a block starts at a line start.
+- **Math (`gfmMath`) is stricter about prices and closers.**
+  - `$20 and $x = 3$` keeps the price and renders the formula. A number, then words, then
+    a `$` with a letter right after it is not math.
+  - A line that starts with `$$` closes a `$$` opened earlier in the same paragraph.
+  - A `$$` or `\[` block ends at its first closer.
+- **Component tags (`componentTags`) open and close beside text.** `<think>text` opens a
+  block, `text</think>` at the end of a line closes it, and `</think>Answer` puts the
+  answer after the block. More than 16 nested blocks, or more than five opening tags
+  stacked on one line, are text.
+- **Links:** a destination with more than 32 nested parentheses, or a `(…)` title that
+  contains a bare `(`, is literal text, the second as CommonMark says.
+- **A `text/event-stream` response is decoded** when it is passed to `stream` or
+  `client.pipeFrom`. Before, the raw events were rendered as markdown. A stream that
+  brookmd cannot find text in, or that reports an error, now rejects.
+- **Errors that were silent are reported.** A `stream` that fails with no handler goes to
+  `console.error`. A worker factory that throws reaches `onError` with `fatal: true`
+  instead of throwing out of `append()`; so does the React Native message that names
+  `brookmd-react-native`.
+- **React unmount** destroys the client in the next macrotask, so that StrictMode does not
+  lose a stream that can be read once.
+- **`urlTransform` sees more URLs**: `srcset`, `background`, `ping`, `attributionsrc`, and
+  the attributes and children given to component overrides. An image URL that becomes
+  empty loses its `src`.
+- **`<BrookMarkdownStatic>` highlights code** and uses the live renderer's code block
+  markup, so a custom style on `.brook-block-codeblock` no longer matches there.
+  `renderToString` output is unchanged.
+- **Dark mode in `styles.css` follows the page.** `.dark`, `.light` or `data-theme` on an
+  ancestor wins over the operating system. `brook-dark` and `brook-light` on the root
+  still win over both.
+- **Tag overrides for tables, quotes and alerts apply while the block is streaming**, as
+  they already did after it closed.
+- **Vue:** `className` lands on the renderer's root, not on the wrapper.
+- **`initBrook()`**: a failed load rejects with a message that names
+  `initBrook({ wasm })`. The original error is its `cause`.
+
+### Added
+
+- **Render a string directly in React**: `<BrookMarkdown content={text} streaming={busy} />`,
+  or the text as children. `config` and `onError` are the short names of `streamConfig`
+  and `onStreamError`, which still work. `stream` accepts `null`.
+- **`fallback`** on `<BrookMarkdown>`: shown until the first block arrives, on the server
+  too. Give it `<BrookMarkdownStatic>` for server-rendered history.
+- **`chatDefaults`**: a frozen `ParserConfig` for LLM chat.
+- **`cjkFriendly`** (on in `chatDefaults`): `**注意：**请` is bold, and bare URLs end at
+  CJK punctuation. **`footnoteIdPrefix`**: keeps footnote links of several documents on
+  one page apart. React Native ignores both for now.
+- **`brookmd/stream`**: `textDeltas` reads the text out of OpenAI, Anthropic, Gemini and AI
+  SDK event streams, or any other with a function. `smoothStream` and `smoothText` show
+  text at an even pace, and `useSmoothText` in `brookmd/stream/react` does it for React.
+- **`brookmd/enhance`** and **`brookmd/enhance/react`**: `katexEnhancer`,
+  `mermaidEnhancer` and `tableToolbar` for the rendered output, and the table export
+  helpers. You install KaTeX and Mermaid; brookmd still has no runtime dependencies.
+- **`createUrlPolicy`**: a `urlTransform` that limits where images, and optionally links,
+  may point. See the README for what it does not cover.
+- **`brookmd/standalone`**: one file for a `<script type="module">` tag. It is also what
+  `unpkg` and `jsdelivr` serve for the package.
+- **`brookmd/in-process`**: `createInProcessPool()` parses on the page's thread, for a
+  Content-Security-Policy that forbids workers.
+- **Vue and Solid components take `content`**, and all bindings take every option of
+  `mountBrookMarkdown`.
+- **`<brook-markdown>`**: `decorators`, `urlTransform` and `onRenderMetrics` properties, and
+  attributes for the remaining renderer options, `cjk-friendly` and `footnote-id-prefix`.
+  `brookmd/element/jsx` types the element for React.
+- **`<BrookMarkdownStatic>` takes `urlTransform` and `decorators`.**
+- **`examples/`** in the repository: a React chat on Vite, a Next.js App Router app and a
+  single HTML file.
+
+### Fixed
+
+- **A worker file that cannot start no longer leaves the page blank**: another origin, a
+  CDN, a moved file, or Vite's pre-bundled dependencies. brookmd starts a copy embedded in
+  the package, or parses on the current thread where there is no `Worker`. Failed starts
+  are retried with a growing wait, and messages that were waiting then render.
+- **`initBrook()` works in a bundled server**, where the WASM file is out of reach.
+- **`brookmd/react` is marked as a client module**, and `brookmd/server/react` loads under
+  React's server condition.
+- **Text after a closing `$$` is kept.** It was dropped.
+- **Prices and shell variables no longer flash as math** while they stream.
+- **Two cases where a finished document differed from its one-shot parse**: a table before
+  a line that was still growing, and a container cut inside a construct of several lines.
+- **An emoji split between two chunks** is no longer two replacement characters.
+- **React: a finished task stays ticked** when `components`, `urlTransform` or `decorators`
+  is in use, and in `<BrookMarkdownStatic>`. `checked=""` was read as false. The same goes
+  for other boolean attributes, such as `open` on `<details>`.
+- **React: a single-use `stream` is read once under StrictMode**, and one that comes back
+  after `null` does not duplicate its text.
+- **Solid: an option written inline no longer remounts the document on every token.** In
+  every binding a new `onLinkClick` or `onRenderMetrics` takes over without a remount.
+- **List markers survive a CSS reset** such as Tailwind's, and task items show no bullet
+  beside their checkbox.
+- **Time stays linear** for links with unclosed parentheses or titles, for unterminated
+  strings and comments in highlighted code, and for `urlTransform` and `decorators` on open
+  tables, lists and quotes.
+
 ## 0.30.2 — 2026-09-15
 
 **NUL bytes in markdown no longer reach rendered HTML.** Requires
