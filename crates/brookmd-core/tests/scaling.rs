@@ -2183,3 +2183,26 @@ fn wrapper_body_prefix_is_wall_linear() {
         limits.vs_control,
     );
 }
+
+/// A run of link openers whose destination or title never closes. Each opener
+/// used to scan to the end of the input before failing, so one render of 50 KB of
+/// `![a](` took seconds. Fed in one append: a single render is the thing being
+/// bounded, and the destination scans report into the `scanned` counter.
+#[test]
+fn unclosed_link_destinations_are_linear() {
+    for unit in ["![a](", "[a](", "[a](b (", "![a](b (", "[a](b \"", "[a](<b"] {
+        // The trailing `) x` gives every opener's title scan a closer to find,
+        // which a "no closer ahead" shortcut would not cover.
+        for tail in ["", ") x"] {
+            let work = |n: usize| {
+                let md = unit.repeat(n) + tail;
+                let len = md.len();
+                measure(&md, len, Opts::default()).scanned as f64
+            };
+            let (small, large) = (work(1_000), work(16_000));
+            let ratio = large / small;
+            println!("dest {unit:?} tail={tail:?} small={small} large={large} ratio={ratio:.1}");
+            assert!(ratio < linear_limit(16.0), "{unit:?}{tail:?}: {ratio:.1}x work for 16x input");
+        }
+    }
+}

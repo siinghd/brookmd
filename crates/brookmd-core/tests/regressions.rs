@@ -298,3 +298,32 @@ fn dangling_open_paren_link_is_literal() {
     assert_eq!(render("[a]( )"), "<p><a href=\"\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">a</a></p>");
     assert_eq!(render("[a](<>)"), "<p><a href=\"\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">a</a></p>");
 }
+
+/// Bare destinations nest at most 32 parentheses (the limit CommonMark suggests).
+/// At the cap the link still forms; one past it, the text stays literal.
+#[test]
+fn link_destination_paren_nesting_is_capped() {
+    let link = |n: usize| format!("[a](x{}{})\n", "(".repeat(n), ")".repeat(n));
+    let render = |md: &str| {
+        let mut p = StreamParser::new();
+        p.append(md);
+        p.finalize();
+        p.all_blocks().map(|b| b.html.as_str()).collect::<String>()
+    };
+    let streamed = |md: &str| {
+        let mut p = StreamParser::new();
+        for i in 0..md.len() {
+            p.append(&md[i..i + 1]);
+        }
+        p.finalize();
+        p.all_blocks().map(|b| b.html.as_str()).collect::<String>()
+    };
+    assert!(render(&link(32)).contains("<a href="));
+    assert!(!render(&link(33)).contains("<a href="));
+    // A `(…)` title may hold a parenthesis only when it is escaped (§6.3).
+    assert!(render("[a](b (c \\( d))\n").contains("title=\"c ( d\""));
+    assert!(!render("[a](b (c ( d))\n").contains("<a href="));
+    for md in [link(32), link(33), "[a](b (c ( d))\n".into(), "![a](b (c ( d)) x\n".into()] {
+        assert_eq!(streamed(&md), render(&md), "{md:?}");
+    }
+}

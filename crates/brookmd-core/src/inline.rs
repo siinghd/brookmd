@@ -1259,20 +1259,23 @@ fn try_dollar_math(
 // Autolinks
 // ---------------------------------------------------------------------
 
+/// End offset (the `>`) of the autolink body that starts just past the `<` at
+/// `start`, or `None`. Stops at the first byte an autolink may not contain, so a
+/// run of `<` with no `>` after it stays linear.
+fn autolink_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let stop = |b: &u8| matches!(b, b'>' | b' ' | b'\t' | b'\n' | b'<' | b'\0');
+    let end = start + 1 + bytes[start + 1..].iter().position(stop)?;
+    (bytes[end] == b'>' && end > start + 1).then_some(end)
+}
+
 fn try_autolink(
     bytes: &[u8],
     start: usize,
     out: &mut String,
     allow_schemes: &[Box<str>],
 ) -> Option<usize> {
-    let end = bytes[start..].iter().position(|&b| b == b'>')? + start;
+    let end = autolink_end(bytes, start)?;
     let inner = &bytes[start + 1..end];
-    if inner.is_empty() {
-        return None;
-    }
-    if inner.iter().any(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'<' | b'\0')) {
-        return None;
-    }
     // CommonMark §6.4: autolinks do NOT process backslash escapes — the
     // presence of a backslash means it's a literal char in the URL, which
     // makes the whole thing invalid as an email autolink at minimum.
@@ -2618,7 +2621,7 @@ fn write_pending_anchor(
 ///   - bracketed `<…`: no closing `>` before EOF → true (still open); a
 ///     forbidden `\n`/`<` breaks it forever → false; a closed `>` hands off to
 ///     the title phase ([`post_dest_streams_to_eof`]).
-///   - bare dest: walk with `(`/`)` depth; a control char `<0x20` is illegal →
+///   - bare dest: walk with `(`/`)` depth (past [`MAX_DEST_PAREN_DEPTH`] → false); a control char `<0x20` is illegal →
 ///     false; a depth-0 `)` closes it → false; a space/tab/newline ENDS the
 ///     bare dest and hands off to the title phase; reaching EOF still inside
 ///     the bare dest → true (still streaming).
@@ -2667,6 +2670,9 @@ fn dest_streams_to_eof(bytes: &[u8], start: usize) -> bool {
             }
             if b == b'(' {
                 depth += 1;
+                if depth > MAX_DEST_PAREN_DEPTH {
+                    break false; // over the cap, so literal for good
+                }
                 j += 1;
                 continue;
             }
@@ -2708,7 +2714,7 @@ fn dest_streams_to_eof(bytes: &[u8], start: usize) -> bool {
 ///   - ws then EOF → true (awaiting title or `)`).
 ///   - `)` → false (complete link — the real parse takes it).
 ///   - a title opener: unclosed at EOF → true (title still streaming); a blank
-///     line inside → false (malformed forever); closed → optional ws, then EOF
+///     line inside, or a bare `(` inside a `(…)` title → false (malformed forever); closed → optional ws, then EOF
 ///     → true (awaiting `)`), `)` → false (complete), else false (junk after
 ///     the title can never parse).
 ///   - any other byte where `read_link_destination` requires `)` → false.
@@ -2736,6 +2742,10 @@ fn post_dest_streams_to_eof(bytes: &[u8], start: usize) -> bool {
             j += 2;
             prev_was_nl = false;
             continue;
+        }
+        if close == b')' && bytes[j] == b'(' {
+            // An unescaped `(` can never be part of a `(…)` title.
+            return false;
         }
         if bytes[j] == b'\n' {
             if prev_was_nl {
@@ -2853,6 +2863,13 @@ const MAX_BRACKET_DEPTH: usize = 32;
 /// label and keeps the per-`[` scan from going quadratic on unbalanced input.
 const MAX_BRACKET_TEXT_LEN: usize = 8 * 1024;
 
+/// Max nesting of unescaped parentheses in a bare link destination. CommonMark
+/// lets an implementation cap this (32 is the limit its spec suggests). Without a
+/// cap, every `[a](` in a run of them walks to the end of the input before it
+/// fails, because each later `(` only deepens the nesting: O(n²).
+/// Shared by [`read_link_destination`] and its mirror [`dest_streams_to_eof`].
+const MAX_DEST_PAREN_DEPTH: i32 = 32;
+
 /// Outcome of the balanced-bracket walk. One shared core serves both the real
 /// parse ([`read_balanced_brackets`] — only `Closed` counts) and the
 /// speculative open-tail label phase, which must additionally distinguish a
@@ -2953,16 +2970,10 @@ fn skip_code_span(bytes: &[u8], start: usize) -> Option<usize> {
 /// Same idea for inline HTML / autolinks: returns end position if matched.
 fn skip_autolink_or_html(bytes: &[u8], start: usize) -> Option<usize> {
     // Autolink first: <scheme:...>
-    if let Some(end_rel) = bytes[start..].iter().position(|&b| b == b'>') {
-        let end = start + end_rel;
-        let inner = &bytes[start + 1..end];
-        if !inner.is_empty()
-            && !inner.iter().any(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'<' | b'\0'))
-        {
-            if let Ok(s) = std::str::from_utf8(inner) {
-                if is_uri_scheme(s) || (is_email_like(s) && !s.contains('\\')) {
-                    return Some(end + 1);
-                }
+    if let Some(end) = autolink_end(bytes, start) {
+        if let Ok(s) = std::str::from_utf8(&bytes[start + 1..end]) {
+            if is_uri_scheme(s) || (is_email_like(s) && !s.contains('\\')) {
+                return Some(end + 1);
             }
         }
     }
@@ -2985,6 +2996,15 @@ fn read_optional_ref_label(
         }
     }
     (None, after_text)
+}
+
+/// Deterministic complexity probe for the forward scans of a link's destination
+/// and title, which run before any output exists and so are invisible to the
+/// render counter. Compiled out unless `perf_counters` is on.
+#[inline]
+fn count_dest_work(_n: usize) {
+    #[cfg(feature = "perf_counters")]
+    crate::perf::add_scan(_n);
 }
 
 fn read_link_destination(
@@ -3028,6 +3048,10 @@ fn read_link_destination(
             }
             if b == b'(' {
                 depth += 1;
+                if depth > MAX_DEST_PAREN_DEPTH {
+                    count_dest_work(j - start);
+                    return None;
+                }
                 j += 1;
                 continue;
             }
@@ -3057,6 +3081,7 @@ fn read_link_destination(
             // dest_streams_to_eof parity assert mid-stream).
             return None;
         }
+        count_dest_work(j - start);
         let u = std::str::from_utf8(&bytes[i..j]).ok()?.to_string();
         (u, j)
     };
@@ -3073,7 +3098,7 @@ fn read_link_destination(
         };
         let start_t = i + 1;
         let mut j = start_t;
-        let mut had_blank = false;
+        let mut malformed = false;
         let mut prev_was_nl = false;
         while j < bytes.len() && bytes[j] != close {
             if bytes[j] == b'\\' && j + 1 < bytes.len() {
@@ -3081,9 +3106,17 @@ fn read_link_destination(
                 prev_was_nl = false;
                 continue;
             }
+            // §6.3: a `(…)` title may contain a parenthesis only if it is
+            // escaped. Stopping at the first bare `(` also keeps a run of
+            // `[a](b (` linear: each title scan ends at the next opener
+            // instead of at the end of the input.
+            if close == b')' && bytes[j] == b'(' {
+                malformed = true;
+                break;
+            }
             if bytes[j] == b'\n' {
                 if prev_was_nl {
-                    had_blank = true;
+                    malformed = true;
                     break;
                 }
                 prev_was_nl = true;
@@ -3092,7 +3125,8 @@ fn read_link_destination(
             }
             j += 1;
         }
-        if !had_blank && j < bytes.len() {
+        count_dest_work(j - start);
+        if !malformed && j < bytes.len() {
             title = Some(std::str::from_utf8(&bytes[start_t..j]).ok()?.to_string());
             i = j + 1;
         }
