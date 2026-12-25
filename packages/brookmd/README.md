@@ -490,9 +490,9 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 | `brookmd/html-to-react` | 4.3 kB | 3.9 kB |
 | `brookmd/block-props` | 0.8 kB | 0.7 kB |
 | `brookmd/worker-core` | 1.1 kB | 0.9 kB |
-| `brookmd/enhance` | 8.1 kB | 7.3 kB |
+| `brookmd/enhance` | 8.4 kB | 7.6 kB |
 | `brookmd/enhance/react` | 1.7 kB | 1.5 kB |
-| `brookmd/styles.css` | 8.7 kB | 7.5 kB |
+| `brookmd/styles.css` | 8.8 kB | 7.5 kB |
 | worker file | 3.6 kB | 3.3 kB |
 | WASM parser | 102.8 kB | 86.8 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
@@ -2455,8 +2455,11 @@ export function Message({ stream }: { stream: AsyncIterable<string> }) {
   server-rendered links before your script has run. It is advice to the reader, not a
   security boundary.
 - `mailto:`, `tel:` and app links are asked about too. Links within your origin are not.
+- If `allow` throws, the link is asked about.
 - The dialog starts on Cancel, Escape closes it, and the focus returns to the link. All of
   `title`, `message`, `open` and `cancel` can be translated.
+- The dialog closes when the `<Enhance>` (or `enhance`) that has `middleClick` stops. Without
+  it, call `links.close()` when the view goes away, such as on a route change.
 - `BrookMarkdownStatic` has no `onLinkClick`: call `links.onLinkClick(event, { href, element })`
   from a click listener of your own.
 

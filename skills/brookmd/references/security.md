@@ -189,6 +189,8 @@ const ENHANCERS = [links.middleClick]; // middle clicks are not clicks: onLinkCl
 
 No page can intercept the context menu ("Open link in new tab"), a link dragged to the tab
 bar, or server-rendered links before the script runs. Do not present it as a guarantee.
+If you use `onLinkClick` without `middleClick`, call `links.close()` when the view unmounts,
+or an open dialog stays over the next one.
 
 `onLinkClick` is not a security boundary on its own — `rel="noopener
 noreferrer nofollow"` and the scheme blocklist still do the hard work. It is the

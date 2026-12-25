@@ -335,8 +335,9 @@ const stop = enhance(element, [katexEnhancer(katex), mermaidEnhancer(() => impor
 - `tableToolbar({ formats?, copy?, download?, fileName?, labels?, csvFormulaGuard?, onCopy?, onError? })`
 - **Since 0.32.0:** `codeToolbar({ copy?, download?, fileName?, wrap?, wrapped?, maxHeight?, lineNumbers?, labels?, onCopy?, onError? })`.
   Copy and download are on by default. Its Copy replaces the renderer's own, so there is one.
-- **Since 0.32.0:** `confirmLinks({ allow?, labels? })` returns `{ onLinkClick, middleClick }`: a
-  handler for any renderer's `onLinkClick`, and an enhancer for middle clicks. See
+- **Since 0.32.0:** `confirmLinks({ allow?, labels? })` returns `{ onLinkClick, middleClick, close }`: a
+  handler for any renderer's `onLinkClick`, an enhancer for middle clicks, and a function
+  that closes the open dialog. See
   [security.md](security.md).
 - An `Enhancer` is `{ name, selector, key?, apply(el, ctx), connect?(root) }`; `apply` may
   return a cleanup, and `ctx.replace(output)` shows `output` in place of the element.
