@@ -1,13 +1,7 @@
 import { test, expect } from "bun:test";
-import { highlight, stepHighlight, supportedLangs, type HighlightState } from "../src/hi";
-import {
-  createInc,
-  incHighlight,
-  incSeed,
-  __getIncScanned,
-  __resetIncScanned,
-  type IncState,
-} from "../src/hi-inc";
+import { highlight, supportedLangs } from "../src/hi";
+import { createInc, incHighlight, incSeed, __getIncScanned, __resetIncScanned } from "../src/hi-inc";
+import { FRAGMENTS, rng, settle, SOUPS, specClose, streamAndCheck } from "./hi-stream";
 
 /**
  * THE parity proof for incremental streaming highlighting.
@@ -29,62 +23,12 @@ import {
  * from; hi-chunked.test.ts proves the same tokenizer is resumable at all.
  */
 
-/** Finish a (possibly seeded) run with no time budget — the settled markup. */
-function settle(text: string, lang: string, seed?: HighlightState): string {
-  const state: HighlightState = seed ? { pos: seed.pos, out: seed.out } : { pos: 0, out: "" };
-  while (!stepHighlight(text, lang, state, text.length)) {
-    /* a budget that big always finishes */
-  }
-  return state.out;
-}
-
-/** Deterministic xorshift — a seeded fuzz has to be reproducible from its seed. */
-function rng(seed: number): () => number {
-  let s = seed >>> 0 || 1;
-  return () => {
-    s ^= s << 13;
-    s >>>= 0;
-    s ^= s >> 17;
-    s ^= s << 5;
-    s >>>= 0;
-    return s / 4294967296;
-  };
-}
-
 /**
- * Stream `src` in at random chunk sizes and assert both invariants. Returns the
- * state so a caller can inspect what got frozen.
+ * The fuzz loops below compare strings and measure nothing, so how long they take
+ * says nothing about the code. Bun's default of 5 s is close to what the longest
+ * needs on an idle machine, and a busy one goes past it.
  */
-function streamAndCheck(lang: string, src: string, seed: number, maxChunk: number): IncState {
-  const st = createInc(lang);
-  expect(st).not.toBeNull();
-  const rand = rng(seed);
-  const frozen: string[] = [];
-  let i = 0;
-  while (i < src.length) {
-    i = Math.min(src.length, i + 1 + Math.floor(rand() * maxChunk));
-    incHighlight(st!, src.slice(0, i));
-    frozen.push(st!.frozenHtml);
-  }
-  const want = highlight(src, lang);
-  // (1) The close-time run resumes from the frozen prefix and lands on the byte.
-  expect(settle(src, lang, incSeed(st!, src, lang))).toBe(want);
-  // (2) Nothing frozen at any point was ever wrong.
-  for (const f of frozen) {
-    if (!want.startsWith(f)) {
-      // Report the divergence rather than a 40 KB diff.
-      let k = 0;
-      while (k < Math.min(f.length, want.length) && f[k] === want[k]) k++;
-      throw new Error(
-        `frozen prefix diverges at ${k} (lang=${lang} seed=${seed} maxChunk=${maxChunk})\n` +
-          `  src : ${JSON.stringify(src)}\n` +
-          `  got : ${JSON.stringify(f.slice(Math.max(0, k - 40), k + 60))}\n` +
-          `  want: ${JSON.stringify(want.slice(Math.max(0, k - 40), k + 60))}`,
-      );
-    }
-  }
-  return st!;
-}
+const FUZZ_TIMEOUT = 120_000;
 
 // One representative snippet per language family, plus — for every language —
 // the unbounded forms whose terminator may never arrive. These are the shapes
@@ -210,7 +154,7 @@ test("append-fuzz: the corpus settles byte-identically and never revises a froze
     }
   }
   expect(cases).toBeGreaterThan(1000);
-});
+}, FUZZ_TIMEOUT);
 
 test("append-fuzz: every language against every other language's corpus", () => {
   const sources = Object.values(CORPUS).flat();
@@ -219,19 +163,7 @@ test("append-fuzz: every language against every other language's corpus", () => 
       streamAndCheck(lang, sources[i], i + 1, 5);
     }
   }
-});
-
-// Character soups weighted toward the bytes that drive every opener, every
-// backtrack and every fallback — the shapes a hand-written corpus never reaches.
-const SOUPS: Record<string, string> = {
-  quotes: `"'\`\n\\ `,
-  slashes: `/*-<>!\n `,
-  numbers: `0123456789.eE+-_\n `,
-  pyPrefixes: `fFrRbB"'\n \\`,
-  sqlQuotes: `'"\n abc`,
-  htmlish: `<>"'=/-! \nabcp`,
-  mixed: `abc {}[]()<>"'\`\\/*-#$@!;:,.\n\t 019eE_&fFrRbB`,
-};
+}, FUZZ_TIMEOUT);
 
 test("append-fuzz: adversarial character soup, every language", () => {
   let cases = 0;
@@ -248,22 +180,7 @@ test("append-fuzz: adversarial character soup, every language", () => {
     }
   }
   expect(cases).toBeGreaterThan(2000);
-});
-
-// Real token shapes glued at random, so multi-line constructs and the
-// terminators that close them actually co-occur.
-const FRAGMENTS = [
-  "\n", "\n", "\n", " ", "  ", "\t", "\n  ", "\n\n",
-  "/*", "*/", "//", "*", "/", "-->", "<!--", "--", "-",
-  '"', "'", "`", '"""', "'''", "''", '""', "``",
-  "\\", "\\n", "\\\\", '\\"', "\\'", "\\`",
-  "abc", "Foo", "f", "rb", "b", "e", "E", "_x",
-  "123", "1.5", "0x1f", "1e", "1e5", ".", "+", "-",
-  "${", "}", "$foo", "#[", "#![", "]", "#", "@dec",
-  "<div", "<p", ">", "=", "/>", "</p", "class", "&",
-  "(", ")", "{", "}", "[", "]", ";", ":", ",", "!",
-  "fn", "let", "const", "SELECT", "FROM", "def", "func",
-];
+}, FUZZ_TIMEOUT);
 
 test("append-fuzz: random token fragments, every language", () => {
   for (const lang of supportedLangs()) {
@@ -275,7 +192,7 @@ test("append-fuzz: random token fragments, every language", () => {
       streamAndCheck(lang, src, seed, 1 + Math.floor(rand() * 24));
     }
   }
-});
+}, FUZZ_TIMEOUT);
 
 test("the frozen prefix really does advance (the fuzz is not passing on an empty one)", () => {
   const src = CORPUS.js[0];
@@ -359,19 +276,6 @@ test("cliff: crossing 50 000 chars discards state and matches today's output", (
   expect(settle(src, "js", incSeed(st, src, "js"))).toBe(highlight(src, "js"));
 });
 
-/**
- * The core speculatively CLOSES an open fence on every patch, which terminates a
- * partial last line with a newline: `"expo\n"` is followed by `"export fu\n"`.
- * So a streaming block's source is NOT append-only, and a plain
- * `text.startsWith(prev)` guard resets on every single patch — throwing the
- * frozen prefix away and putting the block straight back to O(n²). This is the
- * shape that actually arrives from the parser, so it gets its own test.
- */
-function specClose(src: string, upto: number): string {
-  const fed = src.slice(0, upto);
-  return fed.endsWith("\n") ? fed : fed + "\n";
-}
-
 test("speculative closure: a moving trailing newline keeps the frozen prefix", () => {
   const stream = (reps: number) => {
     const src = CORPUS.ts[0].repeat(reps);
@@ -437,7 +341,7 @@ test("revision-fuzz: a churning tail never leaves a wrong frozen byte behind", (
       }
     }
   }
-});
+}, FUZZ_TIMEOUT);
 
 test("monotonicity: a change that reaches into the frozen prefix restarts cleanly", () => {
   const first = "const first = 1;\nconst a = 2;\nconst b = 3;\nconst c = 4;\n";
