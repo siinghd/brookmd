@@ -135,6 +135,28 @@ final class WireGoldenTests: XCTestCase {
         XCTAssertEqual(f, deltaFinalize, "delta finalize wire drifted (contract v1.2.0)")
     }
 
+    /// The options added in 0.32.0: off when omitted, applied when set.
+    func testConfigOptionsReachTheParser() {
+        func render(_ change: (inout BrookConfig) -> Void = { _ in }) -> String {
+            var config = BrookConfig(gfmFootnotes: true, htmlAllowlist: ["sup"])
+            change(&config)
+            let session = BrookSession.newWithConfig(config: config)
+            _ = session.append(chunk: "**注意：**请 <sup class=\"x\">y</sup>[^1]\n\n[^1]: note\n")
+            _ = session.finalize()
+            return session.allBlocks()
+        }
+
+        let plain = render()
+        XCTAssertFalse(plain.contains("<strong>"), "cjkFriendly must default to off: \(plain)")
+        XCTAssertTrue(plain.contains("fn-1"), "footnote ids must be plain by default: \(plain)")
+        XCTAssertTrue(plain.contains(#"class=\"x\""#), "htmlAttributes must default to on: \(plain)")
+
+        XCTAssertTrue(render { $0.cjkFriendly = true }.contains("<strong>注意：</strong>"))
+        XCTAssertTrue(render { $0.footnoteIdPrefix = "m1" }.contains("fn-m1-1"))
+        XCTAssertTrue(render { $0.htmlAttributes = false }.contains("<sup>y</sup>"))
+        XCTAssertFalse(render { $0.retainCommittedHtml = false }.contains("<sup"))
+    }
+
     func testWireDeltaDefaultOff() {
         // The record default keeps the v1 wire: no html_delta anywhere.
         for w in stream(BrookSession()) {

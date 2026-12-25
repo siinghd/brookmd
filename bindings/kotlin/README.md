@@ -46,8 +46,18 @@ session.reset()                                 // reuse the session, ids restar
 ```
 
 `append` / `finalize` / `allBlocks` return the exact wire bytes; decode them with
-any JSON parser. `BrookConfig` field defaults mirror the crate (`gfmAutolinks` and
-`gfmAlerts` **on**, everything else off).
+any JSON parser. `BrookConfig` field defaults mirror the crate (`gfmAutolinks`,
+`gfmAlerts`, `htmlAttributes` and `retainCommittedHtml` **on**, everything else off).
+
+Since 0.32.0 `BrookConfig` also has these. They come last and have defaults, so
+existing calls keep compiling:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `cjkFriendly` | `false` | `**注意：**请` is bold, and a bare URL ends at `。`. |
+| `footnoteIdPrefix` | `null` | Goes into footnote ids (`"m1"` gives `fn-m1-1`), so that several documents can share a page. `[A-Za-z0-9_-]`, up to 64 characters. |
+| `htmlAttributes` | `true` | `false`: tags allowed by `htmlAllowlist` render without attributes. |
+| `retainCommittedHtml` | `true` | `false`: the parser drops each block's HTML once it is committed. A long stream keeps about half as much memory, but `allBlocks()` then returns committed blocks with an empty `html`. |
 
 ## Consuming
 

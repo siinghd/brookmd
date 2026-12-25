@@ -165,6 +165,28 @@ class WireGoldenTest {
         }
     }
 
+    /** The options added in 0.32.0: off when omitted, applied when set. */
+    @Test
+    fun configOptionsReachTheParser() {
+        fun render(config: BrookConfig): String {
+            val session = BrookSession.newWithConfig(config)
+            session.append("**注意：**请 <sup class=\"x\">y</sup>[^1]\n\n[^1]: note\n")
+            session.finalize()
+            return session.allBlocks()
+        }
+        val base = BrookConfig(gfmFootnotes = true, htmlAllowlist = listOf("sup"))
+
+        val plain = render(base)
+        assertTrue("<strong>" !in plain, "cjkFriendly must default to off: $plain")
+        assertTrue("fn-1" in plain, "footnote ids must be plain by default: $plain")
+        assertTrue("class=\\\"x\\\"" in plain, "htmlAttributes must default to on: $plain")
+
+        assertTrue("<strong>注意：</strong>" in render(base.copy(cjkFriendly = true)))
+        assertTrue("fn-m1-1" in render(base.copy(footnoteIdPrefix = "m1")))
+        assertTrue("<sup>y</sup>" in render(base.copy(htmlAttributes = false)))
+        assertTrue("<sup" !in render(base.copy(retainCommittedHtml = false)))
+    }
+
     @Test
     fun metricsTrackInput() {
         val session = BrookSession()
