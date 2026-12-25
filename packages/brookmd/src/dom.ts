@@ -125,10 +125,14 @@ export interface MountOptions {
    */
   decorators?: Decorator[];
   /**
-   * Rewrite `href`/`src`/`poster` URLs as blocks render (parity with the React
-   * `urlTransform` prop). The output is re-sanitized
+   * Rewrite URLs as blocks render (parity with the React `urlTransform` prop; see
+   * {@link UrlTransform} for the attributes it covers). The output is re-sanitized
    * (`safeUrl(urlTransform(safeUrl(v)))`) so it can never introduce a dangerous
    * scheme. O(1) per attribute.
+   *
+   * It also runs over whatever a `components` override returns, including URLs
+   * the override wrote itself. The `html` and `attrs` an override is given are
+   * the untransformed originals.
    */
   urlTransform?: UrlTransform;
   /**
@@ -412,6 +416,10 @@ export function mountBrookMarkdown(
 
   // A document with no browsing context: elements parsed into it load nothing.
   const inert = urlTransform ? document.implementation.createHTMLDocument("") : null;
+
+  // What the transform last wrote into elements that overrides returned. One that
+  // hands back the same element on every patch must not have its URLs proxied twice.
+  const overrideUrls: WrittenUrls = new WeakMap();
 
   /**
    * Set `el`'s children from `html`, applying `decorators` and `urlTransform`.
@@ -790,10 +798,10 @@ export function mountBrookMarkdown(
       if (kind === "Component") {
         const tag = (b.kind.data as { tag?: string } | undefined)?.tag;
         const override = (tag && components[tag]) || components.Component;
-        if (override) return wrapOverrideResult(override(blockProps(b)));
+        if (override) return wrapOverrideResult(override(blockProps(b)), true);
       }
       const blockOverride = components[kind];
-      if (blockOverride) return wrapOverrideResult(blockOverride(blockProps(b)));
+      if (blockOverride) return wrapOverrideResult(blockOverride(blockProps(b)), false);
     }
 
     // 2. Dedicated default renderers.
@@ -1150,12 +1158,20 @@ export function mountBrookMarkdown(
 
   // An override may return an element (used directly) or an HTML string (wrapped
   // in a div so the renderer always owns a single block node to track/swap).
-  function wrapOverrideResult(result: HTMLElement | string): HTMLElement {
+  //
+  // Either way it was built from the block's raw `html`, so `urlTransform` runs
+  // over the result: otherwise a `think` override would show an image the rest of
+  // the document has blocked. Rewriting a returned element in place is in time,
+  // because HTML defers an image load to a microtask, and nothing here awaits.
+  // Decorators apply to a component tag's string result, matching what the JSX
+  // renderer does to its `children`; an element's text nodes belong to the app.
+  function wrapOverrideResult(result: HTMLElement | string, isComponentTag: boolean): HTMLElement {
     if (typeof result === "string") {
       const node = document.createElement("div");
-      node.innerHTML = result;
+      setHtml(node, result, [], isComponentTag);
       return node;
     }
+    if (urlTransform) applyUrlTransformDom(result, urlTransform, overrideUrls);
     return result;
   }
 
@@ -1661,15 +1677,27 @@ function decorateDomSubtree(root: Element, decorators: Decorator[], outer: reado
 // Run every URL attribute in `root` through `urlTransform` (see url-attrs.ts for
 // which, and for the re-sanitizing). Walks attributes rather than selecting on
 // them: a CSS attribute selector does not match a namespaced `xlink:href`.
-function applyUrlTransformDom(root: Element, urlTransform: UrlTransform): void {
-  for (const el of Array.from(root.querySelectorAll("*"))) {
+type WrittenUrls = WeakMap<Element, Map<string, string>>;
+function applyUrlTransformDom(root: Element, urlTransform: UrlTransform, written?: WrittenUrls): void {
+  // The root counts only when an override returned it; otherwise it is our wrapper.
+  const els = Array.from(root.querySelectorAll("*"));
+  if (written) els.push(root);
+  for (const el of els) {
     if (el.attributes.length === 0) continue;
     const tag = el.tagName.toLowerCase();
     for (const { name, value } of Array.from(el.attributes)) {
       if (!isTransformedUrlAttr(tag, name.toLowerCase())) continue;
+      if (written?.get(el)?.get(name) === value) continue;
       const next = transformUrlAttr(tag, name.toLowerCase(), value, urlTransform);
-      if (next === null) el.removeAttribute(name);
-      else if (next !== value) el.setAttribute(name, next);
+      if (next === null) {
+        el.removeAttribute(name);
+        continue;
+      }
+      if (next !== value) el.setAttribute(name, next);
+      if (written) {
+        if (!written.has(el)) written.set(el, new Map());
+        written.get(el)!.set(name, next);
+      }
     }
   }
 }

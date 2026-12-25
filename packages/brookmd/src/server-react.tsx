@@ -71,9 +71,10 @@ interface BrookMarkdownStaticProps {
   config?: ParserConfig;
   /** Tag-level / block-kind / component-tag overrides (see {@link Components}). */
   components?: Components;
-  /** Rewrite or block link and image URLs (`href` / `src` / `poster`), as on
+  /** Rewrite or block link and image URLs, as on
    *  `<BrookMarkdown>`. The result is scheme-checked again. Applies to `children`
-   *  handed to component-tag overrides too, but not to their raw `html` string. */
+   *  and `attrs` handed to component-tag overrides too, but not to their raw `html`
+   *  string. */
   urlTransform?: UrlTransform;
   /** Decorate text matches, as on `<BrookMarkdown>`. */
   decorators?: Decorator[];

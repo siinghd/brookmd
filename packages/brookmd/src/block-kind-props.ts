@@ -1,5 +1,6 @@
 import { htmlToReact } from "./html-to-react";
 import type { Decorator, UrlTransform } from "./types-core";
+import { isTransformedUrlAttr, transformUrlAttr } from "./url-attrs";
 import type { Block, BlockComponentProps, Components, HeadingData, NestedBlock, TableData } from "./types";
 
 // The React prop contract for block-kind overrides, shared by the client renderer
@@ -55,9 +56,9 @@ function decodeMathText(html: string): string {
 
 /**
  * Props for a block-kind (or block component-tag) override. `transforms` are
- * applied to the pre-parsed `children`, which would otherwise show an override
- * the untransformed links and text the rest of the document has had rewritten.
- * The `html` / `block.html` strings are always the parser's own output.
+ * applied to the pre-parsed `children` and the URLs in `attrs`, which would
+ * otherwise show an override the untransformed links and text the rest of the
+ * document has had rewritten. The `html` / `block.html` strings are always the parser's own output.
  */
 export function blockKindProps(
   block: Block,
@@ -97,7 +98,7 @@ export function blockKindProps(
     props.tag = data?.tag ?? "";
     // React-form attribute names, so `{...attrs}` spreads cleanly onto an element
     // (HTML `class`/`for` → React `className`/`htmlFor`).
-    props.attrs = reactAttrs(data?.attrs ?? []);
+    props.attrs = reactAttrs(data?.attrs ?? [], props.tag, transforms?.urlTransform);
     // An override replaces the `<tag>` wrapper, so it gets the *inner* HTML
     // (markdown already rendered) rather than the full wrapped block.
     props.html = componentInnerHtml(block.html, props.tag);
@@ -153,14 +154,24 @@ const SAFE_ATTR_NAME = /^[a-z][a-z0-9-]*$/i;
  *  inline event handlers and React-meaningful/unsafe names as defense-in-depth
  *  (the Rust `sanitize_attrs` is the primary gate; this keeps the React layer
  *  safe on its own when attrs are handed to user override components). */
-function reactAttrs(pairs: [string, string][]): Record<string, string> {
+function reactAttrs(
+  pairs: [string, string][],
+  tag: string,
+  urlTransform: UrlTransform | undefined,
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of pairs) {
     const lower = k.toLowerCase();
     if (lower.startsWith("on")) continue;
     if (ATTR_DENY.has(lower)) continue;
     if (!(lower in REACT_ATTR_NAME) && !SAFE_ATTR_NAME.test(k)) continue;
-    out[REACT_ATTR_NAME[lower] ?? k] = v;
+    let value: string | null = v;
+    if (urlTransform && isTransformedUrlAttr(tag.toLowerCase(), lower)) {
+      // As in htmlToReact: a blocked URL is an absent prop, not an empty one.
+      value = transformUrlAttr(tag.toLowerCase(), lower, v, urlTransform);
+      if (value === null || (value === "" && lower !== "href")) continue;
+    }
+    out[REACT_ATTR_NAME[lower] ?? k] = value;
   }
   return out;
 }

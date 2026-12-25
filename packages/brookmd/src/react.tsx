@@ -179,8 +179,10 @@ interface BrookMarkdownProps {
    */
   decorators?: Decorator[];
   /**
-   * Rewrite `href`/`src`/`poster` URLs as blocks render — proxy images, add UTM
-   * params, etc. The output is re-sanitized (`safeUrl(urlTransform(safeUrl(v)))`)
+   * Rewrite URLs as blocks render — proxy images, add UTM params, etc. (see
+   * {@link UrlTransform} for the attributes it covers). It also applies to the
+   * `children` and `attrs` a component-tag override receives, but never to the raw
+   * `html` string: an override that injects `html` itself bypasses it. The output is re-sanitized (`safeUrl(urlTransform(safeUrl(v)))`)
    * so it can never introduce a `javascript:` / `data:text/html` URL. **HOIST /
    * memoize** for the same reason as `decorators`.
    */
@@ -1326,12 +1328,12 @@ function renderBlockContent({
       const tag = (block.kind.data as { tag?: string } | undefined)?.tag;
       const override = (tag && components[tag]) || components.Component;
       if (override) {
-        return createElement(override, blockKindProps(block, components));
+        return createElement(override, blockKindProps(block, components, { decorators, urlTransform }));
       }
     }
     const blockOverride = components[kind];
     if (blockOverride) {
-      return createElement(blockOverride, blockKindProps(block, components));
+      return createElement(blockOverride, blockKindProps(block, components, { decorators, urlTransform }));
     }
   }
 

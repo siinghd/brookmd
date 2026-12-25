@@ -303,7 +303,8 @@ export interface BlockComponentProps {
    * **inner** rendered-markdown HTML (not the `<tag>…</tag>` wrapper). NOTE: a
    * `Component` override that ignores both `html` and `children` renders empty —
    * use {@link children} (the easy path) or `dangerouslySetInnerHTML={{__html:
-   * html}}`.
+   * html}}`. It is the parser's own output: `decorators` and `urlTransform` have
+   * NOT been applied to it, so in React prefer {@link children} when either is set.
    */
   html: string;
   /**

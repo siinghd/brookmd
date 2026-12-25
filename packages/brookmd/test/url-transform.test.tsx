@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { BrookClient } from "../src/client";
 import { mountBrookMarkdown, type MountOptions } from "../src/dom";
 import { htmlToReact } from "../src/html-to-react";
+import { BrookMarkdown } from "../src/react";
 import type { Block, UrlTransform } from "../src/types";
 
 // Which attributes `urlTransform` reaches, and where. Every case runs through the
@@ -126,4 +127,62 @@ test("a hostile srcset is parsed in linear time", () => {
   const started = performance.now();
   viaReact(`<img srcset="/a ${"1".repeat(n)}z, /b${",".repeat(n)}c 1x, /d (${"(".repeat(n)}">`, () => `a${",".repeat(n)}b`);
   expect(performance.now() - started).toBeLessThan(2000);
+});
+
+// ── component overrides ──────────────────────────────────────────────────────
+// Reasoning blocks are the usual override, and the model writes their content.
+
+const think = (inner: string, attrs: [string, string][] = []): Block =>
+  block(`<think>\n${inner}\n</think>`, { kind: { type: "Component", data: { tag: "think", attrs } } });
+const EVIL_IMG = '<p>5% <img src="https://evil.test/q?d=1" alt="i" srcset="https://evil.test/r 2x"></p>';
+
+test("React: a component override's children and attrs are transformed", () => {
+  const out = renderToStaticMarkup(
+    <BrookMarkdown
+      client={fakeClient([think(EVIL_IMG, [["src", "https://evil.test/a"], ["title", "t"]])]).client}
+      urlTransform={blockEvil}
+      decorators={[{ match: "5%", replace: (t) => <mark>{t}</mark> }]}
+      components={{ think: ({ children, attrs }: any) => <aside><img {...attrs} />{children}</aside> }}
+    />,
+  );
+  expect(out).not.toContain("evil");
+  expect(out).toContain('<img title="t"/>');
+  expect(out).toContain('<mark>5%</mark> <img alt="i"/>');
+});
+
+test("DOM: a string override is transformed and, for a component tag, decorated", () => {
+  const host = dom([think(EVIL_IMG)], {
+    urlTransform: blockEvil,
+    decorators: [{ match: "5%", replace: () => "[five]" }],
+    components: { think: (p) => `<aside>${p.html}</aside>` },
+  });
+  expect(host.innerHTML).toContain('<aside><p>[five] <img src="" alt="i"></p></aside>');
+});
+
+test("DOM: an element override is transformed, root included", () => {
+  const host = dom([think(EVIL_IMG)], {
+    urlTransform: blockEvil,
+    components: {
+      think: (p) => {
+        const a = document.createElement("a");
+        a.setAttribute("href", "https://evil.test/root");
+        a.innerHTML = p.html;
+        return a;
+      },
+    },
+  });
+  expect(host.innerHTML).not.toContain("evil");
+});
+
+test("DOM: an element returned again on every patch is not transformed twice", () => {
+  const el = document.createElement("a");
+  el.setAttribute("href", "/x");
+  const { client, show } = fakeClient([think("<p>a</p>")]);
+  mountBrookMarkdown(client, document.createElement("div"), {
+    batch: false,
+    urlTransform: (url) => `/proxy?u=${url}`,
+    components: { think: () => el },
+  });
+  show([think("<p>ab</p>")]);
+  expect(el.getAttribute("href")).toBe("/proxy?u=/x");
 });
