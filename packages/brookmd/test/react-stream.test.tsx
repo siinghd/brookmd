@@ -635,6 +635,75 @@ test("`stream={null}` with nothing else renders an empty document instead of thr
   expect(host.innerHTML).toBe('<div class="brook-md"></div>');
 });
 
+test("the same re-iterable `stream` returning after null starts over instead of duplicating", async () => {
+  const rec = recordClients();
+  try {
+    const gates: Array<() => void> = [];
+    const stream = {
+      async *[Symbol.asyncIterator]() {
+        for (const c of ["a ", "b ", "c "]) {
+          yield c;
+          await new Promise<void>((resolve) => gates.push(resolve));
+        }
+      },
+    };
+    const step = async () => {
+      gates.splice(0).forEach((open) => open());
+      await settle();
+    };
+    const { root } = await mount(createElement(BrookMarkdown, { stream }));
+    await settle();
+    await step();
+    await act(async () => root.render(createElement(BrookMarkdown, { stream: null })));
+    await step();
+    await act(async () => root.render(createElement(BrookMarkdown, { stream })));
+    await settle();
+    for (let i = 0; i < 3; i++) await step();
+    expect(rec.log).toEqual([
+      "append:a ", "append:b ",
+      "reset", "append:a ", "append:b ", "append:c ", "finalize",
+    ]);
+    await unmount(root);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("the same single-use `stream` returning after null keeps the text already read", async () => {
+  const response = () => new Response("kept");
+  async function* gen() {
+    yield "kept";
+  }
+  // An iterator with no `return()` is not closed by the abort, so it resumes.
+  let n = 0;
+  const parts = ["kept", " more"];
+  const resumable = {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next: async () => {
+      if (n < parts.length) return { done: false as const, value: parts[n++] };
+      return { done: true as const, value: undefined };
+    },
+  };
+  for (const stream of [response(), response().body!, gen(), resumable]) {
+    const rec = recordClients();
+    try {
+      const { root } = await mount(createElement(BrookMarkdown, { stream }));
+      await settle();
+      await act(async () => root.render(createElement(BrookMarkdown, { stream: null })));
+      await settle();
+      await act(async () => root.render(createElement(BrookMarkdown, { stream })));
+      await settle();
+      expect(rec.log).not.toContain("reset");
+      expect([...rec.text.values()].join("")).toBe(stream === resumable ? "kept more" : "kept");
+      await unmount(root);
+    } finally {
+      rec.restore();
+    }
+  }
+});
+
 // --------------------------------------------------------------------------
 // Errors are never swallowed.
 // --------------------------------------------------------------------------

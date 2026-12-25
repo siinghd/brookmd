@@ -567,6 +567,28 @@ function warnUnusableResponse(stream: object): void {
   }
 }
 
+// The same `stream` can be piped again after a null. A re-iterable source then
+// starts from its first chunk, so what it rendered before has to go. A single-use
+// one is spent, or an iterator that carries on where it stopped, and its text must
+// stay. Resetting on the first replayed chunk, not up front, also keeps the text
+// when a source that looks re-iterable turns out to have nothing left.
+function restartOnReplay<T extends AsyncIterable<string> | ReadableStream<Uint8Array> | Response>(
+  source: T,
+  signal: AbortSignal,
+  reset: () => void,
+): T | AsyncIterable<string> {
+  if (typeof source !== "object") return source; // not a stream: pipeFrom rejects it
+  if ("getReader" in source || "body" in source || "next" in source) return source;
+  return (async function* () {
+    let first = true;
+    for await (const chunk of source as AsyncIterable<string>) {
+      if (first && !signal.aborted) reset();
+      first = false;
+      yield chunk;
+    }
+  })();
+}
+
 /**
  * Own a {@link BrookClient} for the lifetime of a component and drive it from a
  * `stream` (a `Response`, `ReadableStream<Uint8Array>`, or
@@ -580,7 +602,9 @@ function warnUnusableResponse(stream: object): void {
  * `ReadableStream`, an async generator) is read once and rendered whole. The
  * price is that a real unmount tears down one macrotask later.
  *
- * Passing `null` aborts the current pipe and keeps what has been rendered.
+ * Passing `null` aborts the current pipe and keeps what has been rendered. If the
+ * same source comes back afterwards, a re-iterable one starts over and replaces
+ * that text; a single-use one cannot be read again, so the text stays.
  *
  * Pass `onError` to hear about a source that failed, a parse error, or a
  * terminal worker failure (`err.fatal` set); defaults to `console.error`.
@@ -647,12 +671,17 @@ export function useBrookStream(
       r.ac = null;
     } else if (r.ac === null || r.stream !== stream) {
       r.ac?.abort();
-      if (r.stream != null && r.stream !== stream) client.reset();
-      if (r.stream !== stream) warnUnusableResponse(stream);
       const ac = new AbortController();
+      let source = stream;
+      if (r.stream === stream) {
+        source = restartOnReplay(stream, ac.signal, () => client.reset());
+      } else {
+        if (r.stream != null) client.reset();
+        warnUnusableResponse(stream);
+      }
       r.stream = stream;
       r.ac = ac;
-      client.pipeFrom(stream, { signal: ac.signal }).catch((e) => {
+      client.pipeFrom(source, { signal: ac.signal }).catch((e) => {
         // Superseded, or unmounted with the teardown still pending.
         if (ac.signal.aborted || r.teardown !== null) return;
         const err = e instanceof Error ? e : new Error(String(e));
