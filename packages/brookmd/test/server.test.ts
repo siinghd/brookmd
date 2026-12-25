@@ -368,6 +368,13 @@ test.skipIf(!haveWasm)("BrookMarkdownStatic: urlTransform applies without compon
   expect(staticInner(md, { urlTransform: () => "javascript:alert(1)" })).not.toContain("javascript:");
 });
 
+test.skipIf(!haveWasm)("BrookMarkdownStatic: a finished task stays ticked when a transform is on", () => {
+  const md = "- [x] done\n- [ ] not done\n";
+  const boxes = (props: Record<string, unknown>) => staticInner(md, props).match(/<input[^>]*>/g)?.map((b) => [/checked/.test(b), /disabled/.test(b)]);
+  expect(boxes({ urlTransform: (url: string) => url })).toEqual([[true, true], [false, true]]);
+  expect(boxes({ urlTransform: (url: string) => url, config: { a11y: true } })).toEqual([[true, true], [false, true]]);
+});
+
 test.skipIf(!haveWasm)("BrookMarkdownStatic: transforms reach the children of a component-tag override", () => {
   const out = staticInner("<think>\nsee ![d](https://evil.test/q) ACME\n</think>\n", {
     config: { componentTags: ["think"] },

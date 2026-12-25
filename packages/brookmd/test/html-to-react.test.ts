@@ -109,6 +109,24 @@ test("renders a task-list checkbox uncontrolled (no onChange warning)", () => {
   expect(out).toContain("disabled");
 });
 
+test("boolean attributes as the core writes them (`checked=\"\"`) stay on", () => {
+  const same = (html: string) => expect(render(htmlToReact(html, {}))).toBe(html);
+  same('<li><input type="checkbox" disabled="" checked=""/> done</li>');
+  same('<li><input type="checkbox" disabled=""/> not done</li>');
+  same('<details open=""><summary>s</summary></details>');
+  same('<ol reversed="" start="3"><li>x</li></ol>');
+});
+
+test("on a component tag an empty attribute is the app's own prop, unchanged", () => {
+  const seen: unknown[] = [];
+  const tik = (p: { open?: unknown }) => {
+    seen.push(p.open);
+    return null;
+  };
+  render(htmlToReact('<tik open=""></tik>', { tik }));
+  expect(seen).toEqual([""]);
+});
+
 test("parses nested lists", () => {
   const html = "<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>";
   expect(render(htmlToReact(html, {}))).toBe(html);

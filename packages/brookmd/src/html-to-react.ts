@@ -66,6 +66,18 @@ const ATTR_MAP: Record<string, string> = Object.assign(Object.create(null), {
   inputmode: "inputMode",
 });
 
+// Attributes that are on just by being present. The core writes them HTML's way,
+// `checked=""`, and React reads an empty string as false: a finished task would show
+// an empty box. Listed per element, since on a component tag the same name is the
+// app's own prop.
+const BOOLEAN_ATTRS: Record<string, readonly string[]> = Object.assign(Object.create(null), {
+  input: ["checked", "disabled", "readonly", "required", "multiple"],
+  details: ["open"],
+  ol: ["reversed"],
+  audio: ["controls", "loop", "muted"],
+  video: ["controls", "loop", "muted"],
+});
+
 // URL-bearing attributes whose value must be scheme-checked. `htmlToReact` is
 // exported and may be handed untrusted HTML directly; React happily renders a
 // `javascript:` href (it only warns), so we neutralize it here as
@@ -291,8 +303,9 @@ function attrsToProps(
 ): Record<string, unknown> {
   const props: Record<string, unknown> = { key };
   for (const name in attrs) {
-    const value = attrs[name];
     const lower = name.toLowerCase();
+    const value =
+      attrs[name] === "" && BOOLEAN_ATTRS[tag.toLowerCase()]?.includes(lower) ? true : attrs[name];
     // Defense-in-depth: never forward inline event handlers, even though
     // React drops most lowercase `on*` attrs — this also covers casings and
     // future React behavior.
@@ -322,7 +335,7 @@ function attrsToProps(
     // A static checkbox carries `checked` with no handler; render it
     // uncontrolled so React doesn't warn about a missing onChange.
     if (tag.toLowerCase() === "input" && lower === "checked") {
-      props.defaultChecked = value === true ? true : value;
+      props.defaultChecked = value;
       continue;
     }
     // Restrict forwarded ORIGINAL names to a plain HTML attribute identifier
