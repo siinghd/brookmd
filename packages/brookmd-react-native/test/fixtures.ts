@@ -10,6 +10,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ParserLike } from "brookmd/worker-core";
 import type { ParserConfig } from "brookmd/types";
+// The browser worker's own option list, so a WASM-backed makeParser cannot lag it.
+import { configureParser } from "../../brookmd/src/configure-parser";
 
 // `import.meta.dir` (bun) sidesteps the DOM-vs-node URL type clash of new URL().
 const wasmPath = join(import.meta.dir, "../../brookmd/src/wasm/brook_md_core_bg.wasm");
@@ -30,28 +32,6 @@ export async function loadWasm(): Promise<AnyParser> {
   return BrookParserCtor;
 }
 
-// Apply a ParserConfig to a WASM parser exactly as packages/brookmd/src/worker.ts
-// does — same setters, same order, same defaults — so a WASM-backed makeParser is
-// byte-for-byte the browser worker's makeParser.
-function applyConfig(p: AnyParser, c: ParserConfig | undefined): void {
-  p.setGfmAutolinks(c?.gfmAutolinks ?? true);
-  p.setGfmAlerts(c?.gfmAlerts ?? true);
-  p.setGfmTagfilter(c?.gfmTagfilter ?? false);
-  p.setGfmFootnotes(c?.gfmFootnotes ?? false);
-  p.setGfmMath(c?.gfmMath ?? false);
-  p.setDirAuto(c?.dirAuto ?? false);
-  p.setA11y(c?.a11y ?? false);
-  p.setUnsafeHtml(c?.unsafeHtml ?? false);
-  p.setComponentTags(c?.componentTags ?? []);
-  p.setInlineComponentTags(c?.inlineComponentTags ?? []);
-  p.setHtmlSanitize(
-    c?.htmlAllowlist !== undefined || c?.dropHtmlTags !== undefined,
-    c?.htmlAllowlist ?? [],
-    c?.dropHtmlTags ?? [],
-  );
-  p.setBlockData(c?.blockData ?? false);
-}
-
 /**
  * A `WorkerCore` `makeParser` backed by the real WASM parser. `append`/`finalize`
  * return the JSON wire STRINGS verbatim (as the browser worker forwards them);
@@ -60,7 +40,7 @@ function applyConfig(p: AnyParser, c: ParserConfig | undefined): void {
 export function wasmMakeParser(Ctor: AnyParser): (c: ParserConfig | undefined) => ParserLike {
   return (c) => {
     const p = new Ctor();
-    applyConfig(p, c);
+    configureParser(p, c);
     return {
       append: (chunk: string) => p.append(chunk) as string,
       finalize: () => p.finalize() as string,
@@ -85,7 +65,7 @@ export interface WireBlock {
  *  allBlocks), the ground truth a streamed parse must match. */
 export function oneShot(Ctor: AnyParser, doc: string, c?: ParserConfig): WireBlock[] {
   const p = new Ctor();
-  applyConfig(p, c);
+  configureParser(p, c);
   p.append(doc);
   p.finalize();
   const blocks = JSON.parse(p.allBlocks()) as WireBlock[];
@@ -108,7 +88,7 @@ export function chunk(s: string, size: number): string[] {
  */
 export function parseStates(Ctor: AnyParser, doc: string, chunkSize: number, config?: ParserConfig): WireBlock[][] {
   const p = new Ctor();
-  applyConfig(p, config);
+  configureParser(p, config);
   const states: WireBlock[][] = [];
   for (const ch of chunk(doc, chunkSize)) {
     p.append(ch);

@@ -27,9 +27,9 @@ function ensureInstalled(): void {
 // Map brookmd's `ParserConfig` onto the uniffi `BrookConfig` record. Only keys
 // the caller actually set are forwarded: `uniffiCreateRecord` does a shallow
 // `{ ...defaults, ...partial }`, so an explicit `undefined` would clobber a
-// default — and the BrookConfig defaults already match brookmd's (autolinks +
-// alerts on, everything else off), exactly like the browser worker's
-// `c?.x ?? default`.
+// default — and the BrookConfig defaults already match brookmd's (autolinks,
+// alerts and HTML attributes on, everything else off), exactly like the browser
+// worker's `c?.x ?? default`. Only `retainCommittedHtml` differs: on unless set.
 function toBrookConfig(c: ParserConfig | undefined): BrookConfig {
   const partial: Partial<BrookConfig> = {};
   if (c) {
@@ -50,6 +50,11 @@ function toBrookConfig(c: ParserConfig | undefined): BrookConfig {
     if (c.allowSchemes !== undefined) partial.allowSchemes = c.allowSchemes;
     if (c.lenientLists !== undefined) partial.lenientLists = c.lenientLists;
     if (c.blockHtml !== undefined) partial.blockHtml = c.blockHtml;
+    if (c.cjkFriendly !== undefined) partial.cjkFriendly = c.cjkFriendly;
+    // Message ids are often numbers in untyped code; the string converter needs a string.
+    if (c.footnoteIdPrefix != null) partial.footnoteIdPrefix = String(c.footnoteIdPrefix);
+    if (c.htmlAttributes !== undefined) partial.htmlAttributes = c.htmlAttributes;
+    if (c.retainCommittedHtml !== undefined) partial.retainCommittedHtml = c.retainCommittedHtml;
   }
   // Wire delta mode (WIRE.md §11) is always on for OUR session↔client pair,
   // mirroring the browser worker: active re-emits cross the JSI boundary as
