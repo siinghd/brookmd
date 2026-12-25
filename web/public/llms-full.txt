@@ -811,8 +811,10 @@ decides what it is, so half of a closing `**` does not flash either.
   next block, list item or table cell starts, or when the stream ends, the delimiters
   appear, as CommonMark says.
 - Asterisks that are probably something else are shown as they are: after a letter, digit
-  or slash (`5*3`, `2**10`, `src/*`), in wildcards such as `*.ts` and `**/*.js`, before a
-  space, escaped, a single `~`, and runs of four or more.
+  or slash (`5*3`, `2**10`, `src/*`), in wildcards such as `*.ts` and `**/*.js`, in quotation
+  marks (`"*"`), before a space, escaped, a single `~`, and runs of four or more.
+- With raw HTML on, emphasis that opens inside an element is not carried past its end tag:
+  the asterisk in `Price<sup>*</sup> is $9` is shown.
 - If the same kind of emphasis is opened twice with no closer, only the later one is
   guessed at.
 - A line that so far holds only `*`, `***`, `___` or `- *` is a list or a rule until
