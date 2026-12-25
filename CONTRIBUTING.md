@@ -49,7 +49,7 @@ CI runs these. Run the ones near your change.
 | `node scripts/check-readme.mjs` | `packages/brookmd` | README examples, against `dist/`: build first |
 | `node scripts/size.mjs` | `packages/brookmd` | size budget |
 | `bun run test:ssr-cold`, `bun run test:consumer-smoke` | `packages/brookmd` | server import, packed tarball |
-| `node web/delivery.smoke.mjs`, `node web/url-policy.smoke.mjs` | root | Chromium |
+| `node web/delivery.smoke.mjs`, `node web/url-policy.smoke.mjs`, `node web/enhance.smoke.mjs` | root | Chromium |
 | `bun run build:web` | root | demo site |
 
 `node web/examples.smoke.mjs` runs the apps in `examples/` in Chromium. It installs
