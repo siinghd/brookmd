@@ -210,6 +210,19 @@ test("String: a transform's result is scheme-checked and cannot leave its attrib
   );
 });
 
+test("renderToString: entities in raw HTML are not escaped a second time", async () => {
+  await initBrook();
+  const markdown = '<p title="&eacute;&lt;b&gt; &amp;Tab; a & b">caf&eacute; <img alt="caf&eacute;" src="/a.png?x=1&amp;y=2"></p>\n';
+  const options = { config: { unsafeHtml: true } };
+  expect(renderToString(markdown, { ...options, urlTransform: (url) => url })).toBe(renderToString(markdown, options));
+});
+
+test("String: an entity that is not decoded cannot get a style past the check", () => {
+  expect(transformHtmlUrls('<p style="background:url&lpar;https://evil.test/a&rpar;">', (url) => url)).toBe(
+    '<p style="background:url&amp;lpar;https://evil.test/a&amp;rpar;">',
+  );
+});
+
 test("String: markup that could hide a tag from the tokenizer is written out again, escaped", () => {
   const E = '<img src="https://evil.test/a">';
   for (const [html, out] of [

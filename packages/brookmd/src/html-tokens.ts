@@ -29,8 +29,9 @@ const WS_CHAR = /\s/;
 const ATTR_NAME_END = /[\s=>/]/;
 const UNQUOTED_VALUE_END = /[\s>]/;
 
-/** Parse one opening tag starting at `start` (the `<`). */
-export function parseOpenTag(html: string, start: number) {
+/** Parse one opening tag starting at `start` (the `<`). `decode` reads the entities
+ *  in an attribute's value; a caller that needs the value as written passes its own. */
+export function parseOpenTag(html: string, start: number, decode: (value: string) => string = decodeEntities) {
   let i = start + 1;
   let j = i;
   while (j < html.length && TAG_CHAR.test(html[j])) j++;
@@ -68,7 +69,7 @@ export function parseOpenTag(html: string, start: number) {
         value = html.slice(i, v);
         i = v;
       }
-      if (name) attrs[name] = decodeEntities(value);
+      if (name) attrs[name] = decode(value);
     } else if (name) {
       attrs[name] = true; // boolean attribute (e.g. checked, disabled)
     }

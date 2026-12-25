@@ -1,10 +1,13 @@
 import { DANGEROUS_CSS_VALUE, parseOpenTag, SAFE_ATTR_NAME, URL_ATTRS } from "./html-tokens";
 import type { UrlTransform } from "./types-core";
 import { isTransformedUrlAttr, transformUrlAttr } from "./url-attrs";
-import { safeUrl } from "./url-safety";
+import { decodeEntities, safeUrl } from "./url-safety";
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeAttr = (value: string): string => value.replace(/[&<>"']/g, (c) => ESCAPES[c]);
+/** For a value whose entities are still as they were written. */
+const escapeRaw = (value: string): string => value.replace(/[<>"']/g, (c) => ESCAPES[c]);
+const asWritten = (value: string): string => value;
 
 /** A comment or an escape can hide a `url(` from the pattern, so neither may stay. */
 const unsafeCss = (css: string): boolean =>
@@ -42,7 +45,7 @@ export function transformHtmlUrls(html: string, urlTransform: UrlTransform): str
       const name = /^[a-z][a-z0-9-]*/i.exec(html.slice(lt + 2, i));
       if (name) out += `</${name[0]}>`;
     } else if (/[a-z]/i.test(html[lt + 1] ?? "")) {
-      const { tag, attrs, selfClose, next } = parseOpenTag(html, lt);
+      const { tag, attrs, selfClose, next } = parseOpenTag(html, lt, asWritten);
       out += `<${tag}${writeAttrs(tag.toLowerCase(), attrs, urlTransform)}${selfClose ? " />" : ">"}`;
       i = next;
     } else {
@@ -58,17 +61,28 @@ function writeAttrs(tag: string, attrs: Record<string, string | true>, urlTransf
   for (const name in attrs) {
     const attr = name.toLowerCase();
     if (attr.startsWith("on") || (attr !== "xlink:href" && !SAFE_ATTR_NAME.test(name))) continue;
-    let value: string | null | true = attrs[name];
-    if (value !== true) {
-      if (attr === "style" && unsafeCss(value)) continue;
-      if (isTransformedUrlAttr(tag, attr)) {
-        value = transformUrlAttr(tag, attr, value, urlTransform);
-        // As in the React renderers: a blocked `src` goes, while an empty `href` stays,
-        // since it is a link to this page.
-        if (value === null || (value === "" && attr !== "href" && attrs[name] !== "")) continue;
-      } else if (URL_ATTRS.has(attr)) value = safeUrl(value);
+    const raw = attrs[name];
+    if (raw === true) {
+      out += ` ${name}`;
+      continue;
     }
-    out += value === true ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`;
+    const isUrl = isTransformedUrlAttr(tag, attr) || URL_ATTRS.has(attr);
+    if (!isUrl && attr !== "style") {
+      out += ` ${name}="${escapeRaw(raw)}"`;
+      continue;
+    }
+    // What was checked is what is written. An entity `decodeEntities` does not know is
+    // therefore escaped, so that the browser cannot read a colon or a slash in it.
+    let value: string | null = decodeEntities(raw);
+    if (attr === "style") {
+      if (unsafeCss(value)) continue;
+    } else if (isTransformedUrlAttr(tag, attr)) {
+      value = transformUrlAttr(tag, attr, value, urlTransform);
+      // As in the React renderers: a blocked `src` goes, while an empty `href` stays,
+      // since it is a link to this page.
+      if (value === null || (value === "" && attr !== "href" && raw !== "")) continue;
+    } else value = safeUrl(value);
+    out += ` ${name}="${escapeAttr(value)}"`;
   }
   return out;
 }
