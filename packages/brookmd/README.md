@@ -157,6 +157,7 @@ are experimental Swift, Kotlin, Flutter and C bindings: see the
 | Replace a whole block | component | function returning a node or string | same | same | same | same |
 | Replace one HTML tag | `components.a`, … | no | no | no | no | no |
 | `urlTransform`, `sanitize`, `decorators`, `onLinkClick`, `virtualize`, `stickToBottom` | yes | yes | yes | yes | yes | yes |
+| `reveal` (since 0.32.0) | yes | yes | yes | yes | yes | yes |
 | Placeholder until the first block | `fallback` | no | no | no | no | no |
 | Even pacing | `useSmoothText` | `smoothText` | `smoothText` | `smoothText` | `smoothText` | `smoothText` |
 | Math, diagrams, table buttons | `<Enhance>` | `enhance` | `enhance` | `enhance` | `enhance` | `enhance` |
@@ -471,18 +472,18 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 <!-- sizes:start (scripts/size.mjs --write) -->
 | | gzip | brotli |
 |---|---|---|
-| `brookmd` | 25.8 kB | 23.1 kB |
-| `brookmd/client` | 7.8 kB | 7.0 kB |
-| `brookmd/react` | 25.3 kB | 22.7 kB |
+| `brookmd` | 26.1 kB | 23.3 kB |
+| `brookmd/client` | 7.8 kB | 7.1 kB |
+| `brookmd/react` | 25.6 kB | 22.9 kB |
 | `brookmd/stream` | 4.1 kB | 3.8 kB |
 | `brookmd/stream/react` | 1.4 kB | 1.3 kB |
-| `brookmd/server` | 4.1 kB | 3.8 kB |
+| `brookmd/server` | 6.0 kB | 5.4 kB |
 | `brookmd/server/react` | 11.5 kB | 10.2 kB |
-| `brookmd/dom` | 16.9 kB | 15.1 kB |
-| `brookmd/element` | 24.3 kB | 21.7 kB |
-| `brookmd/vue` | 23.6 kB | 21.2 kB |
-| `brookmd/svelte` | 23.0 kB | 20.6 kB |
-| `brookmd/solid` | 23.5 kB | 21.1 kB |
+| `brookmd/dom` | 17.0 kB | 15.3 kB |
+| `brookmd/element` | 24.6 kB | 21.9 kB |
+| `brookmd/vue` | 23.8 kB | 21.4 kB |
+| `brookmd/svelte` | 23.2 kB | 20.9 kB |
+| `brookmd/solid` | 23.7 kB | 21.3 kB |
 | `brookmd/standalone` | 167.2 kB | 141.7 kB |
 | `brookmd/in-process` | 5.4 kB | 4.9 kB |
 | `brookmd/highlight` | 4.9 kB | 4.2 kB |
@@ -496,6 +497,7 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 | worker file | 3.6 kB | 3.3 kB |
 | WASM parser | 102.8 kB | 86.8 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
+| `reveal` animation, on demand | 2.2 kB | 2.0 kB |
 | embedded copy, only if the worker file cannot start | 137.0 kB | 115.2 kB |
 <!-- sizes:end -->
 
@@ -558,7 +560,8 @@ true — highlight a code fence while it is still streaming; see
 `morphOpenBlocks` (default false — morph a growing generic open block's subtree in
 place instead of rebuilding it via `innerHTML`, so only the changed parts repaint
 and focus/selection in the streaming tail survive; the rendered result is
-equivalent to the default rebuild path).
+equivalent to the default rebuild path), `reveal` (default false, since 0.32.0 —
+[fade new text in](#fade-new-text-in--reveal)).
 Block-kind overrides use `components` keyed by block-kind (`CodeBlock`, `Table`,
 `Alert`, `Component`, …) with values `(props) => HTMLElement | string`. Tag-level
 (lowercase `a`/`table`/`code`) overrides are **React-only** — there's no virtual
@@ -605,7 +608,7 @@ alone.
 | Attributes | |
 |---|---|
 | content | `markdown`, `src` |
-| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)*, `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
+| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)*, `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks`, `reveal` *(since 0.32.0)* |
 | config (tri-state) | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `cjk-friendly`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
 | config (text) | `footnote-id-prefix` |
 | config (lists) | `component-tags`, `allow-schemes` — comma- or space-separated |
@@ -766,8 +769,13 @@ export default function Doc({ md }: { md: string }) {
   framework may bundle a startup file and a page separately, and each then has its
   own copy of the module. On edge runtimes pass the module or bytes yourself:
   `initBrook({ wasm })`.
-- **`renderToString(md, { config })`** — synchronous HTML string, **zero React
-  dependency** (imports cleanly with no `react` installed).
+- **`renderToString(md, { config, urlTransform })`** — synchronous HTML string, **zero
+  React dependency** (imports cleanly with no `react` installed). `urlTransform` (since
+  0.32.0) works as it does on `<BrookMarkdownStatic>`, so
+  [`createUrlPolicy`](#images-and-links-can-leak-data--createurlpolicy) does too. It needs
+  no DOM: the markup is written out again with every URL checked, and is otherwise the
+  same string. With `unsafeHtml` on, comments, event handlers and a `style` that could
+  load something are dropped on the way.
 - **`parseToBlocks(md, { config })`** — the block array, for custom rendering.
 
 **Document assembly.** A `Block.html` never ends with a newline — the terminator
@@ -788,7 +796,7 @@ it's what makes the output byte-identical to a reference CommonMark/GFM renderer
   render `<BrookMarkdown>` on the client instead — it's a separate component, and it
   does not hydrate `<BrookMarkdownStatic>`'s markup. To go from one to the other, pass
   the static one as [`fallback`](#server-rendered-history--fallback). It takes
-  `urlTransform` and `decorators` too; `renderToString` takes neither.
+  `urlTransform` and `decorators` too; `renderToString` takes only the first.
 
 ## What it does
 
@@ -943,6 +951,37 @@ exactly one caret is on screen. Code, math, and mermaid fences don't get one —
 they already show a "streaming" pill. Retint it with `--brook-caret`, and it
 stops blinking under `prefers-reduced-motion`. Bringing your own CSS? The
 [block-state classes](#block-state-classes) are all it is built from.
+
+### Fade new text in — `reveal`
+
+*Since 0.32.0.* Off by default. `reveal` makes words fade in as they arrive, over 300 ms:
+
+```tsx
+<BrookMarkdown client={client} reveal />
+```
+
+It has the same name everywhere: a prop in React, Vue and Solid, an option of
+`mountBrookMarkdown` and the Svelte action, and an attribute of `<brook-markdown reveal>`.
+It needs no stylesheet.
+
+- **Only new text fades.** Text that was on screen stays as it is when its block is
+  rendered again or closes. So does text that was there when the component mounted, and a
+  document that arrives whole.
+- **The document is the same with it on or off.** The fade is painted with the CSS Custom
+  Highlight API, over ranges of text, so there are no extra elements, nothing moves, and
+  copying and screen readers are unaffected. Each word fades to its own color, links and
+  dark mode included.
+- **What fades is text.** Code blocks, math and diagrams appear as they do without it. In
+  lists, tables and inline code, the bullet, the borders and the background are there at
+  once and the text fades.
+- **Where it does nothing:** on the server, with `prefers-reduced-motion: reduce`, in a
+  hidden tab, and in a browser without the API (it is in Chrome and Edge 105, Safari 17.2
+  and Firefox 140, and `color-mix()`, which it also needs, in Chrome and Edge 111). Text
+  just appears.
+- **Cost.** The code is a separate file that is loaded only when the option is on. With
+  it on, each update costs roughly 2 to 3 ms more of main-thread time while text is
+  streaming (measured in desktop Chromium on a 30 KB answer arriving in 750 updates).
+  With it off there is no extra work.
 
 ### Tailwind / design systems
 
@@ -1301,6 +1340,7 @@ value, the first in that order wins.
 | `urlTransform` | `UrlTransform` | — | Rewrite or block URLs; the output is re-sanitized. See [`createUrlPolicy`](#images-and-links-can-leak-data--createurlpolicy). **Hoist it.** |
 | `sanitize` | `(html: string) => string` | — | Runs on every block's HTML **including the open tail**. **Hoist it.** |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `"wavefront"` | [Where the colour front sits](#where-the-colour-front-sits-wavefront-default-vs-eager). |
+| `reveal` | `boolean` | `false` | Fade new text in as it streams — [details](#fade-new-text-in--reveal). *(since 0.32.0)* |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` on closed blocks — [long documents](#long-documents--virtualize). |
 | `stickToBottom` | `boolean` | `false` | Emits the scroll-snap anchor — [stick to bottom](#stick-to-bottom-while-streaming--sticktobottom). |
 | `deferTail` | `boolean` | `false` | Route the block list through React's `useDeferredValue`, so a burst of patches can yield to higher-priority updates; the root carries `brook-deferred` while a deferred render is in flight. Commit timing only — output is unchanged. rAF coalescing (`coalesce`) is the preferred way to absorb patch bursts. |
@@ -2295,11 +2335,12 @@ export function Answer({ text, streaming }: { text: string; streaming: boolean }
 
 List entries are exact origins, with no wildcard or path; anything else throws. A blocked
 image keeps its alt text, and a blocked link becomes `#`. The policy works in every
-renderer that takes `urlTransform`, `<BrookMarkdownStatic>` included.
+renderer that takes `urlTransform`, `<BrookMarkdownStatic>` and (since 0.32.0)
+`renderToString` included.
 
 **What it does not cover:**
 
-- **`renderToString`** and `parseToBlocks`, which take no `urlTransform`.
+- **`parseToBlocks`**, which takes no `urlTransform`, and `renderToString` unless you pass it.
 - **`unsafeHtml`.** URLs can hide in other places there: `<iframe srcdoc>`, an SVG
   `<animate>`, `<meta>` refresh, a form's `action`, scripts, CSS.
 - **The raw `html` string** given to a component override, and anything you fetch yourself.

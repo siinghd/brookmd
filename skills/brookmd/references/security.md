@@ -51,7 +51,7 @@ const urlTransform = createUrlPolicy({ images: ["https://cdn.example.com"] }); /
 ```
 
 `images` defaults to your own origin. `links` is unrestricted until you set it. **Not
-covered:** `renderToString`, `unsafeHtml` (URLs hide in `srcdoc`, CSS, `<meta>`, …), the raw
+covered:** `parseToBlocks`, `renderToString` without its `urlTransform` option (**since 0.32.0**), `unsafeHtml` (URLs hide in `srcdoc`, CSS, `<meta>`, …), the raw
 `html` given to overrides, and links and images inside Mermaid diagrams. So also send a
 CSP: `img-src 'self' data: https://cdn.example.com`.
 

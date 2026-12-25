@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchChromium } from "./scripts/chromium.mjs";
+import { createUrlPolicy, initBrook, renderToString } from "../packages/brookmd/dist/server.js";
 
 const DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/brookmd/dist");
 const MIME = { ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
@@ -76,6 +77,22 @@ const CASES = {
   "attributionsrc": `Look <img src="/own.png" attributionsrc="${E}/attrib" alt="i"> here.\n`,
   "attributionsrc in an element override": `<ponder>\nHm <img src="/own.png" attributionsrc="${E}/attrib" alt="i">\n</ponder>\n\ntext\n`,
 };
+/** Markup that tries to hide an image from a tokenizer. Run with the sanitizer off. */
+const HIDDEN = [
+  `<!--><img src="${E}/h1">-->`,
+  `<!doctype "><img src="${E}/h2">`,
+  `<textarea><p title="</textarea><img src='${E}/h3'>"></p></textarea>`,
+  `<style><p title="</style><img src='${E}/h4'>"></p></style>`,
+  `<noscript><p title="</noscript><img src='${E}/h5'>"></p></noscript>`,
+  `<p title='"'><img src="${E}/h6" alt='"'></p>`,
+  `<img/src="${E}/h7"/>`,
+  `<img src=${E}/h8>`,
+  `<svg><![CDATA[><img src="${E}/h9">]]></svg>`,
+  `<svg><image href="${E}/h10" width="9" height="9"/></svg>`,
+  `<p style="background:u\\72l(${E}/h11);height:9px">x</p>`,
+  `<img src="${E}/h12"`,
+];
+
 /** Dropped by the sanitizer, so the control has to run without it. */
 const SANITIZED = /<(source|video)|attributionsrc/;
 
@@ -161,6 +178,27 @@ try {
       console.log(`ok  - ${label} (control: ${control.total} request(s), with policy: 0)`);
     }
   }
+
+  // `renderToString` has no DOM to ask what the browser will make of its output.
+  await initBrook();
+  const visit = async (html) => {
+    leaked = [];
+    await page.setContent(`<!doctype html><body>${html}`);
+    await page.waitForTimeout(100);
+    return leaked.length;
+  };
+  const urlTransform = createUrlPolicy({ baseUrl: app.origin });
+  const cases = [...Object.entries(CASES).filter(([name]) => !name.includes("override")), ...HIDDEN.map((html) => [html.slice(0, 24), html + "\n\ntext\n"])];
+  let controls = 0;
+  for (const [name, markdown] of cases) {
+    const config = { unsafeHtml: true, blockHtml: true };
+    controls += (await visit(renderToString(markdown, { config }))) > 0;
+    const html = renderToString(markdown, { config, urlTransform });
+    await visit(html);
+    assert.deepEqual(leaked, [], `renderToString: ${name}\n${html}`);
+  }
+  assert.ok(controls > cases.length / 2, `only ${controls} of ${cases.length} controls made a request`);
+  console.log(`ok  - renderToString: ${cases.length} cases, 0 requests (${controls} make one without the policy)`);
 } finally {
   await browser.close();
   app.server.close();

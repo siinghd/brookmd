@@ -67,6 +67,7 @@ Naming none throws. `content`, `streaming`, `config`, `onError` and `fallback` a
 | `onLinkClick` | `(event: React.MouseEvent<HTMLElement>, link: LinkClickInfo) => void` | — | **Since 0.30.0.** One delegated listener on the `.brook-md` root. `event.preventDefault()` cancels navigation. Streaming links with no href yet (`<a data-brook-pending>`) never fire it. |
 | `childMemo` | `boolean` | `false` | Reuse unchanged top-level children of an OPEN block (only on the `components`/`sanitize` walk path). |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `true` ⇒ `"wavefront"` | Highlight an open fence. `"eager"` recolours the tail per patch; `false` = plain until close. |
+| `reveal` | `boolean` | `false` | **Since 0.32.0.** Fade new text in as it streams, without touching the DOM (CSS Custom Highlight API). Code, math and documents that arrive whole do not fade. No-op with `prefers-reduced-motion`, on the server, or without the API. |
 | `deferTail` | `boolean` | `false` | Routes the block list through `useDeferredValue`; adds `brook-deferred` to the root while deferring. |
 | `className` | `string` | — | Appended to the root class, which is always `brook-md`. |
 | `id`, `role` | `string` | — | Set on the root. |
@@ -352,12 +353,13 @@ import { BrookMarkdownStatic } from "brookmd/server/react";
   compiled module yourself. Await it in each server entry that renders. A failed
   init is not cached, so it can be retried.
 - `initBrookSync(bytes)` — for edge runtimes with no filesystem.
-- `renderToString(md, { config })` — synchronous HTML string, zero React.
+- `renderToString(md, { config, urlTransform })` — synchronous HTML string, zero React.
+  `urlTransform` (**since 0.32.0**) takes `createUrlPolicy()` too; it needs no DOM.
 - `parseToBlocks(md, { config })` — the block array.
 - `<BrookMarkdownStatic content config components urlTransform decorators className id role aria-live aria-atomic />`
   — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid; code
   is highlighted, with an inert Copy button. `BrookMarkdown` does not hydrate its markup;
-  pass it as `fallback`. `renderToString` takes no `urlTransform`.
+  pass it as `fallback`.
 
 **Document assembly rule.** A `Block.html` never ends with a newline. Insert a
 `\n` before a block only when the output does not already end with one, and end

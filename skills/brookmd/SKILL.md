@@ -125,6 +125,7 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` on **closed** blocks. |
 | `stickToBottom` | `boolean` | `false` | Emits a snap sentinel; you add `scroll-snap-type: y proximity`. |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `"wavefront"` | Highlight an open fence. |
+| `reveal` | `boolean` | `false` | **Since 0.32.0.** Fade new text in as it streams. |
 | `className`, `id`, `role`, `aria-live`, `aria-atomic` | | — | Land on the `.brook-md` root. |
 | `onBlockError` | `(error, info) => void` | — | Per-block error boundary hook. |
 | `onRenderMetrics` | `RenderMetricsHook` | — | Fires per ACTUAL block render. |
