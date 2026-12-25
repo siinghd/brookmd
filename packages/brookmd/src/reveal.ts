@@ -19,8 +19,9 @@ import { isMathClass } from "./decorate";
  *  browser to style on each element, and one more repaint, so there are few. */
 const STEPS = 6;
 const STEP_MS = 50;
-/** Pairs of element name and text color. Text in further ones appears at once, so a
- *  rainbow cannot flood the registry. */
+/** Pairs of element name and text color. At the limit the ones no text is using make
+ *  room. While all are in use, text in further ones appears at once, so a rainbow
+ *  cannot flood the registry. */
 const MAX_STYLES = 64;
 
 /** Subtrees that do not fade: code has its own streaming colors, a typesetter
@@ -74,6 +75,9 @@ function commonPrefix(a: string, b: string): number {
   return i;
 }
 
+/** Only characters that markdown gives a meaning to, so no word is among them. */
+const isMarkup = (text: string): boolean => /^[!-/:-@[-`{-~]*$/.test(text);
+
 const skipped = (el: Element): boolean => el.matches(SKIP) || isMathClass(el.getAttribute("class") ?? "");
 
 /** Every text node in `root` that may fade, or only those after the node `from`. */
@@ -117,6 +121,10 @@ export function createReveal(client: Pick<BrookClient, "__isStreaming">): Reveal
     frame = 0;
   }
 
+  /** A block being written is taken away while it looks like a link definition. This is
+   *  its text, which may yet come back, and not as new. */
+  const hidden = (): string => (longest.startsWith("[") ? longest : "");
+
   /** Whether every batch still covers the text it did. A morph may keep the last text
    *  node and still move what comes before it to other nodes. */
   const inPlace = (): boolean =>
@@ -154,6 +162,16 @@ export function createReveal(client: Pick<BrookClient, "__isStreaming">): Reveal
     paint(batch, step);
   }
 
+  /** End the fade of everything from the visible character number `at` on. */
+  function cut(at: number): void {
+    batches = batches.filter((batch) => {
+      batch.end = Math.min(batch.end, at);
+      if (batch.start < batch.end) return true;
+      paint(batch, STEPS);
+      return false;
+    });
+  }
+
   function tick(): void {
     frame = 0;
     const now = clock();
@@ -188,7 +206,9 @@ export function createReveal(client: Pick<BrookClient, "__isStreaming">): Reveal
     let count = root?.children.length ?? 0;
     if (root?.lastElementChild?.classList.contains("brook-bottom-anchor")) count--;
     if (!root || count === 0) {
+      const gone = hidden();
       clear();
+      longest = gone;
       // An empty document was seen, so all that follows is new. A null root shows
       // something else, perhaps this very text, so what replaces it is not.
       started = root !== null;
@@ -196,13 +216,17 @@ export function createReveal(client: Pick<BrookClient, "__isStreaming">): Reveal
     }
     // Text that was there before us (hydrated, resumed, or a document that was
     // replaced by a shorter one) counts as already shown.
+    let gone = "";
     if (!started || first >= count) {
+      // It would come back after what is left.
+      if (started) gone = hidden();
       clear();
       started = true;
       first = count - 1;
       animate = false;
     }
 
+    painter?.prune();
     let spans: Span[];
     let text: string;
     let seen: number;
@@ -232,26 +256,36 @@ export function createReveal(client: Pick<BrookClient, "__isStreaming">): Reveal
       spans = [];
       text = "";
       for (let i = first; i < count; i++) append(textNodes(root.children[i]), text.length);
-      // Usually the text only grew. When markup characters turned into an element the
-      // count still bounds what was on screen.
-      seen = Math.max(shown.length, commonPrefix(longest, text));
-      // When text was inserted instead, as when a guessed link turns back into its
-      // brackets, what follows it has moved along, and so do the batches. The last
-      // match is taken: a word that pops in is better than one that blinks.
-      const at = commonPrefix(shown, text);
-      const rest = shown.slice(at);
-      const moved = rest === "" ? 0 : text.lastIndexOf(rest) - at;
-      if (moved > 0) {
-        seen = Math.max(seen, at + moved + rest.length);
-        for (const batch of batches) {
-          if (batch.start >= at) batch.start += moved;
-          if (batch.end > at) batch.end += moved;
+      const at = commonPrefix(longest, text);
+      const rest = longest.slice(at);
+      if (rest === "" || at === text.length) {
+        // The text only grew, or a speculative parse took some of it back.
+        seen = Math.min(longest.length, text.length);
+      } else if (isMarkup(rest)) {
+        // Delimiters turned into an element, and all that follows them is new.
+        seen = at;
+        cut(at);
+      } else {
+        // Something changed further up, as when a guessed link turns back into its
+        // brackets. If it was one insertion, what follows it has moved along, and so
+        // do the batches. The last match is taken. Any other change shows at once,
+        // new text included: a word that pops in is better than one that blinks.
+        const moved = text.lastIndexOf(rest) - at;
+        if (moved > 0) {
+          seen = at + moved + rest.length;
+          for (const batch of batches) {
+            if (batch.start >= at) batch.start += moved;
+            if (batch.end > at) batch.end += moved;
+          }
+        } else {
+          seen = text.length;
+          cut(at);
         }
       }
       for (const batch of batches) place(batch, spans, root);
     }
 
-    if (grown || !longest.startsWith(text)) longest = text;
+    if (grown || !longest.startsWith(text)) longest = text + gone;
     const end = spans[spans.length - 1];
     tail = end ? { ...end, data: end.node.data } : null;
     shown = text;
@@ -287,10 +321,15 @@ export function createReveal(client: Pick<BrookClient, "__isStreaming">): Reveal
 
 interface Painter {
   reducedMotion: MediaQueryList;
+  /** Make room for new colors. Not while a batch is being placed: the highlights it
+   *  was just given look unused until its ranges are in them. */
+  prune(): void;
   /** The highlights, by opacity step, for text in the color of `el`. */
   fade(root: Element, el: Element): Highlight[] | undefined;
   release(): void;
 }
+
+const highlightName = (id: number, step: number): string => `brook-reveal-${id}-${step}`;
 
 const painters = new WeakMap<Document, { painter: Painter; users: number }>();
 
@@ -308,30 +347,51 @@ function createPainter(doc: Document): Painter {
   // built here because the rules depend on the text's own color: `currentColor` in a
   // highlight means the PARENT's highlight color, which loses the color of a link.
   const sheet = new view.CSSStyleSheet();
-  const styles = new Map<string, Highlight[]>();
+  // In the order of their rules in the sheet.
+  const styles = new Map<string, { id: number; fade: Highlight[] }>();
+  let nextId = 0;
   const scopes = new Set<DocumentOrShadowRoot>();
 
   // The rules name the element, because the browser works out a style for every rule
   // an element matches: with `*` that is each step of each color, on all of them.
   function addStyle(key: string, tag: string, color: string): Highlight[] {
+    const id = nextId++;
     const fade: Highlight[] = [];
     for (let step = 0; step < STEPS; step++) {
-      const name = `brook-reveal-${styles.size}-${step}`;
+      const name = highlightName(id, step);
       const opacity = `${(step / STEPS) * 100}%`;
       sheet.insertRule(
         `.brook-md ${view.CSS.escape(tag)}::highlight(${name}) { color: color-mix(in srgb, ${color} ${opacity}, transparent); }`,
+        sheet.cssRules.length,
       );
       const highlight = new view.Highlight();
       highlight.priority = -1; // an app's own highlights, such as search hits, win
       registry.set(name, highlight);
       fade.push(highlight);
     }
-    styles.set(key, fade);
+    styles.set(key, { id, fade });
     return fade;
   }
 
+  const unregister = (id: number): void => {
+    for (let step = 0; step < STEPS; step++) registry.delete(highlightName(id, step));
+  };
+
   return {
     reducedMotion: view.matchMedia("(prefers-reduced-motion: reduce)"),
+    prune() {
+      if (styles.size < MAX_STYLES) return;
+      let rule = 0;
+      for (const [key, { id, fade }] of styles) {
+        if (fade.some((highlight) => highlight.size > 0)) {
+          rule += STEPS;
+          continue;
+        }
+        for (let step = 0; step < STEPS; step++) sheet.deleteRule(rule);
+        unregister(id);
+        styles.delete(key);
+      }
+    },
     fade(root, el) {
       const { color } = view.getComputedStyle(el);
       const key = `${el.localName} ${color}`;
@@ -342,14 +402,12 @@ function createPainter(doc: Document): Painter {
         scope.adoptedStyleSheets = [...scope.adoptedStyleSheets, sheet];
         scopes.add(scope);
       }
-      return known ?? addStyle(key, el.localName, color);
+      return known?.fade ?? addStyle(key, el.localName, color);
     },
     release() {
       if (--painters.get(doc)!.users > 0) return;
       painters.delete(doc);
-      for (let i = 0; i < styles.size; i++) {
-        for (let step = 0; step < STEPS; step++) registry.delete(`brook-reveal-${i}-${step}`);
-      }
+      for (const { id } of styles.values()) unregister(id);
       for (const scope of scopes) scope.adoptedStyleSheets = scope.adoptedStyleSheets.filter((s) => s !== sheet);
     },
   };

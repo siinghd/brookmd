@@ -50,6 +50,9 @@ test("a client counts as streaming until finalize(), not until the last patch la
   expect(c.__isStreaming()).toBe(false); // nothing rendered yet
   (c as unknown as { store: { snapshot: Block[] } }).store.snapshot = [block("<p>hi</p>", true)];
   expect(c.__isStreaming()).toBe(true);
+  // A chunk that ends in a blank line leaves no block open.
+  (c as unknown as { store: { snapshot: Block[] } }).store.snapshot = [block("<p>hi</p>", false)];
+  expect(c.__isStreaming()).toBe(true);
   c.finalize();
   expect(c.__isStreaming()).toBe(false);
 });

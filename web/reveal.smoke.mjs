@@ -150,23 +150,28 @@ try {
             steps.set(r.startContainer, list);
           }
         }
+        // Read as one string: a splice may leave a word in several text nodes.
+        let text = "";
+        const at = []; // [node, offset] of every character in `text`
         const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
           const node = walker.currentNode;
           if (node.parentElement.closest(NOT_ANIMATED)) continue;
-          for (const m of node.data.matchAll(/w[0-9a-z]{0,3}z?/g)) {
-            // A word still arriving is only a prefix. It has a name from "w00a" on.
-            const id = m[0].slice(0, 4);
-            if (id.length < 4) continue;
-            for (let i = 0; i < m[0].length; i++) {
-              const at = m.index + i;
-              const step = steps.get(node)?.find(([from, to]) => at >= from && at < to)?.[2] ?? 99;
-              const key = `${id}:${i}`;
-              const before = last.get(key);
-              if (before !== undefined && step < before) problems.push(`${key} went from step ${before} to ${step}`);
-              last.set(key, step);
-              if (step !== 99) faded.add(key);
-            }
+          text += node.data;
+          for (let i = 0; i < node.data.length; i++) at.push([node, i]);
+        }
+        for (const m of text.matchAll(/w[0-9a-z]{0,3}z?/g)) {
+          // A word still arriving is only a prefix. It has a name from "w00a" on.
+          const id = m[0].slice(0, 4);
+          if (id.length < 4) continue;
+          for (let i = 0; i < m[0].length; i++) {
+            const [node, offset] = at[m.index + i];
+            const step = steps.get(node)?.find(([from, to]) => offset >= from && offset < to)?.[2] ?? 99;
+            const key = `${id}:${i}`;
+            const before = last.get(key);
+            if (before !== undefined && step < before) problems.push(`${key} went from step ${before} to ${step}`);
+            last.set(key, step);
+            if (step !== 99) faded.add(key);
           }
         }
       }
@@ -232,12 +237,22 @@ try {
       return { ...watcher.result(), html, copied, preloaded, active, left: [...CSS.highlights.keys()].length + document.adoptedStyleSheets.length };
     };
 
-    // A document that arrives whole: a finished message, or an update to one.
-    window.oneShot = async ({ renderer, markdown }) => {
+    // A document that arrives whole: a finished message, or an update to one. With
+    // `streamed`, the message being updated was streamed first.
+    window.oneShot = async ({ renderer, markdown, streamed = [] }) => {
       const client = new BrookClient();
       const host = document.body.appendChild(document.createElement("div"));
       const unmount = await mount(renderer, client, host, "default", true);
       for (let i = 0; i < 5; i++) await frame();
+      for (const chunk of streamed) {
+        client.append(chunk);
+        await frame();
+      }
+      if (streamed.length > 0) {
+        await until(() => host.textContent.includes("z"));
+        client.finalize();
+        for (const end = performance.now() + 600; performance.now() < end; ) await frame();
+      }
       const watcher = watch();
       for (const text of [markdown, "Changed. " + markdown]) {
         client.setContent(text, { done: true });
@@ -250,6 +265,31 @@ try {
       client.destroy();
       host.remove();
       return watcher.result();
+    };
+
+    // A theme change with a transition: every update finds the text in a new color.
+    window.recolored = async () => {
+      const client = new BrookClient();
+      const host = document.body.appendChild(document.createElement("div"));
+      const handle = mountBrookMarkdown(client, host, { reveal: true });
+      for (let i = 0; i < 5; i++) await frame();
+      const active = () => [...CSS.highlights.values()].reduce((n, h) => n + h.size, 0);
+      let most = 0;
+      for (let i = 0; i < 100; i++) {
+        host.style.color = `rgb(${i}, 0, 0)`;
+        client.append("word ");
+        await frame();
+        most = Math.max(most, CSS.highlights.size);
+      }
+      for (const end = performance.now() + 600; performance.now() < end; ) await frame();
+      const settled = active();
+      client.append("last");
+      await until(() => host.textContent.includes("last"));
+      const got = { settled, last: active(), most, rules: document.adoptedStyleSheets[0].cssRules.length, highlights: CSS.highlights.size };
+      handle.destroy();
+      client.destroy();
+      host.remove();
+      return { ...got, left: CSS.highlights.size + document.adoptedStyleSheets.length };
     };
 
     // The color of a link and of body text halfway through, as the browser has them.
@@ -305,6 +345,31 @@ try {
     assert.deepEqual(moved.problems, [], `${renderer}: text faded again when a guessed link was taken back`);
     console.log(`ok  - ${renderer}: a guessed link that is taken back does not fade again`);
 
+    // Every update ends in a blank line, so none leaves an open block.
+    const paragraphs = Array.from({ length: 10 }, (_, i) => `w${i}00z w${i}01z\n\n`);
+    const buffered = await page.evaluate((a) => window.stream(a), {
+      renderer, mode: "default", markdown: paragraphs.join(""), chunk: paragraphs[0].length,
+    });
+    assert.deepEqual([buffered.faded.length, buffered.problems], [buffered.seen.length, []], `${renderer}: whole paragraphs`);
+    const replaced = await page.evaluate((a) => window.oneShot(a), { renderer, markdown: "w900z w901z\n\nw902z", streamed: paragraphs });
+    assert.equal(replaced.ranges, 0, `${renderer}: an update to a finished document was animated`);
+    console.log(`ok  - ${renderer}: text that arrives in whole paragraphs fades in, and a later update does not`);
+
+    // Several changes in one update, and a block that is hidden while it looks like a
+    // link definition.
+    const lists = { softBreaks: true, blockData: true, gfmFootnotes: true };
+    for (const [markdown, chunk, config] of [
+      ["- w00nz $5 w00pz w00qz_w00rz [w00sz][ref] \n  - ![w011z](x.png) w012z w017z", 4, lists],
+      ["- $5 w001z_w002z **\n- (w008z) $5 [^1] [w00cz]:\n - w00ez ", 6, lists],
+      ["- w000z w001z [w002z]\n  - w003z w004z [w005z]\n  - w006z w007z", 4, {}],
+      ["[w000z]: w001z w002z w003z", 1, {}],
+      ["w000z\n\n[w001z]: 1 < 2 w002z", 1, {}],
+    ]) {
+      const r = await page.evaluate((a) => window.stream(a), { renderer, mode: "default", markdown, chunk, config });
+      assert.deepEqual(r.problems, [], `${renderer}: text faded again in ${JSON.stringify(markdown)}`);
+    }
+    console.log(`ok  - ${renderer}: text does not fade again when much changes in one update`);
+
     const preload = 400;
     const resumed = await page.evaluate((a) => window.stream(a), { renderer, mode: "default", markdown: DOC, chunk: 11, preload });
     const early = resumed.faded.filter((key) => resumed.preloaded.includes(key.slice(0, 4) + "z"));
@@ -324,6 +389,14 @@ try {
     assert.ok(all.some((rule) => rule.includes(color)), `no highlight fades to ${color}: ${all}`);
   }
   console.log("ok  - links and body text fade to their own colors");
+
+  const recolored = await page.evaluate(() => window.recolored());
+  assert.equal(recolored.settled, 0);
+  assert.ok(recolored.last > 0, "text stopped fading after many colors");
+  assert.ok(recolored.most <= 64 * 6, `${recolored.most} highlights`);
+  assert.equal(recolored.rules, recolored.highlights);
+  assert.equal(recolored.left, 0);
+  console.log("ok  - text still fades after more colors than the table holds");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
