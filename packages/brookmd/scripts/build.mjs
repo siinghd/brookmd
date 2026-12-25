@@ -207,6 +207,33 @@ assert(!/\bfrom\s*["']\.\/(react|html-to-react)\.js["']/.test(serverJs),
   "dist/server.js imports ./react or ./html-to-react (pulls react transitively — must stay React-free)");
 assert(/\bfrom\s*["']react["']/.test(read("server-react.js")), "dist/server-react.js should import react");
 
+// brookmd/react is a client module (hooks, a class error boundary); without the
+// directive as its FIRST statement a framework loads it into the server graph.
+assert(/^["']use client["'];/.test(read("react.js")), 'dist/react.js must start with "use client"');
+
+// brookmd/server/react must load under React's `react-server` condition, whose
+// build has no hooks and no Component. Importing one of those fails at module
+// load even if it is never called, so walk everything the entry reaches.
+{
+  const seen = new Set();
+  const queue = ["server-react.js"];
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    assert(file !== "react.js", "dist/server-react.js reaches the client module react.js");
+    const code = read(file);
+    assert(!/^\s*["']use client["']/.test(code), `dist/server-react.js reaches a client module: ${file}`);
+    for (const [, names] of code.matchAll(/\bimport\s+([^;]*?)\s*from\s*["']react["']/g)) {
+      const bad = names.match(/\b(use[A-Z]\w*|(?:Pure)?Component|createContext)\b|\*/);
+      assert(!bad, `${file} (reached from server-react.js) imports ${bad?.[0]} from react`);
+    }
+    for (const [, spec] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.\.?\/[^"']+\.js)["']/g)) {
+      queue.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), spec)));
+    }
+  }
+}
+
 // FAIL-LOUD coverage for the regex-vs-parser gaps (the post-process is the only
 // thing standing between source and a broken Node-ESM dist). Re-scan the FINAL
 // dist and throw on anything the rewriter could have silently missed:
