@@ -911,6 +911,46 @@ fn mod3_soup(target: usize) -> String {
     s
 }
 
+/// The most common list a model writes. Showing `- **Ter` as bold must cost only the
+/// item being typed.
+fn term_list(target: usize) -> String {
+    repeat_to("- **Term**: text about *this* one\n", target)
+}
+
+/// Terms two levels deep with a blank line after every one, so the open outer item is
+/// settled and resumed over and over, each time with bold text behind it.
+fn loose_term_sublist(target: usize) -> String {
+    let mut s = String::from("- **Outer** item\n");
+    while s.len() < target {
+        s.push_str("\n  - **Term**: text about *this* one\n");
+    }
+    s
+}
+
+/// The same with the bold never closed: each blank line shows its asterisks, and the
+/// text after it must not make the whole item render again.
+fn loose_unclosed_sublist(target: usize) -> String {
+    let mut s = String::from("- **Outer** item\n");
+    while s.len() < target {
+        s.push_str("\n  - **Term: text about this one\n");
+    }
+    s
+}
+
+fn quoted_unclosed(target: usize) -> String {
+    repeat_to("> - **Term: text\n>\n>   *about* this\n>\n", target)
+}
+
+fn bold_para(target: usize) -> String {
+    repeat_to("Some **bold and *italic* text** in prose, with ~~struck~~ words. ", target)
+}
+
+/// Openers that nothing closes. The first one holds the cut back (a closer may still
+/// pair with it), so every append renders the paragraph again, as it always has.
+fn unclosed_openers(target: usize) -> String {
+    repeat_to("*a ", target)
+}
+
 /// dollar-math-eof-rescan (FIXED): every `$` is a valid opener that nothing
 /// closes, so each one used to scan to EOF (O(n²) inside one render). The next `$`
 /// now settles each opener as literal for good, so the paragraph cut advances and
@@ -1593,6 +1633,22 @@ fn shapes() -> Vec<Shape> {
     // valid `$` closer, or a `$$` run appears (real math closes once per formula
     // → amortized linear). Small span retained from its former super-quadratic
     // days; it now sits comfortably linear (~7x over the 8x span).
+    for (name, gen) in [
+        ("term_list", term_list as fn(usize) -> String),
+        ("loose_term_sublist", loose_term_sublist),
+        ("loose_unclosed_sublist", loose_unclosed_sublist),
+        ("quoted_unclosed", quoted_unclosed),
+        ("bold_para", bold_para),
+    ] {
+        // An odd chunk, so that appends end at every offset of a line.
+        v.push(Shape { chunk: 61, ..lin(name, gen, Linear) });
+        // With `block_data` an open item never gets a stream of its own, so one that
+        // grows for good renders whole each time, bold or not.
+        if !name.starts_with("loose") {
+            v.push(Shape { chunk: 61, ..bd(name, gen) });
+        }
+    }
+    v.push(quad("unclosed_openers", unclosed_openers, base, KnownQuadratic, KnownQuadratic));
     v.push(Shape {
         name: "dollar-math-eof-rescan",
         gen: dollar_soup,

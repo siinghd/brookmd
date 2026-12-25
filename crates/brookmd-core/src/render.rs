@@ -30,6 +30,67 @@ pub struct LinkRef {
     pub provisional: bool,
 }
 
+/// Does the text being rendered end where the arriving text ends? If so, emphasis
+/// that is still open there is shown as if it were closed (`**bol` as bold), and a
+/// run of delimiters at the very end stays hidden until the next character.
+///
+/// Narrower than [`RenderOpts::open_tail`], which a container hands to ALL its blocks
+/// and the caches freeze into the finished ones. This one is only ever on for the one
+/// piece of inline text that is still being typed: `- **a` stops being it as soon as
+/// `- b` follows, and shows its asterisks then.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) enum LiveTail {
+    #[default]
+    No,
+    Yes,
+    /// The end is live, but the text there had its trailing whitespace replaced by one
+    /// `\n` ([`render_item_body`]), so whether that line is complete is not known.
+    Padded,
+}
+
+impl LiveTail {
+    pub(crate) fn is_live(self) -> bool {
+        self != LiveTail::No
+    }
+
+    /// `text` as it arrived, without the newline [`LiveTail::Padded`] stands for.
+    fn arrived(self, text: &str) -> &str {
+        match self {
+            LiveTail::Padded => text.strip_suffix('\n').unwrap_or(text),
+            _ => text,
+        }
+    }
+
+    /// The value for the last block of a container with the content `inner`, given
+    /// where that block ends. A blank line after it settles it, just as at the top
+    /// level.
+    fn for_last_block(self, inner: &str, end: usize) -> Self {
+        let inner = self.arrived(inner);
+        if end >= inner.len() && !inner.ends_with("\n\n") {
+            self
+        } else {
+            LiveTail::No
+        }
+    }
+}
+
+/// Render the blocks of a container one at a time, with [`RenderOpts::live_tail`] on
+/// for the last one only.
+fn for_each_sub_block(
+    inner: &str,
+    sub: &[RawBlock],
+    opts: &RenderOpts,
+    mut render: impl FnMut(&RawBlock),
+) {
+    let live = opts.live_tail.replace(LiveTail::No);
+    if let Some((last, rest)) = sub.split_last() {
+        rest.iter().for_each(&mut render);
+        opts.live_tail.set(live.for_last_block(inner, last.range.end));
+        render(last);
+    }
+    opts.live_tail.set(live);
+}
+
 /// Rendering context threaded through every block + inline call. Holds the
 /// unsafe-HTML flag (whether raw HTML passes through) and the link
 /// reference table.
@@ -65,6 +126,12 @@ pub struct RenderOpts {
     /// everywhere (literal), so the committed output is byte-parity with a
     /// one-shot complete-literal render.
     pub open_tail: bool,
+    /// See [`LiveTail`]. Interior-mutable so that a container can turn it off for all
+    /// but its last block without cloning the options.
+    pub(crate) live_tail: Cell<LiveTail>,
+    /// Set when [`LiveTail`] made a difference to the output. Shared by every clone of
+    /// these options.
+    pub(crate) live_speculated: Rc<Cell<bool>>,
     /// GFM extended autolinks: recognize bare `www.`, `http(s)://`, `ftp://`
     /// URLs (and turn them into links) in ordinary text. Off by default so
     /// strict CommonMark output is unchanged.
@@ -473,7 +540,11 @@ pub fn render_block(source: &str, raw: &RawBlock, base: Option<usize>, opts: &Re
             return render_heading(slice, *level, opts, out).map(Enrichment::Heading)
         }
         RawBlockKind::SetextHeading { level } => {
-            return render_setext_heading(slice, *level, opts, out).map(Enrichment::Heading)
+            // Its underline comes after the text, which is thus complete.
+            let live = opts.live_tail.replace(LiveTail::No);
+            let heading = render_setext_heading(slice, *level, opts, out);
+            opts.live_tail.set(live);
+            return heading.map(Enrichment::Heading);
         }
         RawBlockKind::Paragraph => render_paragraph(slice, opts, out),
         RawBlockKind::CodeFence { info, fence_char, fence_len, terminated } => {
@@ -1135,14 +1206,14 @@ fn render_blockquote(slice: &str, opts: &RenderOpts, out: &mut String) -> Option
     // what lands in `out`) into the structured `nested` channel so a keyed
     // override can render children one node at a time. Off ⇒ no Vec, no Enrichment.
     let mut nested: Vec<Rc<NestedBlock>> = if opts.block_data { Vec::with_capacity(sub.len()) } else { Vec::new() };
-    for b in &sub {
+    for_each_sub_block(&inner, &sub, opts, |b| {
         let frag_start = out.len();
         render_block(&inner, b, None, opts, out);
         if opts.block_data {
             nested.push(Rc::new(NestedBlock { html: out[frag_start..].to_string() }));
         }
         cr(out);
-    }
+    });
     out.push_str("</blockquote>");
     if opts.block_data {
         Some(Enrichment::Blockquote(ContainerData { nested }))
@@ -1182,14 +1253,14 @@ fn render_alert(inner: &str, kind: AlertKind, opts: &RenderOpts, out: &mut Strin
     // title line is the wrapper, not a body block, so it is excluded). Mirrors
     // `render_blockquote`'s nested capture.
     let mut nested: Vec<Rc<NestedBlock>> = if opts.block_data { Vec::with_capacity(sub.len()) } else { Vec::new() };
-    for b in &sub {
+    for_each_sub_block(body, &sub, opts, |b| {
         let frag_start = out.len();
         render_block(body, b, None, opts, out);
         if opts.block_data {
             nested.push(Rc::new(NestedBlock { html: out[frag_start..].to_string() }));
         }
         cr(out);
-    }
+    });
     out.push_str("</div>");
     if opts.block_data {
         Some(Enrichment::Alert(ContainerData { nested }))
@@ -1870,9 +1941,14 @@ fn render_list(slice: &str, ordered: bool, start: u32, base: Option<usize>, opts
         out.push('>');
     }
     out.push('\n');
+    // Only the last item is still being typed.
+    let live = opts.live_tail.replace(LiveTail::No);
     for win in item_starts.windows(2) {
         let s = win[0];
         let e = win[1];
+        if e == bytes.len() {
+            opts.live_tail.set(live);
+        }
         let item_slice = &bytes[s..e];
         let inner = render_list_item(item_slice, ordered, loose, opts, out);
         // Structured channel (block_data on): slice the item's inner `<li>` HTML
@@ -1983,6 +2059,10 @@ pub(crate) fn render_item_body(mut body: String, loose: bool, opts: &RenderOpts,
         body.push('\n');
     }
     let tmp = body;
+    let live = opts.live_tail.get();
+    if live.is_live() {
+        opts.live_tail.set(LiveTail::Padded);
+    }
     let sub = crate::scanner::scan(&tmp, opts.scan_ctx());
 
     // a11y: wrap a task checkbox + its text in a <label> for programmatic
@@ -2027,7 +2107,7 @@ pub(crate) fn render_item_body(mut body: String, loose: bool, opts: &RenderOpts,
         // tight paragraph, and a `\n` right before `</li>` unless the last one
         // is. `cr()` (not a per-kind test) is what keeps a raw-HTML child, which
         // already ends in `\n`, from getting a second one (example 174).
-        for b in &sub {
+        for_each_sub_block(&tmp, &sub, opts, |b| {
             if !loose && matches!(b.kind, RawBlockKind::Paragraph) {
                 let slice = &tmp[b.range.clone()];
                 render_inline_para(trim_trailing_newlines(slice), opts, out);
@@ -2036,7 +2116,7 @@ pub(crate) fn render_item_body(mut body: String, loose: bool, opts: &RenderOpts,
                 render_block(&tmp, b, None, opts, out);
                 cr(out);
             }
-        }
+        });
     }
     if wrap_label {
         out.push_str("</label>");
@@ -2044,6 +2124,7 @@ pub(crate) fn render_item_body(mut body: String, loose: bool, opts: &RenderOpts,
     // Inner-HTML span ends just before `</li>`.
     let inner_hi = out.len();
     out.push_str("</li>");
+    opts.live_tail.set(live);
     opts.block_data.then_some((inner_lo, inner_hi))
 }
 
@@ -2071,6 +2152,12 @@ fn render_table(slice: &str, opts: &RenderOpts, out: &mut String) -> Option<Tabl
     // Structured channel: only allocated when the flag is on.
     let mut td_headers: Vec<TableCell> = Vec::new();
     let mut td_rows: Vec<Rc<Vec<TableCell>>> = Vec::new();
+    // Only the last cell of a row without its newline is still being typed.
+    let live = opts.live_tail.replace(LiveTail::No);
+    let typed = live.arrived(slice);
+    let open_row = live.is_live()
+        && !typed.ends_with('\n')
+        && lines[2..].last().is_some_and(|l| !l.trim().is_empty());
     out.push_str("<table");
     out.push_str(opts.dir());
     out.push_str(">\n<thead>\n<tr>\n");
@@ -2084,11 +2171,15 @@ fn render_table(slice: &str, opts: &RenderOpts, out: &mut String) -> Option<Tabl
     let body: Vec<&&str> = lines[2..].iter().filter(|l| !l.trim().is_empty()).collect();
     if !body.is_empty() {
         out.push_str("<tbody>\n");
-        for line in body {
+        let last = body.len() - 1;
+        for (li, line) in body.into_iter().enumerate() {
             let cells = split_table_cells(line);
+            let open_cell = (open_row && li == last).then(|| open_cell_index(line));
             out.push_str("<tr>\n");
             let mut row: Vec<TableCell> = Vec::new();
             for i in 0..ncol {
+                let cell_live = if open_cell == Some(i) { live } else { LiveTail::No };
+                opts.live_tail.set(cell_live);
                 let cell = push_table_cell("td", cells.get(i).map(String::as_str).unwrap_or(""), aligns.get(i), opts, out);
                 if let Some(c) = cell {
                     row.push(c);
@@ -2101,6 +2192,7 @@ fn render_table(slice: &str, opts: &RenderOpts, out: &mut String) -> Option<Tabl
         }
         out.push_str("</tbody>\n");
     }
+    opts.live_tail.set(live);
     out.push_str("</table>");
     if opts.block_data {
         Some(TableData { headers: Rc::new(td_headers), rows: td_rows, aligns: Rc::new(aligns) })
@@ -2550,7 +2642,12 @@ fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts:
     if !sub.is_empty() {
         out.push('\n');
     }
-    for b in &sub {
+    // Nothing in a component that has its closing tag is still being typed.
+    let live = opts.live_tail.get();
+    if terminated {
+        opts.live_tail.set(LiveTail::No);
+    }
+    for_each_sub_block(inner, &sub, opts, |b| {
         render_block(inner, b, None, opts, out);
         // `cr()`, not an unconditional push: a raw-HTML-block child already ends
         // with `\n` and a second one is a stray blank line (the example-174 bug,
@@ -2558,7 +2655,8 @@ fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts:
         // `!sub.is_empty()` guard — unlike a blockquote, an empty component body
         // stays `<Tag></Tag>`.
         cr(out);
-    }
+    });
+    opts.live_tail.set(live);
     opts.component_depth.set(depth);
     out.push_str("</");
     out.push_str(tag);
@@ -2587,6 +2685,24 @@ pub(crate) fn split_table_cells(line: &str) -> Vec<String> {
     }
     cells.push(current.trim().to_string());
     cells
+}
+
+/// Index of the cell that more text on `line` would go into, counted the way
+/// [`split_table_cells`] does. Past the last cell if the line ends with its `|`.
+pub(crate) fn open_cell_index(line: &str) -> usize {
+    let line = line.trim_start();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut index = 0;
+    let mut escape = false;
+    for b in line.bytes() {
+        match b {
+            _ if escape => escape = false,
+            b'\\' => escape = true,
+            b'|' => index += 1,
+            _ => {}
+        }
+    }
+    index
 }
 
 pub(crate) fn parse_alignments(line: &str) -> Vec<Option<&'static str>> {

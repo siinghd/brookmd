@@ -10,12 +10,12 @@ use crate::render::{
     collect_footnote_refs, cr,
     collect_footnote_refs_overlay, extend_footnote_refs, is_fence_close_line,
     is_footnote_def_block, item_body, item_directly_loose, last_footnote_def_opener,
-    fence_indent, fold_block_html, html_block_sanitizes, normalize_label, parse_alignments,
+    fence_indent, fold_block_html, html_block_sanitizes, normalize_label, open_cell_index, parse_alignments,
     push_code_fence_open, push_html_closers, push_table_cell,
     push_lazy_line, push_table_cell_open, push_tagfiltered, footnote_id_prefix, render_block, render_footnote_section,
     render_item_body, resolve_footnote_ids, resolve_footnote_ids_overlay, split_cols,
     split_table_cells,
-    trim_trailing_newlines, Enrichment, HtmlPolicy, LinkRef, RenderOpts,
+    trim_trailing_newlines, Enrichment, HtmlPolicy, LinkRef, LiveTail, RenderOpts,
 };
 use crate::blocks::{BlockKind, ContainerData, ListItemData, NestedBlock, TableCell, TableData};
 use crate::scanner::{
@@ -395,6 +395,15 @@ pub struct StreamParser {
     /// propagate the open container's `open_tail` to ALL inner sub-blocks. The
     /// top-level parser leaves this `false` (open_tail is per-block, last-only).
     force_open_tail: bool,
+    /// Whether the end of this parser's text is where the arriving text ends (see
+    /// [`LiveTail`]). Always so at the top level; the owner of a nested parser turns
+    /// it off when a blank line in its own text has settled the container. Set through
+    /// [`Self::set_live_end`].
+    live_end: bool,
+    /// Whether being live made a difference to the current `active_blocks`.
+    live_speculated: Rc<Cell<bool>>,
+    /// `live_end` changed in a way that `active_blocks` do not show yet.
+    live_stale: bool,
     /// Container-nesting depth of THIS parser (0 = top level; a nested
     /// container-block parser is +1). Bounds the recursive
     /// [`ContainerBlockCache`] so an adversarial `">".repeat(N)` can't overflow
@@ -870,8 +879,8 @@ struct RawTagTailCache {
 /// `<strong>`), a single `*` that could open (a non-space follows it), a
 /// newline, or any construct/entity/non-ASCII byte. A `*` run abutting the
 /// chunk edge is left PENDING (its length/flanking undecided until the next
-/// append) — held out of the settled body but rendered literally in the open
-/// view, exactly as the full path renders a trailing `*` at EOF.
+/// append) — held out of the settled body and not shown, exactly as the full
+/// path treats a trailing `*` at EOF (see [`LiveTail`]).
 struct Mod3TailCache {
     /// Absolute byte offset of the paragraph start (== `body`'s first byte).
     start: usize,
@@ -1859,6 +1868,9 @@ impl StreamParser {
             container_block_cache: None,
             deep_quote_cache: None,
             force_open_tail: false,
+            live_end: true,
+            live_speculated: Rc::default(),
+            live_stale: false,
             container_depth: 0,
             component_depth: 0,
             list_cache: None,
@@ -2390,7 +2402,42 @@ impl StreamParser {
         n
     }
 
+    /// Tell a nested parser whether its end is live, BEFORE feeding it. Follow the feed
+    /// with [`Self::refresh_live_end`], for the case that there was nothing to feed.
+    fn set_live_end(&mut self, live: bool) {
+        if self.live_end != live {
+            self.live_end = live;
+            self.live_stale = live || self.live_speculated.get();
+        }
+    }
+
+    /// Render the open blocks again if [`Self::set_live_end`] changed them and no feed
+    /// has done so since. This costs one append, not a render of the whole text.
+    fn refresh_live_end(&mut self) {
+        if self.live_stale {
+            self.append("");
+        }
+    }
+
+    /// The [`LiveTail`] of the open block, unless a trailing blank line settled it.
+    fn live_tail(&self, unsettled: bool) -> LiveTail {
+        if self.live_end && unsettled {
+            LiveTail::Yes
+        } else {
+            LiveTail::No
+        }
+    }
+
+    /// The blocks of a nested parser are part of this one's open block.
+    fn note_nested_speculation(&self, inner: &StreamParser) {
+        if inner.live_speculated.get() {
+            self.live_speculated.set(true);
+        }
+    }
+
     fn reparse_tail(&mut self, finalizing: bool) -> Patch {
+        self.live_stale = false;
+        self.live_speculated.set(false);
         // Fast paths: extend a long open code/math fence / paragraph at the tail
         // in O(new bytes) instead of re-scanning + re-rendering the whole tail.
         if !finalizing {
@@ -2538,6 +2585,8 @@ impl StreamParser {
             // the streaming-cache `streamed_open`. At finalize (`!finalizing` is
             // false) every block stays false → committed output is literal.
             open_tail: false,
+            live_tail: Cell::default(),
+            live_speculated: Rc::clone(&self.live_speculated),
             gfm_autolinks: self.gfm_autolinks,
             gfm_alerts: self.gfm_alerts,
             gfm_tagfilter: self.gfm_tagfilter,
@@ -2605,14 +2654,18 @@ impl StreamParser {
             // to all of them (so a closed inner block ending in an incomplete
             // `[x](` / `` `code `` / `$math` speculates identically — never finalized,
             // so this is only ever the open-stream view).
-            let block_open_tail = self.force_open_tail
-                || (!finalizing
-                    && bi == last_idx
-                    && tail_start + raw.range.end == self.buffer.len()
-                    && !buffer_ends_blank);
+            let at_end = !finalizing
+                && bi == last_idx
+                && tail_start + raw.range.end == self.buffer.len()
+                && !buffer_ends_blank;
+            let block_open_tail = self.force_open_tail || at_end;
             let block_opts;
             let block_opts_ref: &RenderOpts = if block_open_tail {
-                block_opts = RenderOpts { open_tail: true, ..opts.clone() };
+                block_opts = RenderOpts {
+                    open_tail: true,
+                    live_tail: Cell::new(self.live_tail(at_end)),
+                    ..opts.clone()
+                };
                 &block_opts
             } else {
                 &opts
@@ -3790,6 +3843,9 @@ impl StreamParser {
             // tail. Speculate incomplete open-tail links here so a streaming
             // `[label](url…` shows an inert `<a>` instead of flashing the URL.
             open_tail: true,
+            // Each cache turns this on around the text that is still being typed.
+            live_tail: Cell::default(),
+            live_speculated: Rc::clone(&self.live_speculated),
             gfm_autolinks: self.gfm_autolinks,
             gfm_alerts: self.gfm_alerts,
             gfm_tagfilter: self.gfm_tagfilter,
@@ -3896,6 +3952,7 @@ impl StreamParser {
         // cut past `unstable`, so no construct in `[start, cut)` ever reached a
         // slice end unresolved.
         let opts = if suspended { RenderOpts { open_tail: false, ..opts } } else { opts };
+        opts.live_tail.set(self.live_tail(!suspended));
         // Render the active region and learn how far of it is now settled — past
         // closed emphasis / code spans / inline links, but not an unpaired opener
         // or unclosed construct. `boundary_rel` is relative to the active slice.
@@ -4163,8 +4220,8 @@ impl StreamParser {
     /// appended byte could restructure the render — a `*` run of decided length
     /// ≥ 2, a single `*` that could open, a newline, or any construct/entity/
     /// non-ASCII byte — so the full reparse handles it, byte-identically. A `*`
-    /// run abutting the chunk edge is held PENDING (rendered literally in the
-    /// open view but excluded from the settled body) until the next append
+    /// run abutting the chunk edge is held PENDING (excluded from the settled
+    /// body, and hidden while the end is live) until the next append
     /// decides it, so a `*` landing on a chunk boundary never forces a drop.
     fn try_incremental_mod3_tail(&mut self) -> Option<Patch> {
         let mut cache = self.mod3_tail_cache.take()?;
@@ -4188,11 +4245,13 @@ impl StreamParser {
             escape_html(&self.buffer[cache.settled..new_settled], &mut cache.body);
             cache.settled = new_settled;
         }
-        // `<p>body</p>` — `render_paragraph`'s opener + the settled escaped body,
-        // plus any PENDING trailing `*` run (all `*`, rendered literally). The
-        // trailing-whitespace trim bites only when nothing is pending (a trailing
-        // `*` is never whitespace), mirroring `render_paragraph` exactly.
+        // `<p>body</p>` — `render_paragraph`'s opener + the settled escaped body. A
+        // PENDING trailing `*` is hidden until the next byte decides it (see
+        // `LiveTail`), unless this parser's end is not live.
         let pending = len - cache.settled;
+        if pending > 0 {
+            self.live_speculated.set(true);
+        }
         let mut html = String::with_capacity(cache.body.len() + pending + 24);
         html.push_str("<p");
         // Mirrors `RenderOpts::dir()` (static — independent of content).
@@ -4200,7 +4259,7 @@ impl StreamParser {
             html.push_str(" dir=\"auto\"");
         }
         html.push('>');
-        if pending == 0 {
+        if pending == 0 || self.live_end {
             // CommonMark: trailing whitespace at end of the final line is stripped
             // (mirrors `render_paragraph`'s in-place trim of the rendered inner).
             let keep = cache.body.trim_end_matches([' ', '\t', '\n', '\r']).len();
@@ -4368,8 +4427,10 @@ impl StreamParser {
                     let cells = split_table_cells(line_str);
                     let mut raw_partial = String::with_capacity(line_str.len() + 16);
                     raw_partial.push_str("<tr>\n");
+                    let open_cell = open_cell_index(line_str);
                     let mut row: Vec<TableCell> = Vec::new();
                     for i in 0..cache.ncol {
+                        opts.live_tail.set(self.live_tail(i == open_cell));
                         let cell = push_table_cell(
                             "td",
                             cells.get(i).map(String::as_str).unwrap_or(""),
@@ -4590,6 +4651,8 @@ impl StreamParser {
             #[cfg(feature = "perf_counters")]
             crate::perf::add_scan(content_len - p.cell_cut);
             let mut active = String::new();
+            // The only cell of the table that is still being typed.
+            opts.live_tail.set(self.live_tail(true));
             let boundary_rel =
                 render_inline_boundary(&p.cellbuf[p.cell_cut..content_len], opts, &mut active);
             let new_cut = p.cell_cut + boundary_rel;
@@ -4619,6 +4682,7 @@ impl StreamParser {
             // The open cell's own line terminator — `push_table_cell` supplies
             // it for every other cell; this one is assembled by hand.
             out.push_str("</td>\n");
+            opts.live_tail.set(LiveTail::No);
             for i in p.ncells + 1..cache.ncol {
                 push_table_cell("td", "", cache.aligns.get(i), opts, out);
             }
@@ -4738,11 +4802,16 @@ impl StreamParser {
         // see the same committed state.
         let partial = &bytes[cache.lines_upto..end];
         let mut partial_pushed = 0usize;
+        // Trailing whitespace on a line of its own is a blank line so far, which would
+        // settle the paragraph. A bare marker is not: what follows it decides.
+        let mut ends_blank = false;
         if !partial.is_empty() {
             if partial.contains(&b'\r') {
                 return None;
             }
             if let Some(stripped) = strip_blockquote_marker(partial) {
+                ends_blank = !stripped.is_empty()
+                    && stripped.iter().all(|&b| matches!(b, b' ' | b'\t'));
                 // A leading `>` with only whitespace after it is the prefix of
                 // a maybe-blank inner line — stay safe and render with what we
                 // have committed so far.
@@ -4763,6 +4832,7 @@ impl StreamParser {
                 // All-whitespace so far — could still become a `>` marker line
                 // (or a blank line that ends the quote). No visible content
                 // either way: render with what we have committed so far.
+                ends_blank = true;
             } else if cache.inner_buffer.is_empty()
                 || would_start_other_block(partial, 0, opts.scan_ctx())
             {
@@ -4795,6 +4865,7 @@ impl StreamParser {
         // instead of speculating, diverging from the one-shot render. The trim only
         // touches the very end (never the settled prefix), so the commit boundary
         // and footnote occurrence advance are unchanged.
+        opts.live_tail.set(self.live_tail(!ends_blank));
         let active_slice = trim_trailing_newlines(&cache.inner_buffer[cache.inner_cut..]);
         let mut active_html = String::new();
         let boundary_rel = render_inline_para_boundary(active_slice, &opts, &mut active_html);
@@ -4872,7 +4943,8 @@ impl StreamParser {
         // has content — captured from the just-assembled bytes so it is
         // byte-identical to the wrapper's last `<p>…</p>`. Built before the
         // wrapper close / opener-backout so the slice is exactly the open paragraph.
-        let open_para_html: Option<String> = if opts.block_data && html.len() > body_content_start {
+        let para_empty = cache.inner_buffer.is_empty();
+        let open_para_html: Option<String> = if opts.block_data && !para_empty {
             let mut p = String::with_capacity(html.len() - body_p_start + 4);
             p.push_str(&html[body_p_start..]);
             p.push_str("</p>");
@@ -4880,8 +4952,9 @@ impl StreamParser {
         } else {
             None
         };
-        if html.len() == body_content_start {
-            // Empty current paragraph → back out the `<p>` opener (matches
+        if para_empty {
+            // Empty current paragraph (no source text; a paragraph whose text is all
+            // hidden for now keeps its element) → back out the `<p>` opener (matches
             // the full renderer, which emits no body sub-block for an empty
             // inner — true whether or not closed paragraphs precede it).
             html.truncate(body_p_start);
@@ -4963,7 +5036,9 @@ impl StreamParser {
         // Feed the delta to the recursive parser (it owns the partial-trailing-line
         // speculation, giving mid-stream parity). Empty delta still re-renders the
         // open inner tail.
+        cache.inner.set_live_end(self.live_end && quote_end_is_live(&bytes[new_fed..end]));
         cache.inner.append(&delta);
+        self.note_nested_speculation(&cache.inner);
         cache.fed_outer = new_fed;
         cache.mid_line = mid_line;
         cache.last_fed = last_fed;
@@ -5113,7 +5188,9 @@ impl StreamParser {
                         if markers > cache.open_depth {
                             return false;
                         }
-                        return true;
+                        // Whitespace beyond the markers' own is a blank line so far,
+                        // which settles the paragraph (see `LiveTail`).
+                        return region.iter().enumerate().all(|(i, &b)| (b == b'>') == (i % 2 == 0));
                     }
                     Some(rel) => {
                         let cb = region[rel];
@@ -5138,6 +5215,9 @@ impl StreamParser {
                         }
                         if cache.open_depth >= 1 {
                             // Settle the now-shallower deepest level: fold it once.
+                            // Nothing more is typed into it.
+                            cache.open.set_live_end(false);
+                            cache.open.refresh_live_end();
                             let body = dq_collect(&cache.open);
                             if body.is_empty() {
                                 return false;
@@ -5344,6 +5424,7 @@ impl StreamParser {
             &mut last_fed,
             self.gfm_footnotes,
         )?;
+        inner.set_live_end(self.live_end && quote_end_is_live(&bytes[fed_outer..end]));
         inner.append(&delta);
 
         Some(ContainerBlockCache {
@@ -5416,10 +5497,13 @@ impl StreamParser {
         // unconditionally).
         let twin = if ends_blank { &mut cache.settled } else { &mut cache.open };
         let parser = twin.parser.get_or_insert_with(|| self.make_component_parser(!ends_blank));
+        parser.set_live_end(self.live_end && !ends_blank);
         if feed_to > twin.fed {
             parser.append(&self.buffer[twin.fed..feed_to]);
             twin.fed = feed_to;
         }
+        parser.refresh_live_end();
+        self.note_nested_speculation(parser);
         let html = assemble_wrapped_body(&mut twin.body, false, parser, &cache.wrapper_close);
         let block = Block {
             id: cache.id,
@@ -5543,6 +5627,7 @@ impl StreamParser {
             cache.fn_nums.extend(&self.buffer, trim_target, &self.committed_footnotes);
         }
         let opts = self.build_inline_opts(&cache.fn_nums);
+        opts.live_tail.set(self.live_tail(true));
         // Same settle-then-commit scheme as the paragraph cache.
         let mut active = String::new();
         let boundary_rel =
@@ -5715,7 +5800,7 @@ impl StreamParser {
         // abuts EOF (`raw.range.end == buffer.len()` fails), which the full path
         // also renders settled. A wrong value would mis-render an incomplete
         // `[x](` / `` `code `` / `$math` at the very end of the open item.
-        let open_tail = self.force_open_tail || {
+        let ends_in_text = {
             let last_line_start =
                 bytes[..end].iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
             // The dangling partial when there is one, else the last complete
@@ -5732,6 +5817,9 @@ impl StreamParser {
             };
             probe.iter().any(|&b| !matches!(b, b' ' | b'\t' | b'\n'))
         };
+        let open_tail = self.force_open_tail || ends_in_text;
+        // Turned on below for the last item only.
+        let live = self.live_tail(ends_in_text);
         let block_data = self.block_data;
 
         // The open list's OWN items may carry the first reference to a footnote
@@ -5951,6 +6039,7 @@ impl StreamParser {
                 &cache.fn_occ,
                 &mut partial_over,
             )?;
+            opts.live_tail.set(live);
             fold_item_body(
                 partial,
                 cache.lines_upto,
@@ -5967,7 +6056,7 @@ impl StreamParser {
             // fed (armed once the body outgrows the fold), settle the item's own
             // §5.3 looseness, then render the open region — via the stream in
             // O(new bytes) when armed, else the one-shot fold.
-            self.update_open_item_stream(&mut cache, end);
+            self.update_open_item_stream(&mut cache, end, live);
             if !cache.loose && cache.item_blank {
                 let directly = match cache.open_stream.as_mut() {
                     Some(st) => open_item_gap_blank(st),
@@ -5991,10 +6080,12 @@ impl StreamParser {
                     .open_stream
                     .as_mut()
                     .is_some_and(|st| !open_item_ot_sensitive(st, cache.loose));
+            opts.live_tail.set(live);
             let assembled = can_stream
                 && match cache.open_stream.as_mut() {
                     Some(st) => {
                         assemble_open_item(st, cache.loose, &opts, &mut partial_html);
+                        self.note_nested_speculation(&st.inner);
                         true
                     }
                     None => false,
@@ -6069,7 +6160,7 @@ impl StreamParser {
     /// outgrown the per-append fold, and feed the newly-arrived body delta.
     /// Any condition the stream can't reproduce byte-for-byte (lazy line, arm
     /// failure) disables it for the rest of this item — the fold owns it then.
-    fn update_open_item_stream(&self, cache: &mut ListCache, end: usize) {
+    fn update_open_item_stream(&self, cache: &mut ListCache, end: usize, live: LiveTail) {
         // The nested `ListItemData`/`items` channel isn't fed by the stream —
         // let the fold own block_data lists (correct, just not O(new bytes)).
         if cache.stream_disabled || self.block_data {
@@ -6097,9 +6188,12 @@ impl StreamParser {
                 cache.stream_disabled = true;
                 return;
             }
+            st.inner.set_live_end(live.is_live());
             if feed_open_item(st, self.buffer.as_bytes(), end).is_none() {
                 cache.open_stream = None;
                 cache.stream_disabled = true;
+            } else {
+                st.inner.refresh_live_end();
             }
             return;
         }
@@ -6111,7 +6205,11 @@ impl StreamParser {
             return;
         }
         match self.arm_open_item_stream(cache, end) {
-            Some(st) => cache.open_stream = Some(st),
+            Some(mut st) => {
+                st.inner.set_live_end(live.is_live());
+                st.inner.refresh_live_end();
+                cache.open_stream = Some(st);
+            }
             None => cache.stream_disabled = true,
         }
     }
@@ -6367,6 +6465,13 @@ fn strip_container_delta(
         *last_fed = Some(b);
     }
     Some((delta, pos))
+}
+
+/// Given what [`strip_container_delta`] left unfed at the end of a quote, is the text
+/// before it still being typed? Not if a line holds nothing but whitespace so far,
+/// with or without its marker: that is a blank line. A bare marker says nothing yet.
+fn quote_end_is_live(unfed: &[u8]) -> bool {
+    unfed.is_empty() || (unfed.contains(&b'>') && !unfed.contains(&b'\t'))
 }
 
 /// Assemble a [`ContainerBlockCache`]'s active-block HTML: wrapper opener, the
@@ -7368,6 +7473,8 @@ fn feed_open_item(st: &mut OpenItemStream, bytes: &[u8], end: usize) -> Option<(
 }
 
 /// Can this open item's render differ between the two `open_tail` variants?
+/// (Emphasis is not part of this: it is speculated only at the very end of the text,
+/// see [`LiveTail`], and [`StreamParser::set_live_end`] switches that off.)
 /// Every `opts.open_tail` branch in inline.rs needs a trigger byte to fire
 /// (`` ` `` code span, `$` math, `\(`/`\[` math, `[` link, `<` raw-HTML/autolink
 /// tail suppression), and only blocks the
@@ -7485,7 +7592,9 @@ fn assemble_open_item(
 
     // The trailing (growing) tight paragraph: rendered via a settled-prefix cut
     // (`render_inline_boundary`), so a plain prose body is O(new bytes).
+    let live = opts.live_tail.replace(LiveTail::No);
     let mut push_tail_para = |b: &Block, out: &mut String| {
+        opts.live_tail.set(live); // for the last block only
         if *para_start != b.start {
             *para_start = b.start;
             *para_cut = b.start;
@@ -7688,7 +7797,7 @@ fn build_raw_tag_tail_cache(buffer: &str, start: usize, id: u64) -> Option<RawTa
 /// (it could open and later pair), and any other byte (newline, construct/entity
 /// opener, non-ASCII). A `*` run abutting the slice end (`to`) is left PENDING:
 /// its length and flanking are undecided until the next append, so `to - settled`
-/// (0 or 1 byte) is the pending suffix the caller renders literally.
+/// (0 or 1 byte) is the pending suffix the caller keeps out of the settled body.
 fn mod3_body_scan(bytes: &[u8], from: usize, to: usize) -> Option<usize> {
     let mut i = from;
     while i < to {

@@ -17,7 +17,7 @@
 
 use crate::cjk;
 use crate::entities::decode_entity;
-use crate::render::{push_fnref_suffix, push_tagfiltered, HtmlPolicy, RenderOpts};
+use crate::render::{push_fnref_suffix, push_tagfiltered, HtmlPolicy, LiveTail, RenderOpts};
 use crate::url::{
     escape_attr, escape_html, sanitize_attrs, sanitize_image_url, sanitize_raw_html_attrs,
     sanitize_url,
@@ -380,6 +380,7 @@ enum Pass {
 fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pass) -> usize {
     let track = matches!(pass, Pass::Track | Pass::TrackPastDollar);
     let open_tail = opts.open_tail && pass != Pass::Settled;
+    let live = opts.live_tail.get().is_live() && pass != Pass::Settled;
     // Deterministic complexity probe (feature `perf_counters` only; compiled out
     // of every real build). Every byte entering the inline renderer is counted —
     // an incremental cache that stays armed but re-renders a growing region on
@@ -724,7 +725,18 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 for _ in 0..len {
                     out.push(class as char);
                 }
-                deli_stack.push(Delim { at: written_at, in_at: pos, class, len, can_open, can_close });
+                deli_stack.push(Delim {
+                    at: written_at,
+                    in_at: pos,
+                    class,
+                    len,
+                    can_open,
+                    can_close,
+                    speculable: live && can_open && opener_reads_as_emphasis(bytes, pos, len),
+                    undecided: live && pos + len == bytes.len() && len <= 3,
+                    // A `_` within a word never opens.
+                    may_open: b != b'_' || !prev_char(input, pos).is_some_and(char::is_alphanumeric),
+                });
                 pos += len;
             }
             b' ' if pos + 1 < bytes.len() && bytes[pos + 1] == b' ' && trailing_spaces_before_nl(bytes, pos) => {
@@ -817,7 +829,9 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
     }
 
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    resolve_delimiters(out, &mut deli_stack, if track { Some(&mut pairs) } else { None });
+    if resolve_delimiters(out, &mut deli_stack, if track { Some(&mut pairs) } else { None }, live) {
+        opts.live_speculated.set(true);
+    }
 
     if track {
         compute_cut(&candidates, unstable, &deli_stack, &pairs)
@@ -2751,7 +2765,7 @@ fn speculative_link_tail(
             if text_has_nested_link(bytes, label.clone(), opts, ahead) {
                 return None;
             }
-            Some(write_pending_anchor(bytes, &label, opts, out))
+            Some(write_pending_anchor(bytes, &label, opts, opts.live_tail.get(), out))
         }
         BracketScan::Closed(text_range, after_text) => {
             // §6.6: a complete nested link inside the label disqualifies this
@@ -2767,7 +2781,7 @@ fn speculative_link_tail(
                     if !dest_streams_to_eof(bytes, after_text + 1) {
                         return None;
                     }
-                    Some(write_pending_anchor(bytes, &text_range, opts, out))
+                    Some(write_pending_anchor(bytes, &text_range, opts, LiveTail::No, out))
                 }
                 // REF phase: `[label][re` — keep the pending anchor while the
                 // ref name streams. A closed ref (`[t][r]`, `[t][]`) or a
@@ -2777,7 +2791,7 @@ fn speculative_link_tail(
                     BracketScan::OpenAtEof
                         if speculable_label(bytes, &text_range, opts) =>
                     {
-                        Some(write_pending_anchor(bytes, &text_range, opts, out))
+                        Some(write_pending_anchor(bytes, &text_range, opts, LiveTail::No, out))
                     }
                     _ => None,
                 },
@@ -2789,7 +2803,7 @@ fn speculative_link_tail(
                     if !speculable_label(bytes, &text_range, opts) {
                         return None;
                     }
-                    Some(write_pending_anchor(bytes, &text_range, opts, out))
+                    Some(write_pending_anchor(bytes, &text_range, opts, LiveTail::No, out))
                 }
                 // `]` followed by anything else: shortcut-ref semantics,
                 // settled — resolve or literal-downgrade via `try_link`.
@@ -2879,6 +2893,7 @@ fn write_pending_anchor(
     bytes: &[u8],
     text_range: &core::ops::Range<usize>,
     opts: &RenderOpts,
+    label_live: LiveTail,
     out: &mut String,
 ) -> usize {
     out.push_str("<a data-brook-pending=\"\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">");
@@ -2891,6 +2906,9 @@ fn write_pending_anchor(
     let mut inner_opts = opts.clone();
     inner_opts.in_link = true;
     inner_opts.open_tail = false;
+    // Emphasis is the exception while the label itself is still arriving:
+    // `[**Term` is as common as `**Term`.
+    inner_opts.live_tail.set(label_live);
     render_inline(text, &inner_opts, out);
     out.push_str("</a>");
     bytes.len()
@@ -3455,6 +3473,38 @@ struct Delim {
     len: usize,
     can_open: bool,
     can_close: bool,
+    /// Live tail only (see [`crate::render::LiveTail`]): may this run, if nothing
+    /// closes it, be shown as if it were closed at the end of the text?
+    speculable: bool,
+    /// Live tail only: the run ends the text, so the next character decides how long
+    /// it is and whether it opens, closes, or is plain text.
+    undecided: bool,
+    /// Whether some next character could make an undecided run open.
+    may_open: bool,
+}
+
+/// Does the run at `pos` look like the start of emphasis, rather than one of the
+/// other things people write asterisks and tildes for? Asked only of runs that
+/// CommonMark lets open, and only while nothing has closed them.
+///
+/// Products and powers (`5*3`, `2**10`) follow a letter or digit; wildcards follow a
+/// `/` or come before one (`src/*`, `**/*.js`) or before an extension (`*.ts`). A
+/// bold `**.env**` is far more common than a `**.` wildcard, so that one passes.
+///
+/// Looks only at the bytes around the run, so the answer does not depend on where a
+/// cached prefix was cut off.
+fn opener_reads_as_emphasis(bytes: &[u8], pos: usize, len: usize) -> bool {
+    let after_word =
+        pos > 0 && (bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'/');
+    let right_len = if bytes[pos] == b'~' { len == 2 } else { len <= 3 };
+    if after_word || !right_len {
+        return false;
+    }
+    match bytes.get(pos + len) {
+        None | Some(b'/' | b',' | b';' | b')' | b']' | b'}' | b'=' | b'|') => false,
+        Some(b'.' | b'-' | b':' | b'>' | b'?') => len > 1,
+        Some(_) => true,
+    }
 }
 
 struct DelimRun {
@@ -3528,7 +3578,15 @@ fn is_unicode_punct(c: char) -> bool {
 /// `out`. When `pairs` is `Some`, also records each pairing as an input-position
 /// span `(opener_run_start, closer_run_start)` — the streaming boundary
 /// computation uses these to avoid cutting inside a resolved emphasis span.
-fn resolve_delimiters(out: &mut String, stack: &mut Vec<Delim>, mut pairs: Option<&mut Vec<(usize, usize)>>) {
+///
+/// With `live`, openers left without a closer are then closed at the end of the text
+/// (see [`close_at_text_end`]). Returns whether that changed the output.
+fn resolve_delimiters(
+    out: &mut String,
+    stack: &mut [Delim],
+    mut pairs: Option<&mut Vec<(usize, usize)>>,
+    live: bool,
+) -> bool {
     let mut edits: Vec<Edit> = Vec::new();
 
     let n = stack.len();
@@ -3563,6 +3621,11 @@ fn resolve_delimiters(out: &mut String, stack: &mut Vec<Delim>, mut pairs: Optio
     }
     let mut i = 0;
     while i < n {
+        // `**bold*`: the closer is still arriving. Pairing what is there would show
+        // `*<em>bold</em>` for one frame.
+        if stack[i].undecided && is_partial_closer(stack) {
+            break;
+        }
         if !stack[i].can_close {
             i += 1;
             continue;
@@ -3646,6 +3709,8 @@ fn resolve_delimiters(out: &mut String, stack: &mut Vec<Delim>, mut pairs: Optio
         }
     }
 
+    let speculated = live && close_at_text_end(out, stack, &mut edits);
+
     // Apply the edits by rebuilding `out` in ONE forward pass: sorted
     // ascending by `at` (stable — the merge sort keeps insertion order on
     // ties, though the edits carve disjoint ranges out of distinct delimiter
@@ -3667,6 +3732,72 @@ fn resolve_delimiters(out: &mut String, stack: &mut Vec<Delim>, mut pairs: Optio
         rebuilt.push_str(&out[cursor..]);
         *out = rebuilt;
     }
+    speculated
+}
+
+/// Is the last run, which the end of the text cuts off, only part of the closer that
+/// the innermost open emphasis of its kind waits for? It is if it stops in the middle
+/// of an opener: `*` after `**bold`, but not after `**bold *text`, where it closes
+/// the inner one.
+fn is_partial_closer(stack: &[Delim]) -> bool {
+    let Some((run, before)) = stack.split_last() else { return false };
+    let mut wanted = 0;
+    for opener in before.iter().rev() {
+        if opener.len == 0 || !opener.can_open || opener.class != run.class {
+            continue;
+        }
+        if !opener.speculable {
+            return false;
+        }
+        wanted += opener.len;
+        if wanted >= run.len {
+            return wanted > run.len;
+        }
+    }
+    false
+}
+
+/// The live-tail half of [`resolve_delimiters`]: show emphasis that is still being
+/// typed as if it were closed at the end of the text, and hide a run at the very end
+/// until the next character decides it. Returns whether there was anything to do.
+///
+/// At most one opener per class and tag is closed, the innermost. That is the one a
+/// closer would pair with, and it bounds the nesting that `*a *a *a …` can produce.
+fn close_at_text_end(out: &str, stack: &[Delim], edits: &mut Vec<Edit>) -> bool {
+    let Some(last) = stack.last() else { return false };
+    let waiting = |class| stack.iter().any(|d| d.class == class && d.can_open && d.len > 0);
+    let hide = last.undecided && last.len > 0 && (last.may_open || waiting(last.class));
+
+    // The closers go before trailing whitespace, which the end of a block drops.
+    let text = if hide { &out[..last.at] } else { out };
+    let end = text.trim_end_matches([' ', '\t', '\n', '\r']).len();
+
+    const EM: u8 = 1;
+    const STRONG: u8 = 2;
+    let mut seen = [0u8; 3];
+    let before = edits.len();
+    for d in stack.iter().rev().filter(|d| d.speculable && d.len > 0) {
+        let (class, tags, open, close) = match (d.class, d.len) {
+            (b'~', 2) => (2, STRONG, "<del>", "</del>"),
+            (b'~', _) => continue,
+            (c, 1) => (usize::from(c == b'_'), EM, "<em>", "</em>"),
+            (c, 2) => (usize::from(c == b'_'), STRONG, "<strong>", "</strong>"),
+            (c, _) => {
+                (usize::from(c == b'_'), EM | STRONG, "<em><strong>", "</strong></em>")
+            }
+        };
+        if seen[class] & tags != 0 {
+            continue;
+        }
+        seen[class] |= tags;
+        edits.push(Edit { at: d.at, delete: d.len, insert: open });
+        edits.push(Edit { at: end, delete: 0, insert: close });
+    }
+    // After the closers: they may sit at the same offset, and ties keep this order.
+    if hide {
+        edits.push(Edit { at: last.at, delete: last.len, insert: "" });
+    }
+    edits.len() > before
 }
 
 struct Edit {
