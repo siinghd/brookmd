@@ -356,7 +356,7 @@ for (const file of ["asset-urls.standalone.js", "asset-urls.standalone.d.ts"]) r
       queue.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), spec)));
     }
   }
-  for (const lazy of ["worker-fallback.js", "in-process-worker.js", "embedded.js", "wasm/brook_md_core.js"]) {
+  for (const lazy of ["reveal.js", "worker-fallback.js", "in-process-worker.js", "embedded.js", "wasm/brook_md_core.js"]) {
     assert(!seen.has(lazy), `a main entry statically imports ${lazy}`);
   }
   // Nor may the fallback reach Node builtins (brookmd/server does): webpack refuses

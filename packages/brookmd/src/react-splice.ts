@@ -12,7 +12,7 @@ import type { Block } from "./types-core";
  * server branch is inert either way, because the markup it renders is already
  * the block's full html.
  */
-const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+export const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
  * Let a layout effect own an element's children so an OPEN block's patch is

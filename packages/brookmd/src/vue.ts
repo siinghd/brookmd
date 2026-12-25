@@ -124,6 +124,7 @@ const MOUNT_PROPS = {
   },
   batch: { type: Boolean, default: undefined },
   morphOpenBlocks: { type: Boolean, default: undefined },
+  reveal: { type: Boolean, default: undefined },
   decorators: { type: Array as PropType<Decorator[]>, default: undefined },
   urlTransform: { type: Function as PropType<UrlTransform>, default: undefined },
   className: { type: String, default: undefined },

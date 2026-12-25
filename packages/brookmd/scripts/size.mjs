@@ -73,6 +73,7 @@ export async function sizes() {
   out["worker file"] = measure(await upFront("worker.js"));
   out["WASM parser"] = measure(readFileSync(path.join(root, "dist/wasm/brook_md_core_bg.wasm")));
   out["event-stream decoder, on demand"] = measure(await upFront("sse.js"));
+  out["`reveal` animation, on demand"] = measure(await upFront("reveal.js"));
   // The files of the embedded copy, compressed one by one, as they are requested.
   const embedded = [];
   for (const file of ["worker-fallback.js", "embedded.js", "wasm/brook_md_core_inline.js"]) embedded.push(measure(await upFront(file)));

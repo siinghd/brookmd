@@ -178,6 +178,8 @@ jobs:
         run: node web/url-policy.smoke.mjs
       - name: Enhancer smoke (code buttons, line numbers, link confirmation)
         run: node web/enhance.smoke.mjs
+      - name: Reveal smoke (text fades in once, and settled markup is unchanged)
+        run: node web/reveal.smoke.mjs
       - name: Consumer smoke (packed tarball on React 18 + 19, react-server condition, Vite output)
         # The only place the server entry is loaded the way React Server
         # Components load it: `--conditions=react-server`, where React has no

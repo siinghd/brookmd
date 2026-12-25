@@ -70,6 +70,7 @@ const MOUNT_ATTRS = [
   "streaming-highlight",
   "batch",
   "morph-open-blocks",
+  "reveal",
 ];
 
 /** `streaming-highlight` is tri-state like the rest, plus the two mode names. */
@@ -435,6 +436,7 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
         streamingHighlight: parseStreamingHighlight(this.getAttribute("streaming-highlight")),
         batch: parseTriBool(this.getAttribute("batch")),
         morphOpenBlocks: parseTriBool(this.getAttribute("morph-open-blocks")),
+        reveal: parseTriBool(this.getAttribute("reveal")),
       });
     }
 

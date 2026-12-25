@@ -5,19 +5,22 @@
  * `brookmd/server` is React-free: it imports no framework, so it works with no
  * `react` installed. The React server component lives in `brookmd/server/react`.
  *
- * `renderToString` and `parseToBlocks` have no `urlTransform`, so the browser fetches
- * every image the text names. For model or user text, send a Content-Security-Policy
- * with an `img-src`, or render `<BrookMarkdownStatic urlTransform={createUrlPolicy()}>`.
+ * The browser fetches every image the text names. For model or user text, pass
+ * `urlTransform` (since 0.32.0; `parseToBlocks` has none) and send a
+ * Content-Security-Policy with an `img-src`.
  */
-import { initBrook, initBrookSync, isBrookReady, parseToBlocks, renderToString } from "brookmd/server";
+import { createUrlPolicy, initBrook, initBrookSync, isBrookReady, parseToBlocks, renderToString } from "brookmd/server";
 import type { Block, ParserConfig } from "brookmd/types";
 
 const CONFIG: ParserConfig = { softBreaks: true, gfmMath: true, blockData: true };
 
+/** Images from your own origin only. `baseUrl` is the page, which a server cannot know. */
+const urlTransform = createUrlPolicy({ baseUrl: "https://app.example.com/" });
+
 /** Node: `initBrook()` reads the package's co-located .wasm off disk. Idempotent. */
 export async function renderMarkdown(md: string): Promise<string> {
   await initBrook();
-  return renderToString(md, { config: CONFIG });
+  return renderToString(md, { config: CONFIG, urlTransform });
 }
 
 /** Edge / no filesystem: supply the bytes yourself, once at cold start. */

@@ -2,6 +2,8 @@ import type { BrookClient } from "./client";
 import { highlightDeferred, type DeferredHighlight } from "./hi-defer";
 import { createInc, incHighlight, incSeed, type IncState } from "./hi-inc";
 import { morph } from "./morph";
+import type { Reveal } from "./reveal";
+import { loadReveal } from "./reveal-load";
 import { incView, newIncCode, paintIncCode, spliceHtml, spliceKeep, type IncCode, type TailMode } from "./splice";
 import type { Align, Block, BlockComponentProps, BlockKindTag, ContainerData, Decorator, LinkClickInfo, ListData, RenderMetricsHook, TableData, UrlTransform } from "./types-core";
 import { blockProps, extractLang } from "./block-props";
@@ -114,6 +116,16 @@ export interface MountOptions {
    * equivalent to the rebuilt one. */
   morphOpenBlocks?: boolean;
   /**
+   * Fade new text in as it streams. Off by default.
+   *
+   * Uses the CSS Custom Highlight API, so the document itself is not changed. Text
+   * that was already shown never fades again, and neither does a document that
+   * arrives whole. Code, math and diagrams appear as they do without it. Where the
+   * browser has no Custom Highlight API, or the user prefers reduced motion, text
+   * just appears.
+   */
+  reveal?: boolean;
+  /**
    * Wrap or replace matched inline **text** while streaming (parity with the
    * React `decorators` prop). Each {@link Decorator} runs POST-render over the
    * block's real TEXT nodes via a `TreeWalker` (after `innerHTML`), once per
@@ -194,6 +206,7 @@ const MOUNT_OPTIONS = {
   streamingHighlight: true,
   batch: true,
   morphOpenBlocks: true,
+  reveal: true,
   decorators: true,
   urlTransform: true,
   onLinkClick: true,
@@ -504,6 +517,7 @@ export function mountBrookMarkdown(
   // the generic `<div class="brook-block…">innerHTML=html` path (no override, no
   // dedicated renderer). Read immediately after the render to tag the mount.
   let lastRenderGeneric = false;
+  let reveal: Reveal | null = null;
 
   function sync(): void {
     if (dead) return;
@@ -790,6 +804,7 @@ export function mountBrookMarkdown(
     if (w !== nextOrder.length) nextOrder.length = w;
     order = nextOrder;
     reconcileChildren();
+    reveal?.sync(root);
   }
 
   // Fire the render-churn probe for one actual node build/rebuild. `mb` carries
@@ -1502,6 +1517,17 @@ export function mountBrookMarkdown(
   // Initial render from whatever is already in the snapshot.
   sync();
 
+  if (options.reveal) {
+    loadReveal()?.then(
+      (createReveal) => {
+        if (dead) return;
+        reveal = createReveal(client);
+        reveal.sync(root);
+      },
+      () => {}, // the file could not be loaded: text just appears
+    );
+  }
+
   return {
     destroy() {
       if (dead) return;
@@ -1511,6 +1537,7 @@ export function mountBrookMarkdown(
         frame = 0;
       }
       unsubscribe();
+      reveal?.destroy();
       if (linkClickListener) root.removeEventListener("click", linkClickListener);
       // Abandon any code block still tokenizing — its node is going away.
       for (const mb of mounted.values()) {

@@ -68,6 +68,7 @@ worker/stream lifecycle.
 | `streamingHighlight` | `"wavefront"` | `true` \| `"wavefront"` \| `"eager"` \| `false`. |
 | `batch` | `true` | One DOM write per `requestAnimationFrame`. |
 | `morphOpenBlocks` | `false` | Morph a growing generic block's subtree in place, so only changed parts repaint and focus/selection in the tail survives. |
+| `reveal` | `false` | **Since 0.32.0.** Fade new text in as it streams. Same as the React prop; `reveal` is also the attribute on the element. |
 | `decorators`, `urlTransform` | — | Parity with the React props. |
 | `onLinkClick` | — | **Since 0.30.0.** `(event: MouseEvent, link: LinkClickInfo) => void`. One listener on the root, removed by `handle.destroy()`. |
 | `className`, `id`, `role`, `ariaLive`, `ariaAtomic` | — | Set on the root. |
@@ -104,7 +105,7 @@ default-on flag.
 | Lists | `component-tags`, `allow-schemes` |
 | Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html`, `cjk-friendly` (**since 0.31.0**) |
 | Text | `footnote-id-prefix` (**since 0.31.0**) |
-| Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
+| Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks`, `reveal` (**since 0.32.0**) |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
 `drop-html-tags` or `block-data`; drive those with a caller-owned client.
