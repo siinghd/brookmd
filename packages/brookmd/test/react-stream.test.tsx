@@ -3,6 +3,7 @@ import { GlobalWindow } from "happy-dom";
 import { createElement, act } from "react";
 import type { FromWorker, ToWorker, WorkerLike } from "../src/types";
 import { BrookClient, BrookPool } from "../src/client";
+import { __resetWarnOnce } from "../src/warn";
 import { BrookMarkdown, useBrookStream, useBrookMarkdownString } from "../src/react";
 
 // Synchronous fake worker (same shape as the other suites).
@@ -118,6 +119,9 @@ test("useBrookStream destroys its owned client on unmount, and only then", async
   expect(destroySpy).not.toHaveBeenCalled(); // alive while mounted
   await act(async () => {
     root.unmount();
+    // The teardown is one macrotask late on purpose, so StrictMode's simulated
+    // unmount can cancel it.
+    await tick();
   });
   expect(destroySpy).toHaveBeenCalledTimes(1); // destroyed exactly once, on unmount
 });
@@ -435,5 +439,220 @@ test("useBrookMarkdownString: omitting `streaming` leaves it open; `streaming:fa
     });
   } finally {
     finalizeSpy.mockRestore();
+  }
+});
+
+// --------------------------------------------------------------------------
+// Single-use sources: every chunk exactly once, whatever React does to effects.
+// --------------------------------------------------------------------------
+
+/** Text appended to each client, and how often each was finalized / destroyed. */
+function recordClients() {
+  const text = new Map<BrookClient, string>();
+  const log: string[] = [];
+  const proto = BrookClient.prototype;
+  const original = { append: proto.append, finalize: proto.finalize, destroy: proto.destroy, reset: proto.reset };
+  proto.append = function (this: BrookClient, chunk: string) {
+    text.set(this, (text.get(this) ?? "") + chunk);
+    if (chunk) log.push(`append:${chunk}`);
+    return original.append.call(this, chunk);
+  };
+  for (const name of ["finalize", "destroy", "reset"] as const) {
+    proto[name] = function (this: BrookClient) {
+      log.push(name);
+      return original[name].call(this);
+    };
+  }
+  return { log, text, restore: () => void Object.assign(proto, original) };
+}
+
+/** A source whose chunks are pushed by the test. */
+function manualSource() {
+  const queue: string[] = [];
+  let wake: (() => void) | null = null;
+  let ended = false;
+  let failure: Error | null = null;
+  async function* gen() {
+    for (;;) {
+      while (queue.length > 0) yield queue.shift()!;
+      if (failure) throw failure;
+      if (ended) return;
+      await new Promise<void>((resolve) => (wake = resolve));
+    }
+  }
+  const poke = () => {
+    wake?.();
+    wake = null;
+  };
+  return {
+    stream: gen(),
+    push: (chunk: string) => (queue.push(chunk), poke()),
+    end: () => ((ended = true), poke()),
+    fail: (e: Error) => ((failure = e), poke()),
+  };
+}
+
+const settle = () =>
+  act(async () => {
+    await tick();
+    await tick();
+  });
+
+/** Unmount and let the one-macrotask teardown run, so it cannot leak into the next test. */
+const unmount = (root: { unmount(): void }) =>
+  act(async () => {
+    root.unmount();
+    await tick();
+  });
+
+test("StrictMode reads an async generator once: every chunk, one finalize", async () => {
+  const { StrictMode } = await import("react");
+  const rec = recordClients();
+  try {
+    async function* gen() {
+      yield "# Title\n\n";
+      await tick();
+      yield "one ";
+      await tick();
+      yield "two";
+    }
+    const { root } = await mount(createElement(StrictMode, null, createElement(BrookMarkdown, { stream: gen() })));
+    await settle();
+    await settle();
+    expect(rec.log).toEqual(["append:# Title\n\n", "append:one ", "append:two", "finalize"]);
+    await unmount(root);
+    expect(rec.log.filter((l) => l === "destroy").length).toBe(1);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("StrictMode reads a Response once: the whole body, one finalize", async () => {
+  const { StrictMode } = await import("react");
+  const rec = recordClients();
+  try {
+    const stream = new Response("# Title\n\nthe whole body");
+    const { root } = await mount(createElement(StrictMode, null, createElement(BrookMarkdown, { stream })));
+    await settle();
+    expect([...rec.text.values()]).toEqual(["# Title\n\nthe whole body"]);
+    expect(rec.log.filter((l) => l === "finalize").length).toBe(1);
+    await unmount(root);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("swapping `stream` mid-flight resets once and drops the old source's late chunks", async () => {
+  const rec = recordClients();
+  try {
+    const a = manualSource();
+    const b = manualSource();
+    const { root } = await mount(createElement(BrookMarkdown, { stream: a.stream }));
+    a.push("old");
+    await settle();
+    await act(async () => root.render(createElement(BrookMarkdown, { stream: b.stream })));
+    a.push("late");
+    a.end();
+    b.push("new");
+    b.end();
+    await settle();
+    expect(rec.log).toEqual(["append:old", "reset", "append:new", "finalize"]);
+    await unmount(root);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("a real unmount destroys once, and nothing is appended or reported afterwards", async () => {
+  const rec = recordClients();
+  const errors: Error[] = [];
+  try {
+    const src = manualSource();
+    const { root } = await mount(
+      createElement(BrookMarkdown, { stream: src.stream, onStreamError: (e: Error) => errors.push(e) }),
+    );
+    src.push("a");
+    await settle();
+    await unmount(root);
+    src.push("late");
+    src.fail(new Error("late failure"));
+    await settle();
+    expect(rec.log).toEqual(["append:a", "destroy"]);
+    expect(errors).toEqual([]);
+  } finally {
+    rec.restore();
+  }
+});
+
+test("a source that fails right after the unmount is not reported", async () => {
+  const errors: Error[] = [];
+  const src = manualSource();
+  const { root } = await mount(
+    createElement(BrookMarkdown, { stream: src.stream, onStreamError: (e: Error) => errors.push(e) }),
+  );
+  await settle();
+  await act(async () => {
+    root.unmount();
+    src.fail(new Error("racing the teardown timer"));
+    await tick();
+  });
+  await settle();
+  expect(errors).toEqual([]);
+});
+
+// --------------------------------------------------------------------------
+// Errors are never swallowed.
+// --------------------------------------------------------------------------
+
+async function* failing(): AsyncGenerator<string> {
+  yield "partial";
+  throw new Error("connection lost");
+}
+
+test("a rejecting stream with no handler reaches console.error exactly once", async () => {
+  const consoleError = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await mount(createElement(BrookMarkdown, { stream: failing() }));
+    await settle();
+    expect(consoleError.mock.calls.map((c) => (c[0] as Error).message)).toEqual(["connection lost"]);
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
+test("a rejecting stream goes to onStreamError, not the console", async () => {
+  const consoleError = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const got: string[] = [];
+    const onStreamError = (e: Error) => got.push(e.message);
+    await mount(createElement(BrookMarkdown, { stream: failing(), onStreamError }));
+    await settle();
+    expect(got).toEqual(["connection lost"]);
+    expect(consoleError).not.toHaveBeenCalled();
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
+test("dev: a failed or already-read Response warns with the status and never the URL", async () => {
+  __resetWarnOnce();
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const failed = new Response("<h1>nope</h1>", { status: 502 });
+    Object.defineProperty(failed, "url", { value: "https://api.test/?key=SECRET" });
+    await mount(createElement(BrookMarkdown, { stream: failed }));
+    await settle();
+    const used = new Response("x");
+    await used.text();
+    await mount(createElement(BrookMarkdown, { stream: used }));
+    await settle();
+    const messages = warn.mock.calls.map((c) => String(c[0]));
+    expect(messages.length).toBe(2);
+    expect(messages[0]).toContain("502");
+    expect(messages[1]).toContain("already been read");
+    expect(messages.join()).not.toContain("SECRET");
+  } finally {
+    warn.mockRestore();
+    __resetWarnOnce();
   }
 });

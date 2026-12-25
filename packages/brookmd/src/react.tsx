@@ -484,6 +484,30 @@ function BrookMarkdownFromClient({
   );
 }
 
+// Dev-only: a failed or already-read Response pipes without error, so the only
+// symptom is an error page rendered as markdown, or nothing at all. Reports the
+// status and never the URL, which can carry credentials.
+function warnUnusableResponse(stream: object): void {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    if (!("body" in stream)) return;
+    const { ok, status, bodyUsed } = stream as Response;
+    if (ok === false) {
+      warnOnce(
+        `stream-status-${status}`,
+        `brookmd: the \`stream\` Response has status ${status}, and its body will be rendered as ` +
+          `markdown. Check \`response.ok\` before passing it.`,
+      );
+    }
+    if (bodyUsed) {
+      warnOnce(
+        "stream-body-used",
+        "brookmd: the body of the `stream` Response has already been read, so there is nothing " +
+          "left to render. Pass a Response nothing else consumes, or `response.clone()`.",
+      );
+    }
+  }
+}
+
 /**
  * Own a {@link BrookClient} for the lifetime of a component and drive it from a
  * `stream` (a `Response`, `ReadableStream<Uint8Array>`, or
@@ -492,11 +516,15 @@ function BrookMarkdownFromClient({
  * once and destroyed on unmount; a new `stream` identity supersedes the old
  * (the prior pipe is aborted, the parser is reset, the new stream is piped).
  *
- * Caveat (matches the manual `useEffect` form): a single-use stream — a
- * `Response`/`ReadableStream`, or an async generator — can only be consumed
- * once, so React **StrictMode**'s dev-only double-mount may truncate it in
- * development. Production mounts once and is unaffected. If you need dev-exact
- * streaming, drive a caller-owned client manually.
+ * Safe under React **StrictMode**: its dev-only unmount/remount keeps the pipe
+ * that is already running, so a single-use source (a `Response`, a
+ * `ReadableStream`, an async generator) is read once and rendered whole. The
+ * price is that a real unmount tears down one macrotask later.
+ *
+ * Passing `null` aborts the current pipe and keeps what has been rendered.
+ *
+ * Pass `onError` to hear about a source that failed, a parse error, or a
+ * terminal worker failure (`err.fatal` set); defaults to `console.error`.
  */
 export function useBrookStream(
   stream: AsyncIterable<string> | ReadableStream<Uint8Array> | Response | null | undefined,
@@ -507,9 +535,7 @@ export function useBrookStream(
   const onErrorRef = useRef(options?.onError);
   onErrorRef.current = options?.onError;
   // One client per hook instance. (React StrictMode double-invokes this
-  // initializer in DEV, constructing a throwaway second client whose worker
-  // slot isn't reclaimed — a minor dev-only artifact; production runs it once.
-  // The committed client is what's used, and its lifecycle below is correct.)
+  // initializer in DEV; the discarded client never acquires a worker slot.)
   // Coalesce store emits to one notify per frame (rAF) by default — matches the
   // framework-neutral DOM adapter's `batch` default and collapses streaming
   // patch bursts into a single React render per frame (fewer commits under load /
@@ -536,33 +562,55 @@ export function useBrookStream(
         },
       }),
   );
-  // Track the last stream so we reset() only on a genuine source change — never
-  // on a StrictMode replay of the same stream (which would discard its head).
-  const prevStream = useRef<typeof stream>(undefined);
+  // `stream` is the last non-null source, `ac` its pipe (null once aborted by a
+  // null `stream`), `teardown` the pending unmount.
+  const run = useRef<{
+    stream: typeof stream;
+    ac: AbortController | null;
+    teardown: ReturnType<typeof setTimeout> | null;
+  }>({ stream: undefined, ac: null, teardown: null });
 
-  // Own the client's pool attachment. On (re)mount, reattach (StrictMode's
-  // dev double-mount destroys on the simulated unmount, then remounts the SAME
-  // instance — without reattach its patches would be dropped and it'd render
-  // blank); destroy on real unmount.
+  // One effect owns both the client's pool attachment and the pipe, because one
+  // decision covers both: is this cleanup an unmount, or a re-run? React cannot
+  // say, and a consumed source cannot be read again, so cleanup only SCHEDULES
+  // the teardown. StrictMode's remount and a changed `stream` both re-run the
+  // effect synchronously, before the timer, and cancel it.
   useEffect(() => {
-    client.reattach();
-    return () => client.destroy();
-  }, [client]);
-
-  // Consume the current stream; supersede (abort, no finalize) on change/unmount.
-  useEffect(() => {
-    if (stream == null) return;
-    const ac = new AbortController();
-    if (prevStream.current !== undefined && prevStream.current !== stream) {
-      client.reset(); // a different stream replaced a prior one
+    const r = run.current;
+    if (r.teardown !== null) {
+      clearTimeout(r.teardown);
+      r.teardown = null;
     }
-    prevStream.current = stream;
-    client.pipeFrom(stream, { signal: ac.signal }).catch((e) => {
-      if (!ac.signal.aborted) {
-        onErrorRef.current?.(e instanceof Error ? e : new Error(String(e)));
-      }
-    });
-    return () => ac.abort();
+    client.reattach(); // no-op unless a teardown already ran (a late remount)
+
+    if (stream == null) {
+      r.ac?.abort();
+      r.ac = null;
+    } else if (r.ac === null || r.stream !== stream) {
+      r.ac?.abort();
+      if (r.stream != null && r.stream !== stream) client.reset();
+      if (r.stream !== stream) warnUnusableResponse(stream);
+      const ac = new AbortController();
+      r.stream = stream;
+      r.ac = ac;
+      client.pipeFrom(stream, { signal: ac.signal }).catch((e) => {
+        // Superseded, or unmounted with the teardown still pending.
+        if (ac.signal.aborted || r.teardown !== null) return;
+        const err = e instanceof Error ? e : new Error(String(e));
+        if (onErrorRef.current) onErrorRef.current(err);
+        // eslint-disable-next-line no-console
+        else console.error(err);
+      });
+    }
+
+    return () => {
+      r.teardown = setTimeout(() => {
+        r.teardown = null;
+        r.ac?.abort();
+        r.ac = null;
+        client.destroy();
+      }, 0);
+    };
   }, [stream, client]);
 
   return client;
