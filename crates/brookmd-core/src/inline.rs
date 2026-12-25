@@ -27,7 +27,16 @@ const ESCAPABLE: &[u8] = b"!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 /// Render an inline string to HTML. Thin wrapper over [`render_inline_core`]
 /// with boundary tracking off (zero overhead, byte-identical output).
 pub fn render_inline(input: &str, opts: &RenderOpts, out: &mut String) {
-    render_inline_core(input, opts, out, false);
+    render_inline_core(input, opts, out, Pass::Plain);
+}
+
+/// [`render_inline`] for a prefix the boundary analysis already proved settled.
+/// Such a slice holds no construct that later text can still change, so nothing
+/// in it may speculate, even though the block it belongs to is still open. That
+/// matters for a `$` that was settled as literal by a byte past the cut: this
+/// slice no longer shows that byte, and speculating would turn it into math.
+pub fn render_inline_settled(input: &str, opts: &RenderOpts, out: &mut String) {
+    render_inline_core(input, opts, out, Pass::Settled);
 }
 
 /// Like [`render_inline`], but also returns the largest *stable* input offset —
@@ -36,7 +45,7 @@ pub fn render_inline(input: &str, opts: &RenderOpts, out: &mut String) {
 /// settled prefix of a long open paragraph. Output is identical to
 /// `render_inline`; only the extra analysis runs.
 pub fn render_inline_boundary(input: &str, opts: &RenderOpts, out: &mut String) -> usize {
-    render_inline_core(input, opts, out, true)
+    render_inline_core(input, opts, out, Pass::Track)
 }
 
 /// A paragraph's leading spaces or tabs are not content (CommonMark §4.8: the
@@ -49,7 +58,13 @@ pub fn render_inline_boundary(input: &str, opts: &RenderOpts, out: &mut String) 
 /// cells and inline-component bodies all keep their leading whitespace, and
 /// they share the same entry point.
 pub fn render_inline_para(input: &str, opts: &RenderOpts, out: &mut String) {
-    render_inline_core(&input[para_indent(input)..], opts, out, false);
+    render_inline_core(&input[para_indent(input)..], opts, out, Pass::Plain);
+}
+
+/// [`render_inline_settled`] for a paragraph slice ([`render_inline_para`]'s skip
+/// applied first).
+pub fn render_inline_para_settled(input: &str, opts: &RenderOpts, out: &mut String) {
+    render_inline_core(&input[para_indent(input)..], opts, out, Pass::Settled);
 }
 
 /// [`render_inline_boundary`] for a paragraph slice ([`render_inline_para`]'s
@@ -64,7 +79,7 @@ pub fn render_inline_para(input: &str, opts: &RenderOpts, out: &mut String) {
 /// where the skip is a no-op.
 pub fn render_inline_para_boundary(input: &str, opts: &RenderOpts, out: &mut String) -> usize {
     let skip = para_indent(input);
-    match render_inline_core(&input[skip..], opts, out, true) {
+    match render_inline_core(&input[skip..], opts, out, Pass::Track) {
         0 => 0,
         cut => skip + cut,
     }
@@ -310,7 +325,20 @@ impl Drop for InlineDepthGuard {
     }
 }
 
-fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: bool) -> usize {
+/// What a [`render_inline_core`] run is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    /// Just render.
+    Plain,
+    /// Render and compute the settled cut.
+    Track,
+    /// Render a prefix that is already settled: never speculate.
+    Settled,
+}
+
+fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pass) -> usize {
+    let track = pass == Pass::Track;
+    let open_tail = opts.open_tail && pass != Pass::Settled;
     // Deterministic complexity probe (feature `perf_counters` only; compiled out
     // of every real build). Every byte entering the inline renderer is counted —
     // an incremental cache that stays armed but re-renders a growing region on
@@ -376,13 +404,13 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
             // escapable; if there's no matching closer we fall back to the
             // escape behavior (a literal `(` / `[`).
             b'\\' if opts.gfm_math && bytes.get(pos + 1) == Some(&b'(') => {
-                match try_math_delim(bytes, pos, b"\\(", b"\\)", false, opts.open_tail, out) {
+                match try_math_delim(bytes, pos, b"\\(", b"\\)", false, open_tail, out) {
                     Some(end) => {
                         // Settled `\(…\)` OR (open_tail only) a speculative open
                         // inline-math span whose `\)` hasn't streamed yet. The
                         // speculative arm always returns `Some(bytes.len())`, so
                         // it is the final construct; mark it unstable.
-                        if opts.open_tail && end == bytes.len() && track && pos < unstable {
+                        if open_tail && end == bytes.len() && track && pos < unstable {
                             unstable = pos;
                         }
                         pos = end;
@@ -397,13 +425,13 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
                 }
             }
             b'\\' if opts.gfm_math && bytes.get(pos + 1) == Some(&b'[') => {
-                match try_math_delim(bytes, pos, b"\\[", b"\\]", true, opts.open_tail, out) {
+                match try_math_delim(bytes, pos, b"\\[", b"\\]", true, open_tail, out) {
                     Some(end) => {
                         // Settled `\[…\]` OR (open_tail only) a speculative open
                         // display-math span whose `\]` hasn't streamed yet. The
                         // speculative arm always returns `Some(bytes.len())`, so
                         // it is the final construct; mark it unstable.
-                        if opts.open_tail && end == bytes.len() && track && pos < unstable {
+                        if open_tail && end == bytes.len() && track && pos < unstable {
                             unstable = pos;
                         }
                         pos = end;
@@ -453,7 +481,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
                 }
             }
             b'`' => {
-                if let Some(consumed) = try_code_span(bytes, pos, opts.open_tail, out) {
+                if let Some(consumed) = try_code_span(bytes, pos, open_tail, out) {
                     // Settled `` `code` `` OR (open_tail only) a speculative open
                     // code span: an unclosed backtick run abutting EOF rendered
                     // its partial content as `<code>…</code>`. The speculative
@@ -461,7 +489,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
                     // construct in the slice; mark it unstable so the streaming
                     // boundary tracker never freezes it (a later closing run can
                     // still change the content / shorten the span).
-                    if opts.open_tail && consumed == bytes.len() && track && pos < unstable {
+                    if open_tail && consumed == bytes.len() && track && pos < unstable {
                         unstable = pos;
                     }
                     pos = consumed;
@@ -504,7 +532,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
                         InlineComp::NotComponent => {
                             if let Some(consumed) = try_inline_html(bytes, pos, opts, out) {
                                 pos = consumed;
-                            } else if opts.open_tail
+                            } else if open_tail
                                 && (opts.html_sanitize || opts.unsafe_html)
                                 && inline_html_streams_to_eof(bytes, pos)
                             {
@@ -562,7 +590,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
                             unstable = pos;
                         }
                         pos = consumed;
-                    } else if opts.open_tail
+                    } else if open_tail
                         && !opts.in_link
                         && speculative_link_tail(bytes, pos, opts, out).is_some()
                     {
@@ -604,21 +632,21 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, track: b
                 }
             }
             b'$' if opts.gfm_math => {
-                match try_dollar_math(bytes, pos, opts.open_tail, &mut dollar_idx, out) {
-                    Some(end) => {
+                match try_dollar_math(bytes, pos, open_tail, &mut dollar_idx, out) {
+                    DollarMath::Span(end) => {
                         // Settled `$x$` / `$$…$$` OR (open_tail only) a speculative
                         // open dollar-math span whose closer hasn't streamed yet:
                         // the partial body rendered as `<span class="math …">`.
                         // The speculative arm always returns `Some(bytes.len())`,
                         // so it is the final construct in the slice; mark it
                         // unstable so the boundary tracker never freezes it.
-                        if opts.open_tail && end == bytes.len() && track && pos < unstable {
+                        if open_tail && end == bytes.len() && track && pos < unstable {
                             unstable = pos;
                         }
                         pos = end;
                     }
-                    None => {
-                        if track && pos < unstable {
+                    literal => {
+                        if literal == DollarMath::Undecided && track && pos < unstable {
                             unstable = pos; // a later `$` could form inline math
                         }
                         out.push('$');
@@ -1111,71 +1139,102 @@ fn try_math_delim(
 }
 
 /// Lazily-built per-slice index over `$` runs for [`try_dollar_math`]. Without
-/// it, every unmatched `$` opener re-scans to EOF looking for a valid closer —
-/// O(n²) inside a single render on `$`-dense text. Closer validity is
-/// position-local (it depends only on the bytes around the closer's run), so
-/// one O(n) pass records every run plus, per run class, the next valid closer
-/// at/after each run; every opener probe is then O(log runs).
+/// it, every unmatched `$` opener re-scans to EOF looking for a valid closer,
+/// O(n²) inside a single render on `$`-dense text. One O(n) pass records the
+/// runs; every opener probe is then O(log runs).
 struct DollarIndex {
-    /// `(start, len)` of every maximal `$` run, ascending.
-    runs: Vec<(usize, usize)>,
-    /// `runs[next1[k]]` is the first run at index >= `k` that can close a
-    /// single-`$` span (non-space immediately left, no ASCII digit after the
-    /// consumed `$`). `usize::MAX` when none.
-    next1: Vec<usize>,
-    /// Same for `$$` closers (any run of len >= 2, no validity checks).
-    next2: Vec<usize>,
+    /// Position of the first UNESCAPED `$` of every run that has one, ascending.
+    /// A backslash escapes only the `$` right after it, so `\$$` still offers its
+    /// second `$` and `\$` offers nothing. These are the single-`$` closers.
+    singles: Vec<usize>,
+    /// Start of every run of two or more `$`, ascending: the `$$` closers.
+    doubles: Vec<usize>,
     /// Ascending positions `b` with `bytes[b] == '\n' && bytes[b+1] == '\n'`
     /// (the never-cross-a-blank-line barrier).
     blanks: Vec<usize>,
 }
 
-fn build_dollar_index(bytes: &[u8]) -> DollarIndex {
-    let mut runs = Vec::new();
-    let mut blanks = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'$' {
-                i += 1;
-            }
-            runs.push((start, i - start));
-        } else {
-            if bytes[i] == b'\n' && bytes.get(i + 1) == Some(&b'\n') {
-                blanks.push(i);
-            }
-            i += 1;
-        }
-    }
-    let mut next1 = vec![usize::MAX; runs.len()];
-    let mut next2 = vec![usize::MAX; runs.len()];
-    let (mut n1, mut n2) = (usize::MAX, usize::MAX);
-    for k in (0..runs.len()).rev() {
-        let (pos, len) = runs[k];
-        // pandoc single-`$` closer rule: a non-space immediately to the left,
-        // and the byte after the consumed `$` (the run's own 2nd `$` when
-        // len >= 2) not an ASCII digit.
-        if pos > 0
-            && !matches!(bytes[pos - 1], b' ' | b'\t' | b'\n' | b'\r')
-            && !bytes.get(pos + 1).is_some_and(|b| b.is_ascii_digit())
-        {
-            n1 = k;
-        }
-        if len >= 2 {
-            n2 = k;
-        }
-        next1[k] = n1;
-        next2[k] = n2;
-    }
-    DollarIndex { runs, next1, next2, blanks }
+/// First entry of the ascending `positions` at or after `from`.
+fn first_at_or_after(positions: &[usize], from: usize) -> Option<usize> {
+    positions.get(positions.partition_point(|&p| p < from)).copied()
 }
 
-/// Dollar-delimited inline math: `$…$` (inline) or `$$…$$` (display). Uses the
-/// pandoc disambiguation rule for single `$` so currency text stays literal:
-/// the opener must be followed by a non-space, and a closer is only valid when
-/// preceded by a non-space and not followed by an ASCII digit. Returns the
-/// offset past the closing run, or None to fall back to a literal `$`.
+fn build_dollar_index(bytes: &[u8]) -> DollarIndex {
+    let mut idx = DollarIndex { singles: Vec::new(), doubles: Vec::new(), blanks: Vec::new() };
+    // Length of the backslash run that ends right before `i`.
+    let mut backslashes = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'$' => {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'$' {
+                    i += 1;
+                }
+                let first = start + backslashes % 2;
+                if first < i {
+                    idx.singles.push(first);
+                }
+                if i - start >= 2 {
+                    idx.doubles.push(start);
+                }
+                backslashes = 0;
+                continue;
+            }
+            b'\\' => backslashes += 1,
+            b => {
+                backslashes = 0;
+                if b == b'\n' && bytes.get(i + 1) == Some(&b'\n') {
+                    idx.blanks.push(i);
+                }
+            }
+        }
+        i += 1;
+    }
+    idx
+}
+
+/// Outcome of probing a `$` / `$$` opener.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DollarMath {
+    /// Rendered as math; the offset is just past the span.
+    Span(usize),
+    /// Literal `$` for now: text that has not arrived yet could still close it.
+    Undecided,
+    /// Literal `$` whatever follows, so the streaming cut may move past it.
+    Literal,
+}
+
+/// Can the `$` at `closer` close a single-`$` span whose content starts at
+/// `content_start`? This is what keeps currency literal:
+///
+///   - a space on the closer's left or a digit on its right rules it out (the
+///     pandoc rule), so in `$5 and $10` nothing closes;
+///   - content that starts with a digit and contains whitespace, closed by a `$`
+///     that runs into a letter, is a price followed by the start of real math
+///     (`$5** and *$x$`). The whitespace condition keeps `the $3$D space` and
+///     `the $2$nd item` as math.
+fn closes_single_dollar(bytes: &[u8], content_start: usize, closer: usize) -> bool {
+    let content = &bytes[content_start..closer];
+    let is_ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+    if content.last().map_or(true, |b| is_ws(b)) {
+        return false;
+    }
+    match bytes.get(closer + 1) {
+        Some(b) if b.is_ascii_digit() => false,
+        Some(b) if b.is_ascii_alphabetic() => {
+            !(content[0].is_ascii_digit() && content.iter().any(|b| is_ws(b)))
+        }
+        _ => true,
+    }
+}
+
+/// Dollar-delimited inline math: `$…$` (inline) or `$$…$$` (display).
+///
+/// Only the NEXT unescaped `$` may close a single `$`. If that one is not a valid
+/// closer (see [`closes_single_dollar`]) the opener is a literal `$`, rather than
+/// reaching over it to a later one: in `costs $20 and $x = 3$` the `$20` must not
+/// pair with the `$` after `3`.
 /// `idx` caches the slice's `$`-run index across probes (see [`DollarIndex`]).
 fn try_dollar_math(
     bytes: &[u8],
@@ -1183,7 +1242,7 @@ fn try_dollar_math(
     open_tail: bool,
     idx: &mut Option<DollarIndex>,
     out: &mut String,
-) -> Option<usize> {
+) -> DollarMath {
     let mut run = 0;
     while start + run < bytes.len() && bytes[start + run] == b'$' {
         run += 1;
@@ -1194,65 +1253,44 @@ fn try_dollar_math(
     if !display {
         // Opener must have a non-space, non-EOL char to its right.
         match bytes.get(content_start) {
-            None => return None,
-            Some(&c) if matches!(c, b' ' | b'\t' | b'\n' | b'\r') => return None,
+            None => return DollarMath::Undecided,
+            Some(&c) if matches!(c, b' ' | b'\t' | b'\n' | b'\r') => return DollarMath::Literal,
             _ => {}
         }
     }
-    // When the opener's own run has leftover `$`s (content_start is mid-run),
-    // the byte scan this replaces either bailed on empty content (leftover
-    // >= n) or stepped past the leftover — replicate that, so every closer
-    // candidate below is a true run start covered by the index.
+    // A display opener's own run may have leftover `$`s: an empty body stays
+    // literal, a single extra `$` is part of the content.
     let mut scan_from = content_start;
-    if bytes.get(content_start) == Some(&b'$') {
-        let mut clen = 0;
-        while content_start + clen < bytes.len() && bytes[content_start + clen] == b'$' {
-            clen += 1;
-        }
-        if clen >= n {
-            return None; // empty `$$` / `$ $`-style — leave literal
-        }
-        scan_from = content_start + clen;
+    while bytes.get(scan_from) == Some(&b'$') {
+        scan_from += 1;
+    }
+    if scan_from - content_start >= n {
+        return DollarMath::Undecided; // empty `$$$$`
     }
     let idx = idx.get_or_insert_with(|| build_dollar_index(bytes));
-    let k = idx.runs.partition_point(|&(p, _)| p < scan_from);
-    let j = if display {
-        idx.next2.get(k).copied().unwrap_or(usize::MAX)
-    } else {
-        idx.next1.get(k).copied().unwrap_or(usize::MAX)
-    };
-    let bi = idx.blanks.partition_point(|&b| b < scan_from);
-    let barrier = idx.blanks.get(bi).copied().unwrap_or(usize::MAX);
-    if j != usize::MAX {
-        let content_end = idx.runs[j].0;
-        if barrier < content_end {
-            return None; // don't cross a blank line
+    let closers = if display { &idx.doubles } else { &idx.singles };
+    let barrier = first_at_or_after(&idx.blanks, scan_from).unwrap_or(usize::MAX);
+    if let Some(closer) = first_at_or_after(closers, scan_from) {
+        if barrier < closer {
+            return DollarMath::Undecided; // don't cross a blank line
         }
-        // content_end > content_start always holds here (a run at
-        // content_start was handled above), so the body is non-empty.
-        emit_inline_math(&bytes[content_start..content_end], display, out);
-        return Some(content_end + n);
-    }
-    if barrier != usize::MAX {
-        return None; // don't cross a blank line
-    }
-    // EOF reached with no closing `$`/`$$` run and no intervening blank line. On
-    // the still-open abuts-EOF active tail, speculate: render the partial body as
-    // the final `<span class="math …">` so a streaming `$x^2 + y^2$` never flashes
-    // the raw `$` + source. The pandoc opener guard (single `$` needs a non-space
-    // to its right) already ran above — `$ ` returned None → literal, unchanged.
-    // The non-empty check preserves the literal empty-`$$` rule; closer-side
-    // pandoc checks don't apply (there is no closer in the open tail). At finalize
-    // (open_tail=false) this is dead → existing None → literal (byte-parity).
-    if open_tail {
-        let content = &bytes[content_start..];
-        if content.is_empty() {
-            return None;
+        if !display && !closes_single_dollar(bytes, content_start, closer) {
+            return DollarMath::Literal;
         }
+        // The scan started past the opener's own run, so the body is non-empty.
+        emit_inline_math(&bytes[content_start..closer], display, out);
+        return DollarMath::Span(closer + n);
+    }
+    // EOF reached with no closing `$`/`$$` run. On the still-open abuts-EOF active
+    // tail, speculate: render the partial body as the final `<span class="math …">`
+    // so a streaming `$x^2 + y^2$` never flashes the raw `$` + source. At finalize
+    // (open_tail=false) this is dead → literal (byte-parity with one-shot).
+    let content = &bytes[content_start..];
+    if barrier == usize::MAX && open_tail && !content.is_empty() {
         emit_inline_math(content, display, out);
-        return Some(bytes.len());
+        return DollarMath::Span(bytes.len());
     }
-    None
+    DollarMath::Undecided
 }
 
 // ---------------------------------------------------------------------
@@ -2051,7 +2089,8 @@ fn write_inline_component(
     }
     out.push('>');
     if !inner.is_empty() {
-        render_inline_core(inner, opts, out, false);
+        // The component is closed, so its content can no longer grow.
+        render_inline_settled(inner, opts, out);
     }
     out.push_str("</");
     out.push_str(name);
@@ -2386,7 +2425,8 @@ fn write_link(
     // CommonMark §6.6: links can't contain nested links.
     let mut inner_opts = opts.clone();
     inner_opts.in_link = true;
-    render_inline(text, &inner_opts, out);
+    // The link is complete, so its text can no longer grow.
+    render_inline_settled(text, &inner_opts, out);
     out.push_str("</a>");
     end_pos
 }

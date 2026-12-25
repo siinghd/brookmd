@@ -72,7 +72,7 @@ fn first_line_alert_undecided(stripped: &[u8]) -> bool {
 }
 use crate::inline::{
     open_tag_streaming_quote, render_inline, render_inline_boundary, render_inline_para,
-    render_inline_para_boundary,
+    render_inline_para_boundary, render_inline_para_settled, render_inline_settled,
 };
 use crate::url::{escape_attr, escape_html, sanitize_attrs};
 
@@ -413,9 +413,8 @@ pub struct StreamParser {
     /// first info word, so it is frozen).
     fence_info_cache: Option<FenceInfoCache>,
     /// Fast path for a paragraph that is one open, unclosed inline-math span
-    /// opened by an unmatched single `$` at the paragraph start — the `$x $x …`
-    /// soup where the commit cut is pinned at 0 (a future closer could pair
-    /// back) so no [`ParagraphCache`] can arm (see [`DollarTailCache`]).
+    /// opened by an unmatched single `$` at the paragraph start, where the commit
+    /// cut is pinned at 0 (a future closer could pair back) so no [`ParagraphCache`] can arm (see [`DollarTailCache`]).
     dollar_tail_cache: Option<DollarTailCache>,
     /// Fast path for a paragraph that is one maximal pure-ASCII-alphanumeric run
     /// at the paragraph start — the `aaaa…` giant word. With extended autolinks
@@ -668,13 +667,12 @@ struct ParagraphCache {
 
 /// Incremental render state for an open paragraph that is one speculative,
 /// still-unclosed single-`$` inline-math span running from the paragraph start
-/// to EOF — the `$x $x $x …` soup (a streaming LLM formula, currency-ish prose).
+/// to EOF: a long formula still being streamed.
 ///
-/// The commit cut is genuinely pinned at the opener: any `$` appended later with
-/// a non-space to its left is a valid closer, and the first `$` would then pair
-/// forward across the ENTIRE run, so nothing before EOF is ever final. No
-/// [`ParagraphCache`] can arm (its cut would be 0), so today every append
-/// re-scans + re-renders the whole growing paragraph — O(n²) on both counters.
+/// The commit cut is genuinely pinned at the opener, because a closing `$` could
+/// still arrive and pair with it. No [`ParagraphCache`] can arm (its cut would be
+/// 0), so without this every append would re-scan + re-render the whole growing
+/// paragraph, O(n²) on both counters.
 ///
 /// But while the span stays open its rendered form is fixed: `<span class="math
 /// math-inline">` + `escape_html(body)` + `</span>`, where `body` is every byte
@@ -682,8 +680,7 @@ struct ParagraphCache {
 /// extends by appending `escape_html(new bytes)` — O(new bytes) per append. The
 /// guard (see [`dollar_span_stays_open`] / [`build_dollar_tail_cache`])
 /// engages ONLY while the span is provably still open and the paragraph is still
-/// a single tail line; the moment a valid closer, a newline, or a `$$` run
-/// appears the cache drops and the full reparse takes over (byte-identical). At
+/// a single tail line; the moment a newline or another `$` appears the cache drops and the full reparse takes over (byte-identical). At
 /// finalize (open_tail off) the fast paths are skipped, so the span resolves to
 /// literal `$`s exactly as the one-shot oracle does.
 struct DollarTailCache {
@@ -692,7 +689,7 @@ struct DollarTailCache {
     /// Stable id of the paragraph block.
     id: u64,
     /// Absolute offset; `math == escape_html(buffer[start + 1 .. scanned])` and
-    /// `buffer[start .. scanned]` is newline-free with no valid closer. Advances
+    /// `buffer[start .. scanned]` is newline-free with no further `$`. Advances
     /// by the appended bytes each engagement.
     scanned: usize,
     /// Escaped inline-math body rendered so far (`escape_html(buffer[start+1..scanned])`).
@@ -2948,9 +2945,9 @@ impl StreamParser {
                             self.next_footnote,
                         );
                         // When the commit cut is pinned at the paragraph start by
-                        // an unmatched single `$` opener (the `$x $x …` soup — a
-                        // future closer could pair all the way back, so nothing
-                        // ever commits), the paragraph cache can't arm. Arm the
+                        // an unmatched single `$` opener (a future closer could
+                        // pair all the way back, so nothing ever commits), the
+                        // paragraph cache can't arm. Arm the
                         // dollar-tail fast path instead: the whole open block is
                         // one speculative inline-math span whose escaped body just
                         // grows, so it extends in O(new bytes).
@@ -3684,7 +3681,7 @@ impl StreamParser {
             // segment's footnote tokens into `committed_inner`, advancing the
             // frozen-prefix occurrence map (resolve-on-commit; never re-touched).
             let mut seg = String::new();
-            render_inline_para(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
+            render_inline_para_settled(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
             resolve_footnote_ids(&seg, &mut cache.fn_occ, &mut cache.committed_inner);
             cache.cut = new_cut;
             active.clear();
@@ -3743,7 +3740,7 @@ impl StreamParser {
     }
 
     /// O(new bytes) extension of an open single-`$` inline-math span at the tail
-    /// (the `$x $x …` soup — see [`DollarTailCache`]). While the span stays open
+    /// (see [`DollarTailCache`]). While the span stays open
     /// its render is `<p><span class="math math-inline">escape_html(body)</span></p>`,
     /// and `escape_html` is a context-free per-byte map, so the escaped body just
     /// grows by the appended bytes. Returns `None` (dropping the cache) the moment
@@ -3765,12 +3762,9 @@ impl StreamParser {
         }
         // Fold only the appended bytes. The span drops the moment they add a
         // newline (the single line becomes multi-line — the full path handles
-        // the split) or a valid `$` closer (the opener pairs forward, so the
-        // span is no longer speculative-open). `cache.scanned >= cache.start + 2`
-        // (the opener plus a non-`$` body byte, guaranteed at arm), so the closer
-        // check's `i - 1` lookback stays strictly right of the opener.
+        // the split) or a `$`, which settles the opener one way or the other.
         if len > cache.scanned {
-            if !dollar_span_stays_open(bytes, cache.start, cache.scanned, len) {
+            if !dollar_span_stays_open(bytes, cache.scanned, len) {
                 return None;
             }
             escape_html(&self.buffer[cache.scanned..len], &mut cache.math);
@@ -4358,7 +4352,7 @@ impl StreamParser {
                 // full render — then re-render the now-shorter active tail
                 // (same discipline as `try_incremental_paragraph`).
                 let mut seg = String::new();
-                render_inline(&p.cellbuf[p.cell_cut..new_cut], opts, &mut seg);
+                render_inline_settled(&p.cellbuf[p.cell_cut..new_cut], opts, &mut seg);
                 resolve_footnote_ids(&seg, &mut p.cell_occ, &mut p.cell_committed);
                 p.cell_cut = new_cut;
                 active.clear();
@@ -4560,7 +4554,7 @@ impl StreamParser {
         let new_cut = (cache.inner_cut + boundary_rel).min(committed_inner_end);
         if new_cut > cache.inner_cut {
             let mut seg = String::new();
-            render_inline_para(&cache.inner_buffer[cache.inner_cut..new_cut], &opts, &mut seg);
+            render_inline_para_settled(&cache.inner_buffer[cache.inner_cut..new_cut], &opts, &mut seg);
             // Resolve the just-settled segment into the open paragraph's frozen
             // prefix, advancing its (discard-on-close) occurrence overlay.
             resolve_footnote_ids_overlay(
@@ -5338,7 +5332,7 @@ impl StreamParser {
         let new_cut = cache.cut + boundary_rel;
         if new_cut > cache.cut {
             let mut seg = String::new();
-            render_inline(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
+            render_inline_settled(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
             resolve_footnote_ids(&seg, &mut cache.fn_occ, &mut cache.committed_inner);
             cache.cut = new_cut;
             active.clear();
@@ -6394,7 +6388,7 @@ fn build_heading_cache(
     }
     // Same placeholder-render + resolve-on-commit as `build_paragraph_cache`.
     let mut raw = String::new();
-    render_inline(&buffer[i..cut], opts, &mut raw);
+    render_inline_settled(&buffer[i..cut], opts, &mut raw);
     let mut fn_occ = fn_base.clone();
     let mut committed_inner = String::with_capacity(raw.len());
     resolve_footnote_ids(&raw, &mut fn_occ, &mut committed_inner);
@@ -7284,7 +7278,7 @@ fn assemble_open_item(
         let boundary =
             render_inline_para_boundary(&buf[*para_cut..content_end], opts, &mut active);
         if boundary > 0 {
-            render_inline_para(&buf[*para_cut..*para_cut + boundary], opts, para_settled);
+            render_inline_para_settled(&buf[*para_cut..*para_cut + boundary], opts, para_settled);
             *para_cut += boundary;
             active.clear();
             render_inline_para(&buf[*para_cut..content_end], opts, &mut active);
@@ -7348,39 +7342,20 @@ fn assemble_open_item(
     out.push('\n');
 }
 
-/// Scan `bytes[from..to]` — the body of an open single-`$` inline-math span
-/// whose opener sits at `opener` (`from > opener`) — for anything that would end
-/// the speculative-open span. Returns `true` while it provably stays open:
-///
-/// * a `\n`/`\r` ends the single-line paragraph (multi-line dollar runs are out
-///   of scope — the full path handles them), and
-/// * a `$` with a non-whitespace byte immediately to its left is a valid inline
-///   closer (the pandoc rule; the 2nd `$` of a `$$` run trips this too, so
-///   display-math runs also drop). Any such `$` pairs the opener forward, so the
-///   span is no longer open. The digit-after refinement in `build_dollar_index`
-///   is deliberately NOT applied here: treating every non-space-preceded `$` as a
-///   closer only ever OVER-drops (falling back to the byte-identical full path),
-///   never under-drops, and the `$x $x …` soup never trips it (every inner `$`
-///   is space-preceded).
-fn dollar_span_stays_open(bytes: &[u8], opener: usize, from: usize, to: usize) -> bool {
-    debug_assert!(from > opener);
-    let mut i = from;
-    while i < to {
-        match bytes[i] {
-            b'\n' | b'\r' => return false,
-            b'$' if !matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r') => return false,
-            _ => {}
-        }
-        i += 1;
-    }
-    true
+/// Does the open single-`$` inline-math span stay open, on one line, across the
+/// newly arrived `bytes[from..to]`? The next `$` always decides an opener (it
+/// either closes the span or makes the opener literal), and a newline takes the
+/// paragraph past the single line this cache covers. Dropping on an escaped `$`
+/// too is deliberate: the full path it falls back to is byte-identical.
+fn dollar_span_stays_open(bytes: &[u8], from: usize, to: usize) -> bool {
+    !bytes[from..to].iter().any(|&b| matches!(b, b'\n' | b'\r' | b'$'))
 }
 
 /// Arm the dollar-tail cache when the open paragraph at `start` is one still-open
 /// single-`$` inline-math span running to EOF (see [`DollarTailCache`]). `None`
 /// unless the first byte is a `$` opening a valid single-`$` span (a non-space,
 /// non-`$` byte to its right — `$$` is display math) whose newline-free body
-/// carries no valid closer yet. Callers gate this on `gfm_math`.
+/// carries no further `$` yet. Callers gate this on `gfm_math`.
 fn build_dollar_tail_cache(buffer: &str, start: usize, id: u64) -> Option<DollarTailCache> {
     let bytes = buffer.as_bytes();
     let len = bytes.len();
@@ -7393,7 +7368,7 @@ fn build_dollar_tail_cache(buffer: &str, start: usize, id: u64) -> Option<Dollar
         None | Some(&(b'$' | b' ' | b'\t' | b'\n' | b'\r')) => return None,
         _ => {}
     }
-    if !dollar_span_stays_open(bytes, start, start + 1, len) {
+    if !dollar_span_stays_open(bytes, start + 1, len) {
         return None;
     }
     let mut math = String::with_capacity(len - start);
@@ -7587,7 +7562,7 @@ fn build_paragraph_cache(
     // resolve them into `committed_inner` from the committed occurrence baseline,
     // advancing the cache-local `fn_occ` map. The frozen prefix never re-renders.
     let mut raw = String::new();
-    render_inline_para(&buffer[start..cut], opts, &mut raw);
+    render_inline_para_settled(&buffer[start..cut], opts, &mut raw);
     let mut fn_occ = fn_base.clone();
     let mut committed_inner = String::with_capacity(raw.len());
     resolve_footnote_ids(&raw, &mut fn_occ, &mut committed_inner);

@@ -851,20 +851,22 @@ fn mod3_soup(target: usize) -> String {
     s
 }
 
-/// dollar-math-eof-rescan (FIXED — per-render via precomputed closer tables AND
-/// streaming via the DollarTailCache): every `$` is a valid opener whose
-/// candidate closers are all invalid, so each opener used to scan to EOF (O(n²)
-/// inside one render). Memoized next-valid-closer lookup makes one render linear;
-/// the paragraph cut stays semantically pinned (a future closer could pair back)
-/// so no ParagraphCache can arm — but the whole open block is a single
-/// speculative math span whose escaped body just grows, so the DollarTailCache
-/// extends it in O(new bytes) and streaming is linear on both metrics.
+/// dollar-math-eof-rescan (FIXED): every `$` is a valid opener that nothing
+/// closes, so each one used to scan to EOF (O(n²) inside one render). The next `$`
+/// now settles each opener as literal for good, so the paragraph cut advances and
+/// streaming is linear on both metrics.
 fn dollar_soup(target: usize) -> String {
     let mut s = String::with_capacity(target + 8);
     while s.len() < target {
         s.push_str("$x ");
     }
     s
+}
+
+/// Prose that keeps quoting prices, with real math in between. A price used to
+/// pin the paragraph cut (or swallow the text after it as math) for good.
+fn price_para(target: usize) -> String {
+    repeat_to("A shirt costs $20 and $x = 3$ shirts cost $60 in total, about $1 less. ", target)
 }
 
 /// compute-cut-pair-overlap-scan (FIXED): thousands of resolved emphasis pairs
@@ -1410,6 +1412,16 @@ fn shapes() -> Vec<Shape> {
         chunk: CHUNK,
         small: 1024,
         large: 8 * 1024,
+        scanned: Linear,
+        rendered: Linear,
+    });
+    v.push(Shape {
+        name: "price_para",
+        gen: price_para,
+        opts: base,
+        chunk: CHUNK,
+        small: 4 * 1024,
+        large: 64 * 1024,
         scanned: Linear,
         rendered: Linear,
     });

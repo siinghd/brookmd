@@ -273,3 +273,89 @@ fn partial_math_degrades_gracefully() {
     assert_eq!(render_streamed("x $$y"), render("x $$y"), "finalize of `x $$y` must be literal-parity");
     assert!(!render("x $$y").contains("class=\"math"), "finalized `x $$y` must be literal");
 }
+
+// --------------------------------------------------------------------------
+// Currency next to real math
+// --------------------------------------------------------------------------
+
+/// Every way of feeding `md` must settle on the one-shot bytes (all two-way
+/// splits plus one character at a time), and every mid-stream view must equal a
+/// one-shot parse of the same prefix. Returns the settled HTML.
+fn check(md: &str) -> String {
+    let want = render(md);
+    assert_eq!(render_streamed(md), want, "per-char feed diverged for {md:?}");
+    let mut live = StreamParser::new().with_gfm_math(true);
+    for (at, ch) in md.char_indices() {
+        let mut p = StreamParser::new().with_gfm_math(true);
+        p.append(&md[..at]);
+        p.append(&md[at..]);
+        p.finalize();
+        assert_eq!(collect(&p), want, "split at {at} diverged for {md:?}");
+
+        let seen = &md[..at + ch.len_utf8()];
+        live.append(&md[at..at + ch.len_utf8()]);
+        let mut once = StreamParser::new().with_gfm_math(true);
+        once.append(seen);
+        assert_eq!(collect(&live), collect(&once), "open view diverged at {seen:?}");
+    }
+    want
+}
+
+fn inline(body: &str) -> String {
+    format!("<span class=\"math math-inline\">{body}</span>")
+}
+
+#[test]
+fn a_price_never_pairs_with_later_math() {
+    let x3 = inline("x = 3");
+    assert_eq!(
+        check("A shirt costs $20 and $x = 3$ shirts\n"),
+        format!("<p>A shirt costs $20 and {x3} shirts</p>")
+    );
+    assert_eq!(
+        check("If each costs $5, then for $n$ units the cost is $5n$ dollars.\n"),
+        format!(
+            "<p>If each costs $5, then for {} units the cost is {} dollars.</p>",
+            inline("n"),
+            inline("5n")
+        )
+    );
+    assert_eq!(
+        check("from $5 to $10 per $x$ unit\n"),
+        format!("<p>from $5 to $10 per {} unit</p>", inline("x"))
+    );
+    assert_eq!(
+        check("**Total: $5** and *$x$*\n"),
+        format!("<p><strong>Total: $5</strong> and <em>{}</em></p>", inline("x"))
+    );
+    assert_eq!(check("**$5** or **$6**\n"), "<p><strong>$5</strong> or <strong>$6</strong></p>");
+}
+
+#[test]
+fn a_digit_led_span_may_run_into_a_letter() {
+    // The price rule needs whitespace in the body, so these stay math.
+    assert_eq!(
+        check("the $3$D space and the $2$nd item\n"),
+        format!("<p>the {}D space and the {}nd item</p>", inline("3"), inline("2"))
+    );
+}
+
+#[test]
+fn escaped_dollars_inside_math() {
+    assert_eq!(check("$\\$5$ fee\n"), format!("<p>{} fee</p>", inline("\\$5")));
+    // Only the `$` right after the backslash is escaped; the next one closes.
+    assert_eq!(check("$5\\$$ fee\n"), format!("<p>{} fee</p>", inline("5\\$")));
+    // An even number of backslashes escapes nothing.
+    assert_eq!(check("$a\\\\$ b\n"), format!("<p>{} b</p>", inline("a\\\\")));
+    assert_eq!(check("$5\\$ fee\n"), "<p>$5$ fee</p>");
+}
+
+#[test]
+fn price_dense_paragraph_streams_like_one_shot() {
+    // Long enough that the paragraph's settled prefix is frozen mid-stream.
+    let mut md = String::new();
+    for i in 0..12 {
+        md.push_str(&format!("item {i} is $5 or $x or $1{i} and $k_{i}$, *so* `$y` [$z](u) "));
+    }
+    check(&md);
+}
