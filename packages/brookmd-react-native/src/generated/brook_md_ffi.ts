@@ -78,7 +78,9 @@ const FfiConverterString = uniffiCreateFfiConverterString(stringConverter);
  *
  * The record's field defaults reproduce the worker's `?? default` behavior
  * exactly: GFM autolinks and alerts default **on** (LLM output is full of bare
- * URLs and `> [!NOTE]` callouts), everything else off. The five tag/allowlist/
+ * URLs and `> [!NOTE]` callouts), `html_attributes` too, everything else off.
+ * `retain_committed_html` is the exception: it defaults **on** here, because native
+ * callers read `all_blocks`, which the worker never does. The five tag/allowlist/
  * scheme fields are optional arrays (`Option<Vec<String>>`), matching the `?:`
  * optional arrays on the TypeScript side — `None` (omitted) is the "feature off"
  * state.
@@ -179,7 +181,31 @@ export type BrookConfig = {
      * when the sanitizer is engaged (`html_allowlist`/`drop_html_tags`), and only
      * for CommonMark HTML block types 6 and 7. Off by default.
      */
-    blockHtml: boolean
+    blockHtml: boolean,
+    /**
+     * Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+     * their writers mean them: `**注意：**请` is bold, and a URL ends at `。`. Off
+     * by default (strict CommonMark).
+     */
+    cjkFriendly: boolean,
+    /**
+     * Put this in every footnote id and link (`fn-<prefix>-1`), so that several
+     * documents on one page do not link into each other. Only `[A-Za-z0-9_-]` is
+     * kept, up to 64 characters. `None` = plain `fn-1` / `fnref-1`.
+     */
+    footnoteIdPrefix?: string,
+    /**
+     * Whether the tags the raw-HTML sanitizer renders keep their (sanitized)
+     * attributes. On by default; `false` renders `<sup class="x">` as `<sup>`.
+     */
+    htmlAttributes: boolean,
+    /**
+     * Keep every committed block's HTML inside the parser. On by default, because
+     * `all_blocks` reads it back. With `false` a long stream retains about half as
+     * much and its patches are unchanged, but `all_blocks` returns committed
+     * blocks with an empty `html`.
+     */
+    retainCommittedHtml: boolean
 }
 
 /**
@@ -204,7 +230,11 @@ export const BrookConfig = (() => {
         softBreaks: false,
         allowSchemes: undefined,
         lenientLists: false,
-        blockHtml: false
+        blockHtml: false,
+        cjkFriendly: false,
+        footnoteIdPrefix: undefined,
+        htmlAttributes: true,
+        retainCommittedHtml: true
     });
     const create = (() => {
         return uniffiCreateRecord<BrookConfig, ReturnType<typeof defaults>>(defaults);
@@ -238,7 +268,11 @@ const FfiConverterTypeBrookConfig = (() => {
                 softBreaks: FfiConverterBool.read(from), 
                 allowSchemes: FfiConverterOptionalSequenceString.read(from), 
                 lenientLists: FfiConverterBool.read(from), 
-                blockHtml: FfiConverterBool.read(from)
+                blockHtml: FfiConverterBool.read(from), 
+                cjkFriendly: FfiConverterBool.read(from), 
+                footnoteIdPrefix: FfiConverterOptionalString.read(from), 
+                htmlAttributes: FfiConverterBool.read(from), 
+                retainCommittedHtml: FfiConverterBool.read(from)
             };
         }
         write(value: TypeName, into: RustBuffer): void {
@@ -260,6 +294,10 @@ const FfiConverterTypeBrookConfig = (() => {
             FfiConverterOptionalSequenceString.write(value.allowSchemes, into);
             FfiConverterBool.write(value.lenientLists, into);
             FfiConverterBool.write(value.blockHtml, into);
+            FfiConverterBool.write(value.cjkFriendly, into);
+            FfiConverterOptionalString.write(value.footnoteIdPrefix, into);
+            FfiConverterBool.write(value.htmlAttributes, into);
+            FfiConverterBool.write(value.retainCommittedHtml, into);
         }
         allocationSize(value: TypeName): number {
             return FfiConverterBool.allocationSize(value.gfmAutolinks) +
@@ -279,7 +317,11 @@ const FfiConverterTypeBrookConfig = (() => {
              FfiConverterBool.allocationSize(value.softBreaks) +
              FfiConverterOptionalSequenceString.allocationSize(value.allowSchemes) +
              FfiConverterBool.allocationSize(value.lenientLists) +
-             FfiConverterBool.allocationSize(value.blockHtml);
+             FfiConverterBool.allocationSize(value.blockHtml) +
+             FfiConverterBool.allocationSize(value.cjkFriendly) +
+             FfiConverterOptionalString.allocationSize(value.footnoteIdPrefix) +
+             FfiConverterBool.allocationSize(value.htmlAttributes) +
+             FfiConverterBool.allocationSize(value.retainCommittedHtml);
             
         }
     };
@@ -587,6 +629,9 @@ const FfiConverterSequenceString = new FfiConverterArray(FfiConverterString);
 
 // FfiConverter for Array<string> | undefined
 const FfiConverterOptionalSequenceString = new FfiConverterOptional(FfiConverterSequenceString);
+
+// FfiConverter for string | undefined
+const FfiConverterOptionalString = new FfiConverterOptional(FfiConverterString);
 
 
 /**

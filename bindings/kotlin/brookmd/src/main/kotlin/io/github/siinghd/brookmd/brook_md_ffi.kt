@@ -1538,7 +1538,9 @@ public object FfiConverterTypeBrookSession: FfiConverter<BrookSession, Long> {
  *
  * The record's field defaults reproduce the worker's `?? default` behavior
  * exactly: GFM autolinks and alerts default **on** (LLM output is full of bare
- * URLs and `> [!NOTE]` callouts), everything else off. The five tag/allowlist/
+ * URLs and `> [!NOTE]` callouts), `html_attributes` too, everything else off.
+ * `retain_committed_html` is the exception: it defaults **on** here, because native
+ * callers read `all_blocks`, which the worker never does. The five tag/allowlist/
  * scheme fields are optional arrays (`Option<Vec<String>>`), matching the `?:`
  * optional arrays on the TypeScript side — `None` (omitted) is the "feature off"
  * state.
@@ -1657,6 +1659,34 @@ data class BrookConfig (
      * for CommonMark HTML block types 6 and 7. Off by default.
      */
     var `blockHtml`: kotlin.Boolean = false 
+    , 
+    /**
+     * Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+     * their writers mean them: `**注意：**请` is bold, and a URL ends at `。`. Off
+     * by default (strict CommonMark).
+     */
+    var `cjkFriendly`: kotlin.Boolean = false 
+    , 
+    /**
+     * Put this in every footnote id and link (`fn-<prefix>-1`), so that several
+     * documents on one page do not link into each other. Only `[A-Za-z0-9_-]` is
+     * kept, up to 64 characters. `None` = plain `fn-1` / `fnref-1`.
+     */
+    var `footnoteIdPrefix`: kotlin.String? = null 
+    , 
+    /**
+     * Whether the tags the raw-HTML sanitizer renders keep their (sanitized)
+     * attributes. On by default; `false` renders `<sup class="x">` as `<sup>`.
+     */
+    var `htmlAttributes`: kotlin.Boolean = true 
+    , 
+    /**
+     * Keep every committed block's HTML inside the parser. On by default, because
+     * `all_blocks` reads it back. With `false` a long stream retains about half as
+     * much and its patches are unchanged, but `all_blocks` returns committed
+     * blocks with an empty `html`.
+     */
+    var `retainCommittedHtml`: kotlin.Boolean = true 
     
 ){
     
@@ -1691,6 +1721,10 @@ public object FfiConverterTypeBrookConfig: FfiConverterRustBuffer<BrookConfig> {
             FfiConverterOptionalSequenceString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -1712,7 +1746,11 @@ public object FfiConverterTypeBrookConfig: FfiConverterRustBuffer<BrookConfig> {
             FfiConverterBoolean.allocationSize(value.`softBreaks`) +
             FfiConverterOptionalSequenceString.allocationSize(value.`allowSchemes`) +
             FfiConverterBoolean.allocationSize(value.`lenientLists`) +
-            FfiConverterBoolean.allocationSize(value.`blockHtml`)
+            FfiConverterBoolean.allocationSize(value.`blockHtml`) +
+            FfiConverterBoolean.allocationSize(value.`cjkFriendly`) +
+            FfiConverterOptionalString.allocationSize(value.`footnoteIdPrefix`) +
+            FfiConverterBoolean.allocationSize(value.`htmlAttributes`) +
+            FfiConverterBoolean.allocationSize(value.`retainCommittedHtml`)
     )
 
     override fun write(value: BrookConfig, buf: ByteBuffer) {
@@ -1734,6 +1772,42 @@ public object FfiConverterTypeBrookConfig: FfiConverterRustBuffer<BrookConfig> {
             FfiConverterOptionalSequenceString.write(value.`allowSchemes`, buf)
             FfiConverterBoolean.write(value.`lenientLists`, buf)
             FfiConverterBoolean.write(value.`blockHtml`, buf)
+            FfiConverterBoolean.write(value.`cjkFriendly`, buf)
+            FfiConverterOptionalString.write(value.`footnoteIdPrefix`, buf)
+            FfiConverterBoolean.write(value.`htmlAttributes`, buf)
+            FfiConverterBoolean.write(value.`retainCommittedHtml`, buf)
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.String?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
     }
 }
 
