@@ -289,3 +289,14 @@ test("the sanitizer drops attributionsrc, which is requested before any renderer
   expect(out).toContain('src="/own.png"');
   expect(out).not.toContain("evil");
 });
+
+test("`hidden` content stays hidden in React, as in the HTML it is made from", async () => {
+  await initBrook();
+  const config = { htmlAllowlist: [], blockHtml: true };
+  const options = [{}, { urlTransform: (u: string) => u }, { decorators: [{ match: "nothing", replace: () => "" }] }, { components: { b: "b" } }];
+  for (const more of options) {
+    const at = (content: string) => renderToStaticMarkup(<BrookMarkdownStatic content={content} config={config} {...(more as object)} />);
+    expect(at("<div hidden>secret</div>\n")).toContain('<div hidden="">secret</div>');
+    expect(at("x <span hidden>secret</span> y")).toContain('<span hidden="">secret</span>');
+  }
+});

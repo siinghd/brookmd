@@ -1,4 +1,4 @@
-import { createElement, Fragment, type ComponentType, type ReactElement, type ReactNode } from "react";
+import { createElement, Fragment, version, type ComponentType, type ReactElement, type ReactNode } from "react";
 import type { Components } from "./types";
 import type { Decorator, UrlTransform } from "./types-core";
 import { decorateSegments } from "./decorate";
@@ -68,15 +68,35 @@ const ATTR_MAP: Record<string, string> = Object.assign(Object.create(null), {
 
 // Attributes that are on just by being present. The core writes them HTML's way,
 // `checked=""`, and React reads an empty string as false: a finished task would show
-// an empty box. Listed per element, since on a component tag the same name is the
-// app's own prop.
-const BOOLEAN_ATTRS: Record<string, readonly string[]> = Object.assign(Object.create(null), {
-  input: ["checked", "disabled", "readonly", "required", "multiple"],
-  details: ["open"],
-  ol: ["reversed"],
-  audio: ["controls", "loop", "muted"],
-  video: ["controls", "loop", "muted"],
-});
+// an empty box, and `hidden` text would show. Every name here that React drops when
+// empty; it keeps the others (`download=""`, `ismap=""`) as they are.
+const BOOLEAN_ATTRS = new Set([
+  "checked", "controls", "default", "disabled", "hidden", "loop", "multiple", "muted",
+  "open", "readonly", "required", "reversed", "selected",
+]);
+// React knows `inert` since 19. Before that it is the other way round: the empty string
+// is kept and `true` is dropped.
+if (parseInt(version, 10) >= 19) BOOLEAN_ATTRS.add("inert");
+
+// Standard elements, to tell an override of `details` from an app's own component tag.
+const HTML_TAGS = new Set(
+  (
+    "a abbr address article aside audio b bdi bdo big blockquote br button caption center cite code col " +
+    "colgroup data datalist dd del details dfn dialog div dl dt em fieldset figcaption figure font footer " +
+    "form h1 h2 h3 h4 h5 h6 header hgroup hr i img input ins kbd label legend li main map mark menu meter " +
+    "nav ol optgroup option output p picture pre progress q rp rt ruby s samp search section select small " +
+    "source span strike strong sub summary sup svg table tbody td textarea tfoot th thead time tr track tt " +
+    "u ul var video wbr"
+  ).split(" "),
+);
+
+/**
+ * On a component tag, `open=""` is the app's own prop and stays as written. A custom
+ * element keeps it too: React hands those their attributes unchanged.
+ */
+function readsBooleans(tag: string, type: unknown): boolean {
+  return HTML_TAGS.has(tag.toLowerCase()) || (typeof type === "string" && !tag.includes("-"));
+}
 
 // URL-bearing attributes whose value must be scheme-checked. `htmlToReact` is
 // exported and may be handed untrusted HTML directly; React happily renders a
@@ -299,13 +319,14 @@ function attrsToProps(
   tag: string,
   attrs: Record<string, string | true>,
   key: string,
+  type: unknown,
   urlTransform?: UrlTransform,
 ): Record<string, unknown> {
   const props: Record<string, unknown> = { key };
   for (const name in attrs) {
     const lower = name.toLowerCase();
-    const value =
-      attrs[name] === "" && BOOLEAN_ATTRS[tag.toLowerCase()]?.includes(lower) ? true : attrs[name];
+    const on = BOOLEAN_ATTRS.has(lower) && (attrs[name] === "" || attrs[name] === true) && readsBooleans(tag, type);
+    const value = on ? true : attrs[name];
     // Defense-in-depth: never forward inline event handlers, even though
     // React drops most lowercase `on*` attrs — this also covers casings and
     // future React behavior.
@@ -342,7 +363,8 @@ function attrsToProps(
     // (plus the ATTR_MAP renames and xlink:href handled above) so weird casings
     // / `__proto__` / `constructor` can never become a React prop.
     if (!(lower in ATTR_MAP) && !SAFE_ATTR_NAME.test(name)) continue;
-    props[ATTR_MAP[lower] ?? name] = value;
+    // React knows `open` but not `OPEN`, which it would drop.
+    props[ATTR_MAP[lower] ?? (on ? lower : name)] = value;
   }
   return props;
 }
@@ -436,7 +458,7 @@ function nodesToReact(
     }
     const key = keyPrefix + idx;
     const type = resolveTagType(n.tag, components);
-    const props = attrsToProps(n.tag, n.attrs, key, ctx?.urlTransform);
+    const props = attrsToProps(n.tag, n.attrs, key, type, ctx?.urlTransform);
     if (VOID.has(n.tag.toLowerCase())) {
       out.push(createElement(type, props));
     } else {

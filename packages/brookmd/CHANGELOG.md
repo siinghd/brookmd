@@ -98,7 +98,8 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 - **An emoji split between two chunks** is no longer two replacement characters.
 - **React: a finished task stays ticked** when `components`, `urlTransform` or `decorators`
   is in use, and in `<BrookMarkdownStatic>`. `checked=""` was read as false. The same goes
-  for other boolean attributes, such as `open` on `<details>`.
+  for the other boolean attributes: `open` on `<details>` and `<dialog>`, and `hidden`, whose
+  text was shown.
 - **React: a single-use `stream` is read once under StrictMode**, and one that comes back
   after `null` does not duplicate its text.
 - **Solid: an option written inline no longer remounts the document on every token.** In

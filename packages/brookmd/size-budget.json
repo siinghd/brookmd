@@ -1,15 +1,15 @@
 {
   "brookmd": {
-    "gzip": 25298,
-    "brotli": 22648
+    "gzip": 25692,
+    "brotli": 22984
   },
   "brookmd/client": {
     "gzip": 7809,
     "brotli": 7050
   },
   "brookmd/react": {
-    "gzip": 24841,
-    "brotli": 22245
+    "gzip": 25231,
+    "brotli": 22558
   },
   "brookmd/stream": {
     "gzip": 4124,
@@ -24,8 +24,8 @@
     "brotli": 3718
   },
   "brookmd/server/react": {
-    "gzip": 11040,
-    "brotli": 9779
+    "gzip": 11415,
+    "brotli": 10090
   },
   "brookmd/dom": {
     "gzip": 16540,
@@ -60,8 +60,8 @@
     "brotli": 4192
   },
   "brookmd/html-to-react": {
-    "gzip": 3871,
-    "brotli": 3498
+    "gzip": 4261,
+    "brotli": 3821
   },
   "brookmd/block-props": {
     "gzip": 789,

@@ -115,16 +115,33 @@ test("boolean attributes as the core writes them (`checked=\"\"`) stay on", () =
   same('<li><input type="checkbox" disabled=""/> not done</li>');
   same('<details open=""><summary>s</summary></details>');
   same('<ol reversed="" start="3"><li>x</li></ol>');
+  same('<dialog open="">x</dialog>');
+  same('<fieldset disabled="">x</fieldset>');
+  same('<div inert="">x</div>');
+});
+
+test("`hidden` keeps content hidden on every element, whatever its case or an override", () => {
+  const same = (html: string) => expect(render(htmlToReact(html, {}))).toBe(html);
+  same('<div hidden="">secret</div>');
+  same('<p>x <span hidden="">secret</span> y</p>');
+  same('<section hidden=""><p>secret</p></section>');
+  same('<x-note hidden="">secret</x-note>');
+  expect(render(htmlToReact('<div HIDDEN="">secret</div>', {}))).toBe('<div hidden="">secret</div>');
+  expect(render(htmlToReact("<details OPEN>x</details>", {}))).toBe('<details open="">x</details>');
+  // A component tag nobody registered is an element like any other.
+  expect(render(htmlToReact('<card hidden="">secret</card>', {}))).toBe('<card hidden="">secret</card>');
+  const div = (p: object) => createElement("div", p);
+  expect(render(htmlToReact('<div hidden="">secret</div>', { div }))).toBe('<div hidden="">secret</div>');
 });
 
 test("on a component tag an empty attribute is the app's own prop, unchanged", () => {
   const seen: unknown[] = [];
-  const tik = (p: { open?: unknown }) => {
-    seen.push(p.open);
+  const tik = (p: { open?: unknown; hidden?: unknown }) => {
+    seen.push(p.open, p.hidden);
     return null;
   };
-  render(htmlToReact('<tik open=""></tik>', { tik }));
-  expect(seen).toEqual([""]);
+  render(htmlToReact('<tik open="" hidden=""></tik>', { tik }));
+  expect(seen).toEqual(["", ""]);
 });
 
 test("parses nested lists", () => {
