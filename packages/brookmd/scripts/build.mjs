@@ -220,6 +220,8 @@ assert(/\bfrom\s*["']react["']/.test(read("server-react.js")), "dist/server-reac
 // directive as its FIRST statement a framework loads it into the server graph.
 assert(/^["']use client["'];/.test(read("react.js")), 'dist/react.js must start with "use client"');
 
+assert(/^["']use client["'];/.test(read("stream-react.js")), 'dist/stream-react.js must start with "use client"');
+
 // The event-stream decoder is only for apps that receive one: client.js must load it
 // on demand, and it must bring nothing but the warning helper along.
 assert(/\bimport\(\s*["']\.\/sse\.js["']\s*\)/.test(read("client.js")), "client.js must import ./sse.js dynamically");

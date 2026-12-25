@@ -4,7 +4,8 @@ import { GlobalWindow } from "happy-dom";
 import { StrictMode, act, createElement, useState } from "react";
 import { BrookClient, BrookPool } from "../src/client";
 import { BrookMarkdown } from "../src/react";
-import { textDeltas } from "../src/stream";
+import { smoothStream, textDeltas, type SmoothClock } from "../src/stream";
+import { useSmoothText } from "../src/stream-react";
 import { WorkerCore, type ParserLike } from "../src/worker-core";
 import type { FromWorker, ToWorker, WorkerLike } from "../src/types-core";
 
@@ -183,6 +184,7 @@ describe.skipIf(!haveWasm)("<BrookMarkdown>", () => {
   for (const [name, stream] of [
     ["the Response itself", (r: Response) => r],
     ["textDeltas(response)", (r: Response) => textDeltas(r)],
+    ["smoothStream(textDeltas(response))", (r: Response) => smoothStream(textDeltas(r), { maxLagMs: 60 })],
   ] as const) {
     test(`stream={${name}} written inline survives StrictMode and parent re-renders`, async () => {
       const res = respond(events(MARKDOWN));
@@ -214,5 +216,75 @@ describe.skipIf(!haveWasm)("<BrookMarkdown>", () => {
     await mount(createElement(BrookMarkdown, { stream: res, onError: (e: Error) => void errors.push(e.message) }));
     await act(async () => wait(20));
     expect(errors).toEqual(["No credit"]);
+  });
+});
+
+describe("useSmoothText", () => {
+  let now = 0;
+  let timers: (() => void)[] = [];
+  const clock: SmoothClock = {
+    now: () => now,
+    setTimeout: (run) => (timers.push(run), run),
+    clearTimeout: (run) => void (timers = timers.filter((t) => t !== run)),
+  };
+  const advance = (ms: number) =>
+    act(async () => {
+      for (const end = now + ms; now < end; ) {
+        now += 16;
+        const due = timers;
+        timers = [];
+        for (const run of due) run();
+      }
+    });
+
+  function setup(strict: boolean, first: string | null, streaming?: boolean) {
+    const seen: { content: string; streaming?: boolean }[] = [];
+    function Probe(props: { text: string | null; streaming?: boolean }) {
+      seen.push(useSmoothText(props.text, { streaming: props.streaming, clock }));
+      return null;
+    }
+    const view = (text: string | null, s?: boolean) => {
+      const probe = createElement(Probe, { text, streaming: s });
+      return strict ? createElement(StrictMode, null, probe) : probe;
+    };
+    return {
+      seen,
+      start: () => mount(view(first, streaming)),
+      set: (text: string | null, s?: boolean) => act(async () => root!.render(view(text, s))),
+    };
+  }
+
+  for (const strict of [false, true]) {
+    test(`paces a growing string and ends in the same render as the source${strict ? " (StrictMode)" : ""}`, async () => {
+      const t = setup(strict, null, true);
+      await t.start();
+      const text = "several words that arrive in one burst ".repeat(4);
+      await t.set(text, true);
+      expect(t.seen.at(-1)!.content).toBe("");
+      await advance(160);
+      const half = t.seen.at(-1)!.content;
+      expect(half.length).toBeGreaterThan(20);
+      expect(half.length).toBeLessThan(text.length - 20);
+      expect(text.startsWith(half)).toBe(true);
+      const renders = t.seen.length;
+      await t.set(text + "end", false);
+      expect(t.seen[renders]).toEqual({ content: text + "end", streaming: false });
+      expect(t.seen.at(-1)).toEqual({ content: text + "end", streaming: false });
+      expect(timers.length).toBe(0);
+    });
+  }
+
+  test("text present on the first render, and text that replaces it, show at once", async () => {
+    const t = setup(true, "restored so far", true);
+    await t.start();
+    expect(t.seen.every((s) => s.content === "restored so far")).toBe(true);
+    const renders = t.seen.length;
+    await t.set("another message", true);
+    expect(t.seen.slice(renders).every((s) => s.content === "another message")).toBe(true);
+    await t.set("", true);
+    expect(t.seen.at(-1)!.content).toBe("");
+    await t.set("a new one", true);
+    await advance(400);
+    expect(t.seen.at(-1)!.content).toBe("a new one");
   });
 });
