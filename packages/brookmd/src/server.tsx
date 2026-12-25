@@ -1,4 +1,5 @@
 import initWasmAsync, { BrookParser, initSync } from "./wasm/brook_md_core.js";
+import { configureParser } from "./configure-parser";
 import type { Block, ParserConfig } from "./types";
 
 /**
@@ -80,31 +81,10 @@ export function initBrook(opts?: { wasm?: BufferSource | WebAssembly.Module }): 
 }
 
 // Configure a one-shot parser exactly as the worker does, so server output is
-// byte-identical to the streamed/browser output (defaults: autolinks + alerts
-// on, raw HTML escaped, footnotes/math off).
+// byte-identical to the streamed/browser output.
 function makeParser(config?: ParserConfig): BrookParser {
   const p = new BrookParser();
-  p.setGfmAutolinks(config?.gfmAutolinks ?? true);
-  p.setGfmAlerts(config?.gfmAlerts ?? true);
-  p.setGfmTagfilter(config?.gfmTagfilter ?? false);
-  p.setGfmFootnotes(config?.gfmFootnotes ?? false);
-  p.setGfmMath(config?.gfmMath ?? false);
-  p.setDirAuto(config?.dirAuto ?? false);
-  p.setLenientLists(config?.lenientLists ?? false);
-  p.setSoftBreaks(config?.softBreaks ?? false);
-  p.setA11y(config?.a11y ?? false);
-  p.setUnsafeHtml(config?.unsafeHtml ?? false);
-  p.setComponentTags(config?.componentTags ?? []);
-  p.setInlineComponentTags(config?.inlineComponentTags ?? []);
-  // Engage the safe raw-HTML sanitizer when either list is provided (even []).
-  p.setHtmlSanitize(
-    config?.htmlAllowlist !== undefined || config?.dropHtmlTags !== undefined,
-    config?.htmlAllowlist ?? [],
-    config?.dropHtmlTags ?? [],
-  );
-  p.setBlockHtml(config?.blockHtml ?? false);
-  p.setAllowSchemes(config?.allowSchemes ?? []);
-  p.setBlockData(config?.blockData ?? false);
+  configureParser(p, config);
   // Pinned ON, unlike the worker: `parseToBlocks` (and `renderToString` through
   // it) assembles the document from `allBlocks()` at the end, so the parser must
   // still hold every committed block's HTML. A `retainCommittedHtml: false` in

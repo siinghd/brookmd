@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import init, { BrookParser } from "./wasm/brook_md_core.js";
+import { configureParser } from "./configure-parser";
 import type { ParserConfig } from "./types";
 import { WorkerCore, type ParserLike } from "./worker-core";
 
@@ -17,32 +18,10 @@ let wasmExports: { memory?: { buffer?: ArrayBufferLike } } | null = null;
 // The message/readiness state machine lives in WorkerCore (testable without
 // WASM); this shell injects the WASM-specific dependencies.
 const core = new WorkerCore({
-  // Create + configure a parser for a stream. Omitted config fields fall back to
-  // the library defaults — autolinks + alerts on (LLM output is full of bare
-  // URLs and `> [!NOTE]` blocks), raw HTML escaped, footnotes/math off.
+  // Create + configure a parser for a stream.
   makeParser(c: ParserConfig | undefined): ParserLike {
     const p = new BrookParser();
-    p.setGfmAutolinks(c?.gfmAutolinks ?? true);
-    p.setGfmAlerts(c?.gfmAlerts ?? true);
-    p.setGfmTagfilter(c?.gfmTagfilter ?? false);
-    p.setGfmFootnotes(c?.gfmFootnotes ?? false);
-    p.setGfmMath(c?.gfmMath ?? false);
-    p.setDirAuto(c?.dirAuto ?? false);
-    p.setLenientLists(c?.lenientLists ?? false);
-    p.setSoftBreaks(c?.softBreaks ?? false);
-    p.setA11y(c?.a11y ?? false);
-    p.setUnsafeHtml(c?.unsafeHtml ?? false);
-    p.setComponentTags(c?.componentTags ?? []);
-    p.setInlineComponentTags(c?.inlineComponentTags ?? []);
-    // Engage the safe raw-HTML sanitizer when either list is provided (even []).
-    p.setHtmlSanitize(
-      c?.htmlAllowlist !== undefined || c?.dropHtmlTags !== undefined,
-      c?.htmlAllowlist ?? [],
-      c?.dropHtmlTags ?? [],
-    );
-    p.setBlockHtml(c?.blockHtml ?? false);
-    p.setAllowSchemes(c?.allowSchemes ?? []);
-    p.setBlockData(c?.blockData ?? false);
+    configureParser(p, c);
     // Committed HTML retention is OFF by default here (the core defaults it ON
     // for the bindings' `allBlocks` readers). This worker never calls
     // allBlocks(): every committed block leaves in the patch that commits it and
