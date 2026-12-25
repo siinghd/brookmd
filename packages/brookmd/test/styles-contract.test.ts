@@ -176,7 +176,7 @@ test("every custom property the theme uses is defined for light and dark", () =>
 // `<div>`) is app markup, whose lists keep the app's own markers.
 const APP_ANCESTOR =
   ".brook-md :not(ul, ol, li, blockquote, .markdown-alert, .footnotes, .brook-block, " +
-  ".brook-block-component > :not(nav), :where(:has(.brook-block))) *";
+  ".brook-block-component > :not(nav)) *";
 
 /** Declarations of the rule whose selector is exactly `sel`. */
 const rule = (sel: string): string => {
@@ -214,11 +214,19 @@ test("every list marker rule weighs one class and leaves lists with a class alon
   // Heavier, and `list-none` or an app's `.chat ul` would lose. The cascade itself
   // is checked in a browser by web/delivery.smoke.mjs.
   const rules = [...cssCode.matchAll(/^(.*)\{[^}]*list-style-type:/gm)].map((m) => m[1].trim());
-  expect(rules.length).toBe(11);
+  expect(rules.length).toBe(13);
   for (const sel of rules) {
     expect(sel).toMatch(/^\.brook-md :where\(.*\)$/);
     expect(sel).toContain("[class]");
   }
+});
+
+test("no selector asks whether an element has some deep descendant", () => {
+  // `:has(.x)` on an ancestor makes the browser restyle the document on every
+  // streamed change, so the cost of a token grows with the thread. `:has(> x)` does not.
+  const args = [...cssCode.matchAll(/:has\(\s*([^)]*)/g)].map((m) => m[1]);
+  expect(args.length).toBeGreaterThan(0);
+  for (const arg of args) expect(arg).toMatch(/^>/);
 });
 
 test("a task item shows its checkbox and no bullet, with and without `a11y`", () => {
