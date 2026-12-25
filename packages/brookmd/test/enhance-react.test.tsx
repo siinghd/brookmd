@@ -34,7 +34,10 @@ beforeEach(() => {
 });
 afterEach(() => {
   // React reports a DOM it cannot reconcile here, or by throwing out of act().
-  expect(errors.mock.calls).toEqual([]);
+  // Other suites leave never-ready fake workers behind, whose 20 s timers may log
+  // during ours; those are not about this page.
+  const ours = errors.mock.calls.filter((args: unknown[]) => !args.some((a) => /worker did not become ready/.test(String(a))));
+  expect(ours).toEqual([]);
   errors.mockRestore();
   warnings.mockRestore();
   __resetWarnOnce();
