@@ -109,6 +109,14 @@ Every element of `newly_committed`, `active`, and the `allBlocks()` array is a
 | `open` | `bool` | `true` while the block is still being built; `false` once closed. |
 | `speculative` | `bool` | `true` when `open == false` but the close came from speculation; a later chunk may revise the block. |
 
+`start` and `end` are not line boundaries. A block normally starts at the beginning
+of a line, but it can start in the middle of one, when text follows the closer of a
+display-math block of several lines, or the closing tag of a component block. In
+`"$$\nx\n$$ and so on\n"` the `MathBlock` is bytes 0 to 7, right after the second `$$`,
+and a `Paragraph` starts at byte 8, the `a`. A consumer that maps a block back to the
+source must use the offsets as they are, and must not split the source into lines to
+find a block.
+
 Illustrative full object (field order is the `Block` struct order; the `kind`
 sub-object uses the exact bytes from §6):
 
@@ -413,6 +421,8 @@ out in release notes.
 
 **Version history:**
 
+- **1.3.0, clarified** — a block may start or end in the middle of a line (§3). No
+  field or type changed, so the version did not either.
 - **1.3.0** — additive optional `data` fields: `CodeBlockData.meta` (always-on
   fence info-string remainder; key absent when the fence has none) and
   `ListItemData.start` (absolute source byte offset per item, present only
