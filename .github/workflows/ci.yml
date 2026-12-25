@@ -93,7 +93,8 @@ jobs:
 
   js:
     name: WASM build + JS package (types, component/pool/store tests)
-    runs-on: ubuntu-latest
+    # Playwright 1.60 has no Chromium for Ubuntu 26.04, which `ubuntu-latest` now is.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
