@@ -218,7 +218,9 @@ assert(/\bfrom\s*["']react["']/.test(read("server-react.js")), "dist/server-reac
 
 // brookmd/react is a client module (hooks, a class error boundary); without the
 // directive as its FIRST statement a framework loads it into the server graph.
-assert(/^["']use client["'];/.test(read("react.js")), 'dist/react.js must start with "use client"');
+for (const file of ["react.js", "enhance-react.js"]) {
+  assert(/^["']use client["'];/.test(read(file)), `dist/${file} must start with "use client"`);
+}
 
 // brookmd/enhance serves every framework, and bundles no typesetter.
 assert(!/\b(from|import)\b\s*\(?\s*["']/.test(read("enhance.js")), "dist/enhance.js must import nothing");
