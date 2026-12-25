@@ -1,6 +1,6 @@
-import { createEffect, createSignal, onCleanup, untrack, type Accessor, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor, type JSX } from "solid-js";
 import type { BrookClient } from "./client";
-import { pickMountOptions, tailOpenBlockId, type MountHandle, type MountOptions } from "./dom";
+import { MOUNT_OPTION_KEYS, pickMountOptions, tailOpenBlockId, type MountHandle, type MountOptions } from "./dom";
 import {
   createClientSource,
   createMounter,
@@ -14,8 +14,9 @@ import {
  *
  * Deliberately thin lifecycle glue: an effect mounts the renderer and `onCleanup`
  * tears it down. The effect tracks only which client and options the props hold,
- * and remounts when one of them changes. Streaming never re-runs it: the DOM
- * renderer has its own `client.subscribe` loop and patches the container directly.
+ * and remounts when one of them changes. Streaming never re-runs it, with a
+ * `client` or with `content`: the DOM renderer has its own `client.subscribe` loop
+ * and patches the container directly.
  *
  * Ownership: unmount never destroys a `client` you passed in. With `content` the
  * component owns the client, and does.
@@ -30,22 +31,32 @@ export interface BrookMarkdownProps extends MountOptions, ClientOrContentProps {
 /**
  * Mount the DOM renderer and register its teardown — the testable core, free of
  * JSX and of Solid's runtime so it runs under any toolchain. The registrars are
- * injected: `registerCleanup` is Solid's `onCleanup`, and `registerEffect` its
- * `createEffect`. Without `registerEffect` later changes to the props are ignored.
+ * injected: `registerCleanup` is Solid's `onCleanup`, `registerEffect` its
+ * `createEffect` and `registerMemo` its `createMemo`. Without `registerEffect`
+ * later changes to the props are ignored.
  */
 export function mountSolid(
   getProps: () => BrookMarkdownProps,
   container: HTMLElement,
   registerCleanup: (fn: () => void) => void,
   registerEffect: (fn: () => void) => void = (fn) => fn(),
+  registerMemo: <T>(fn: () => T) => () => T = (fn) => fn,
 ): MountHandle {
   // One read is enough: Solid's props are a single object with live fields.
   const props = getProps();
   const source = createClientSource(() => props, () => "content" in props);
   const mounter = createMounter(container);
+  // Solid compiles `urlTransform={createUrlPolicy({ … })}` to a getter that builds
+  // a new function on every read. Each prop is read through its own memo, so one is
+  // read again only when a signal inside it changed, never because `content` did.
+  const currentClient = registerMemo(() => source.current());
+  const live: MountOptions = {};
+  for (const key of MOUNT_OPTION_KEYS) {
+    Object.defineProperty(live, key, { get: registerMemo(() => props[key]), enumerable: true });
+  }
   registerEffect(() => {
-    const client = source.current();
-    const options = pickMountOptions(props);
+    const client = currentClient();
+    const options = pickMountOptions(live);
     // Mounting renders, which runs the app's overrides. A signal read in there
     // must not become a reason to run this again.
     untrack(() => mounter.update(client, options));
@@ -115,7 +126,7 @@ export function BrookMarkdown(props: BrookMarkdownProps): JSX.Element {
   if (typeof props.style === "string") container.setAttribute("style", props.style);
   else if (props.style)
     for (const [k, v] of Object.entries(props.style)) container.style.setProperty(k, String(v));
-  mountSolid(() => props, container, onCleanup, createEffect);
+  mountSolid(() => props, container, onCleanup, createEffect, (fn) => createMemo(fn));
   return container;
 }
 

@@ -83,5 +83,49 @@ assert.equal(owned.host.querySelector(".brook-md"), mounted);
 owned.dispose();
 assert.equal(destroyed, 1);
 
+// Options written inline. Solid compiles a call or an array literal in JSX to a
+// getter that builds a new value on every read, so reading one again remounts.
+{
+  const [text, setText] = createSignal("");
+  const [forced, setForced] = createSignal(false);
+  let policies = 0;
+  const { host, dispose } = createRoot((dispose) => ({
+    dispose,
+    host: BrookMarkdown({
+      get content() { return text(); },
+      get urlTransform() { return policies++, (url) => url; },
+      get decorators() { return [{ match: "x", replace: () => "y" }]; },
+      // Depends on the content, but its value seldom changes.
+      get virtualize() { return forced() || text().length > 1000; },
+    }),
+  }));
+  const root = () => host.querySelector(".brook-md");
+  const before = root();
+  for (let i = 1; i <= 100; i++) setText("t".repeat(i));
+  assert.equal(root(), before, "new content remounted the document");
+  assert.equal(policies, 1, "new content read an unrelated option again");
+  setForced(true);
+  assert.notEqual(root(), before, "an option change did not remount in content mode");
+  assert.equal(policies, 1, "changing one option read another again");
+  dispose();
+}
+
+// client -> null keeps the last document; content arriving then takes over.
+{
+  const c = fakeClient("mine");
+  const [client, setClient] = createSignal(c);
+  const [text, setText] = createSignal(null);
+  const { host, dispose } = createRoot((dispose) => ({
+    dispose,
+    host: BrookMarkdown({ get client() { return client(); }, get content() { return text(); } }),
+  }));
+  setClient(null);
+  assert.equal(host.textContent, "mine");
+  setText("x");
+  assert.equal(host.textContent, "", "still showing the client that was taken away");
+  assert.equal(c.listeners.size, 0);
+  dispose();
+}
+
 assert.throws(() => createRoot(() => BrookMarkdown({})), /Pass `content`/);
 console.log("ok");
