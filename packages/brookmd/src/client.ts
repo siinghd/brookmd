@@ -806,6 +806,8 @@ export class BrookClient {
   // echoed back on each patch; a patch whose epoch is older than this is a
   // pre-reset straggler and is dropped before it can repopulate the cleared store.
   private epoch = 0;
+  // Set by reattach(): patches of the feed before destroy() may still be in flight.
+  private reattached = false;
 
   // --- Preserved-view divergence swap (setContent's reset+reparse path) ---
   // The displayed snapshot captured by softReset(). While set, getSnapshot()
@@ -1288,7 +1290,13 @@ export class BrookClient {
           // document. A hydrated client therefore needs no resume re-feed — this
           // append IS the re-parse, over the very view softReset just preserved.
           this.retireHydration();
+        } else if (this.reattached) {
+          // The store is empty only because the first feed's patches are still on
+          // their way. This feed replaces that one, and its block ids start over, so
+          // patches of both in one store would repeat ids.
+          this.epoch += 1;
         }
+        this.reattached = false;
         // With no baseline this append is the whole document. After reattach() the
         // buffer still holds it from before, and a recovery would render it twice.
         if (this.lastContent === "") this.recoveryBuffer = "";
@@ -1708,6 +1716,7 @@ export class BrookClient {
     }
     this.pool.reattach(this.streamId, this.pw, (msg) => this.onMessage(msg));
     this.attached = true;
+    this.reattached = true;
     // The worker discarded this stream's config on `dispose` (unlike `reset`,
     // which keeps it), so re-send it on the next message — otherwise the parser
     // would be rebuilt with library defaults (gfmMath / componentTags / … lost).

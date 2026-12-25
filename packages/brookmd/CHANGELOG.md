@@ -126,6 +126,8 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   text was shown, and `disabled` (see "Changed").
 - **React: a single-use `stream` is read once under StrictMode**, and one that comes back
   after `null` does not duplicate its text.
+- **React: `content` under StrictMode** no longer logs a duplicate key when the page's worker
+  is already running.
 - **Solid: an option written inline no longer remounts the document on every token.** In
   every binding a new `onLinkClick` or `onRenderMetrics` takes over without a remount.
 - **List markers survive a CSS reset** such as Tailwind's, in lists that markdown writes.

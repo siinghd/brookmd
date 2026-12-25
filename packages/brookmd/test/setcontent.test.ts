@@ -105,6 +105,48 @@ test("reattach() clears the baseline (StrictMode dev double-mount re-feeds)", ()
   expect(appendedChunks(created[0])).toEqual(["hello", "hello"]);
 });
 
+test("a re-feed after reattach() drops the first feed's late patches (StrictMode, warm worker)", () => {
+  const { client, created } = setup();
+  const block = (id: number, open = false): Block => ({
+    id, kind: { type: "Paragraph" }, start: id, end: id + 1, html: `<p>${id}</p>`, open, speculative: false,
+  });
+  const patch = (epoch: number | undefined, committed: Block[], active: Block[], final: boolean): FromWorker => ({
+    type: "patch", streamId: 1, epoch, final, appendedBytes: 0, parseMicros: 0, retainedBytes: 0, wasmMemoryBytes: 0,
+    patch: JSON.stringify({ newly_committed: committed, active }),
+  });
+  client.setContent("doc", { done: true });
+  client.destroy();
+  client.reattach();
+  client.setContent("doc", { done: true });
+  const w = created[0];
+  const [first, second] = w.sent.flatMap((m) => (m.type === "append" ? [m.epoch] : []));
+  // Both feeds' patches arrive only now. The first one's committed 0..2.
+  w.fire(patch(first, [block(0), block(1), block(2)], [], true));
+  expect(client.getSnapshot()).toEqual([]);
+  w.fire(patch(second, [block(0), block(1)], [block(2, true)], false));
+  expect(client.getSnapshot().map((b) => b.id)).toEqual([0, 1, 2]);
+  w.fire(patch(second, [block(2)], [], true));
+  expect(client.getSnapshot().map((b) => [b.id, b.open])).toEqual([[0, false], [1, false], [2, false]]);
+});
+
+test("content fed once before a StrictMode remount still shows: its late patches are kept", () => {
+  const { client, created } = setup();
+  client.append("doc");
+  client.finalize();
+  client.destroy();
+  client.reattach();
+  const sent = created[0].sent.find((m) => m.type === "append") as { epoch?: number };
+  created[0].fire({
+    type: "patch", streamId: 1, epoch: sent.epoch, final: true, appendedBytes: 0, parseMicros: 0, retainedBytes: 0,
+    wasmMemoryBytes: 0,
+    patch: JSON.stringify({
+      newly_committed: [{ id: 0, kind: { type: "Paragraph" }, start: 0, end: 3, html: "<p>doc</p>", open: false, speculative: false }],
+      active: [],
+    }),
+  });
+  expect(client.getSnapshot().map((b) => b.html)).toEqual(["<p>doc</p>"]);
+});
+
 // --------------------------------------------------------------------------
 // PRESERVED-VIEW DIVERGENCE SWAP — the once-at-the-end reprocess path must be
 // seamless: no empty frame, unchanged blocks keep object identity (and id →
