@@ -11,8 +11,9 @@
 // pre-compiled JS instead of raw .ts/.tsx (Socket "unusual packaging" fix) while
 // keeping every downstream resolution identical to the raw-source behaviour.
 //
-// One generated file is the exception, for pages where that worker file cannot
-// start: dist/embedded.js, the worker as a string, imported on demand. See step 7.
+// Two generated files are the exception, both for pages where that worker file
+// cannot start: dist/embedded.js (the worker as a string, imported on demand) and
+// dist/standalone.js (everything in one file, for a <script> tag). See step 7.
 //
 // Three steps plain tsc/esbuild SILENTLY OMIT — each a hard downstream break if
 // skipped (see test/consumer-smoke):
@@ -314,6 +315,28 @@ export const wasmBase64 = () => import("./wasm/brook_md_core_inline.js").then((m
 );
 // Only an input to the string above.
 for (const file of ["worker-inline.js", "worker-inline.d.ts"]) rmSync(path.join(distDir, file));
+
+const standalone = await bundle({
+  entryPoints: [path.join(distDir, "standalone.js")],
+  format: "esm",
+  minify: true,
+  legalComments: "none",
+  // No bundler and no `process` on such a page, so settle the dev-only branches here.
+  define: { "process.env.NODE_ENV": '"production"' },
+  plugins: [
+    {
+      name: "standalone-asset-urls",
+      setup(b) {
+        b.onResolve({ filter: /\/asset-urls\.js$/ }, () => ({ path: path.join(distDir, "asset-urls.standalone.js") }));
+      },
+    },
+  ],
+});
+assert(!/new URL\(\s*["']\.\/worker/.test(standalone), "dist/standalone.js still asks for a separate worker file");
+assert(!/\b(?:import|from)\s*\(?\s*["']/.test(standalone), "dist/standalone.js is not self-contained");
+writeFileSync(path.join(distDir, "standalone.js"), standalone);
+// Only an input to the bundle above.
+for (const file of ["asset-urls.standalone.js", "asset-urls.standalone.d.ts"]) rmSync(path.join(distDir, file));
 
 // Everything embedded must stay behind a dynamic import in the normal entries: a
 // bundled app downloads it only when its worker file cannot start.
