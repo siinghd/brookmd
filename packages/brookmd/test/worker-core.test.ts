@@ -298,3 +298,72 @@ test("free() throwing on a poisoned instance does not escape reset() or dispose(
   h2.core.handle({ type: "append", streamId: 1, chunk: "x" });
   expect(() => h2.core.handle({ type: "dispose", streamId: 1 })).not.toThrow();
 });
+
+// ── Chunks that split a surrogate pair ───────────────────────────────────────
+
+const HIGH = "\uD83D"; // first half of U+1F44D
+const LOW = "\uDC4D";
+
+test("a chunk ending mid surrogate pair holds the half back until the rest arrives", () => {
+  const h = harness();
+  h.core.markReady();
+  h.core.handle({ type: "append", streamId: 1, chunk: "ok " + HIGH });
+  expect(h.created[0].calls).toEqual(["append:ok "]);
+  h.core.handle({ type: "append", streamId: 1, chunk: LOW + "!" });
+  expect(h.created[0].calls).toEqual(["append:ok ", `append:${HIGH + LOW}!`]);
+  // The reported length counts what the parser has actually been given.
+  const last = patches(h.posted).at(-1) as Extract<FromWorker, { type: "patch" }>;
+  expect(last.appendedBytes).toBe(6);
+});
+
+test("a lone half pair posts nothing, terminates, and does not starve other streams", () => {
+  const queued: (() => void)[] = [];
+  const posted: FromWorker[] = [];
+  const parsers: FakeParser[] = [];
+  const core = new WorkerCore({
+    makeParser: () => {
+      const p = new FakeParser();
+      parsers.push(p);
+      return p;
+    },
+    post: (m) => posted.push(m),
+    memBytes: () => 0,
+    schedule: (fn) => queued.push(fn),
+  });
+  core.markReady();
+  core.handle({ type: "append", streamId: 1, chunk: HIGH });
+  core.handle({ type: "append", streamId: 2, chunk: "x" });
+  queued.shift()!(); // one flush drains both streams
+  expect(queued.length).toBe(0);
+  expect(patches(posted).map((m) => (m as { streamId: number }).streamId)).toEqual([2]);
+  core.handle({ type: "append", streamId: 1, chunk: LOW });
+  queued.shift()!();
+  expect(parsers[1].calls).toEqual([`append:${HIGH + LOW}`]);
+});
+
+test("finalize hands over a half pair that never completed, before finalizing", () => {
+  const h = harness();
+  h.core.markReady();
+  h.core.handle({ type: "append", streamId: 1, chunk: "a" + HIGH });
+  h.core.handle({ type: "finalize", streamId: 1 });
+  expect(h.created[0].calls).toEqual(["append:a", `append:${HIGH}`, "finalize"]);
+});
+
+test("the same holds when finalize was requested before the WASM was ready", () => {
+  const h = harness();
+  h.core.handle({ type: "append", streamId: 1, chunk: "a" + HIGH });
+  h.core.handle({ type: "finalize", streamId: 1 });
+  h.core.markReady();
+  expect(h.created[0].calls).toEqual(["append:a", `append:${HIGH}`, "finalize"]);
+});
+
+test("reset and dispose drop a held half pair, so it cannot leak into the next document", () => {
+  for (const type of ["reset", "dispose"] as const) {
+    const h = harness();
+    h.core.markReady();
+    h.core.handle({ type: "append", streamId: 1, chunk: "a" + HIGH });
+    h.core.handle({ type, streamId: 1 });
+    h.core.handle({ type: "append", streamId: 1, chunk: "b" });
+    expect(h.created[1].calls).toEqual(["append:b"]);
+  }
+});

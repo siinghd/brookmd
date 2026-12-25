@@ -28,6 +28,17 @@ export interface WorkerCoreDeps {
 }
 
 /**
+ * True when `s` stops halfway through a surrogate pair. The parser takes UTF-8,
+ * which has no encoding for half a pair, so handing it over would turn BOTH
+ * halves into U+FFFD for good — `text.slice(0, i)` typewriter code splits an
+ * emoji this way all the time.
+ */
+function endsMidPair(s: string): boolean {
+  const last = s.charCodeAt(s.length - 1); // NaN for "" → false
+  return last >= 0xd800 && last <= 0xdbff;
+}
+
+/**
  * The worker's message reducer + WASM-readiness gate, extracted from the worker
  * shell so its trickiest invariant is testable without a real Worker or WASM.
  *
@@ -169,8 +180,17 @@ export class WorkerCore {
     this.flushScheduled = false;
     if (!this.ready || this.pending.size === 0) return; // buffer stays put until WASM is ready
     // Process every stream with buffered input this microtask.
-    for (const [streamId, chunk] of this.pending) {
-      this.pending.delete(streamId);
+    for (const [streamId, buffered] of this.pending) {
+      let chunk = buffered;
+      if (endsMidPair(buffered)) {
+        // Hold the half pair back for the next append; `doFinalize` hands it over
+        // if the stream ends there. Overwritten IN PLACE: a delete + set would
+        // move the key to the end of the Map and this loop would visit it forever.
+        this.pending.set(streamId, buffered.slice(-1));
+        chunk = buffered.slice(0, -1);
+      } else {
+        this.pending.delete(streamId);
+      }
       if (chunk.length === 0) continue;
       const t0 = performance.now();
       try {
