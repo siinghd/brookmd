@@ -37,6 +37,7 @@ export interface BrookMarkdownAttributes {
   "streaming-highlight"?: Flag | "wavefront" | "eager";
   batch?: Flag;
   "morph-open-blocks"?: Flag;
+  reveal?: Flag;
 }
 
 /** Set as properties by React 19. React 18 cannot: use a ref for these there.

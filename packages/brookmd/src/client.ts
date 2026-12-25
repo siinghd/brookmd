@@ -1869,6 +1869,16 @@ export class BrookClient {
     this.rebuildCount++;
   }
 
+  /**
+   * Internal: whether more text may still arrive. False from `finalize()` on, while
+   * its last patches are still under way: a message that arrives whole passes through
+   * an open block too, and the `reveal` animation must not take it for a stream.
+   */
+  __isStreaming(): boolean {
+    const blocks = this.getSnapshot();
+    return !this.contentDone && blocks.length > 0 && blocks[blocks.length - 1].open;
+  }
+
   getMetrics() {
     const elapsed = this.firstAppendMs ? Math.max(1, performance.now() - this.firstAppendMs) : 1;
     return {

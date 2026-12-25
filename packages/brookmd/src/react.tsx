@@ -25,6 +25,7 @@ import { MathBlock } from "./renderers/Math";
 import { Mermaid } from "./renderers/Mermaid";
 import { htmlToReact } from "./html-to-react";
 import { useHtmlSplice } from "./react-splice";
+import { useReveal } from "./react-reveal";
 import { warnOnce } from "./warn";
 
 // Moved to a module server code can load; still exported here for existing imports.
@@ -230,6 +231,17 @@ interface BrookMarkdownProps {
    */
   streamingHighlight?: boolean | "wavefront" | "eager";
   /**
+   * Fade new text in as it streams. Off by default. No effect on the
+   * server or on hydration.
+   *
+   * Uses the CSS Custom Highlight API, so the document itself is not changed. Text
+   * that was already shown never fades again, and neither does a document that
+   * arrives whole. Code, math and diagrams appear as they do without it. Where the
+   * browser has no Custom Highlight API, or the user prefers reduced motion, text
+   * just appears.
+   */
+  reveal?: boolean;
+  /**
    * @internal TEST-ONLY. Turn off the incremental apply paths (the open code
    * block's frozen/tail mirror and the open generic block's delta splice) so
    * every patch re-renders the whole block through React, exactly as it did
@@ -419,6 +431,7 @@ function BrookMarkdownFromClient({
   urlTransform,
   onBlockError,
   onLinkClick,
+  reveal,
   fallback,
 }: BrookMarkdownProps & { client: BrookClient }) {
   const blocks = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
@@ -466,6 +479,7 @@ function BrookMarkdownFromClient({
   // to the per-block memo and enabling it adds no per-block work. The anchor is
   // resolved from the event target on the (rare) click, not at render time.
   const rootRef = useRef<HTMLDivElement>(null);
+  useReveal(rootRef, client, reveal === true);
   const handleLinkClick = onLinkClick
     ? (e: ReactMouseEvent<HTMLElement>): void => {
         const root = rootRef.current;
