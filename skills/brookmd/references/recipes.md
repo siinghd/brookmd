@@ -296,6 +296,21 @@ Cells that a spreadsheet would run as a formula get a leading `'`. For buttons o
 
 ---
 
+## Copy, download, wrap and line numbers on code
+
+**Since 0.32.0.** `codeToolbar()` puts Copy and Download on every closed code block. Its Copy
+takes the place of the built-in one. The other features are opt-in:
+
+```tsx
+import { codeToolbar } from "brookmd/enhance";
+
+const ENHANCERS = [codeToolbar({ wrap: true, maxHeight: 400, lineNumbers: true, fileName: "answer" })];
+```
+
+`lineNumbers` needs `brookmd/styles.css`. The numbers are never copied or selected.
+
+---
+
 ## A table component from `blockData`
 
 With `blockData: true` a `Table` block's `props.table` is

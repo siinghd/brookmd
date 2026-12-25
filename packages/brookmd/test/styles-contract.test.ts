@@ -52,7 +52,8 @@ function emittedTokens(): string[] {
   const found = new Set<string>();
   for (const file of emitters) {
     const text = readFileSync(file, "utf8");
-    for (const m of text.matchAll(/(data-)?brook-[a-z0-9-]+/g)) {
+    // Not `--brook-*`: those are the theme's variables.
+    for (const m of text.matchAll(/(?<!--)(data-)?brook-[a-z0-9-]+/g)) {
       const [token, dataPrefix] = m;
       if (dataPrefix) {
         found.add(`[${token}]`);

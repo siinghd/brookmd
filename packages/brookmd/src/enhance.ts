@@ -1,6 +1,6 @@
 /**
- * `brookmd/enhance`: post-close DOM enhancers (math typesetting, diagrams,
- * table export) for every renderer. brookmd stays zero-dep: you pass in your own KaTeX or Mermaid.
+ * `brookmd/enhance`: post-close DOM enhancers (math typesetting, diagrams, table
+ * and code buttons, link confirmation) for every renderer. brookmd stays zero-dep: you pass in your own KaTeX or Mermaid.
  *
  * ```ts
  * const stop = enhance(threadElement, [
@@ -709,6 +709,71 @@ export function mermaidEnhancer(
   };
 }
 
+// ---- toolbars ---------------------------------------------------------------
+
+type AddButton = (label: string, onClick: (setLabel: (text: string) => void) => void) => HTMLButtonElement;
+
+function createToolbar(doc: Document, className: string, label: string): { bar: HTMLElement; button: AddButton } {
+  const bar = doc.createElement("div");
+  bar.className = className;
+  // The labels are not part of the message, with or without the theme.
+  bar.style.cssText = "user-select:none;-webkit-user-select:none";
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", label);
+  const button: AddButton = (text, onClick) => {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    const setLabel = (to: string): void => {
+      btn.textContent = to;
+      btn.setAttribute("aria-label", to);
+    };
+    setLabel(text);
+    btn.addEventListener("click", () => onClick(setLabel));
+    bar.append(btn);
+    return btn;
+  };
+  return { bar, button };
+}
+
+interface CopyButton {
+  label: string;
+  copied: string;
+  read: () => string;
+  onCopy: (text: string) => void;
+  onError?: (error: Error) => void;
+}
+
+function addCopyButton(button: AddButton, signal: AbortSignal, { label, copied, read, onCopy, onError }: CopyButton): void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  signal.addEventListener("abort", () => clearTimeout(timer));
+  button(label, async (setLabel) => {
+    const text = read();
+    try {
+      // Undefined on an insecure origin; the TypeError goes to onError too.
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      onError?.(toError(err));
+      return;
+    }
+    if (!signal.aborted) {
+      setLabel(copied);
+      clearTimeout(timer);
+      timer = setTimeout(() => setLabel(label), 1500);
+    }
+    onCopy(text);
+  });
+}
+
+function saveFile(doc: Document, name: string, text: string, mime: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
+  const link = doc.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  // Not at once: the browser may not have started reading it.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 // ---- tables -----------------------------------------------------------------
 
 export type TableFormat = "csv" | "tsv" | "markdown";
@@ -851,45 +916,16 @@ export function tableToolbar({
       if (el.parentElement?.closest("table")) return;
       const table = el as HTMLTableElement;
       const doc = el.ownerDocument;
-      const bar = doc.createElement("div");
-      bar.className = "brook-table-toolbar";
-      // The labels are not part of the message, with or without the theme.
-      bar.style.cssText = "user-select:none;-webkit-user-select:none";
-      bar.setAttribute("role", "group");
-      bar.setAttribute("aria-label", labels.toolbar ?? "Table actions");
-
-      const button = (label: string, onClick: (setLabel: (text: string) => void) => void): void => {
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        const setLabel = (text: string): void => {
-          btn.textContent = text;
-          btn.setAttribute("aria-label", text);
-        };
-        setLabel(label);
-        btn.addEventListener("click", () => onClick(setLabel));
-        bar.append(btn);
-      };
+      const { bar, button } = createToolbar(doc, "brook-table-toolbar", labels.toolbar ?? "Table actions");
 
       for (const format of copy ? formats : []) {
         const { name } = FORMATS[format];
-        const label = labels.copy?.(name, format) ?? `Copy ${name}`;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        ctx.signal.addEventListener("abort", () => clearTimeout(timer));
-        button(label, async (setLabel) => {
-          const text = exportAs(table, format);
-          try {
-            // Undefined on an insecure origin; the TypeError goes to onError too.
-            await navigator.clipboard.writeText(text);
-          } catch (err) {
-            onError?.(toError(err));
-            return;
-          }
-          if (!ctx.signal.aborted) {
-            setLabel(labels.copied ?? "Copied");
-            clearTimeout(timer);
-            timer = setTimeout(() => setLabel(label), 1500);
-          }
-          onCopy?.({ format, text, table });
+        addCopyButton(button, ctx.signal, {
+          label: labels.copy?.(name, format) ?? `Copy ${name}`,
+          copied: labels.copied ?? "Copied",
+          read: () => exportAs(table, format),
+          onCopy: (text) => onCopy?.({ format, text, table }),
+          onError,
         });
       }
 
@@ -898,19 +934,508 @@ export function tableToolbar({
         button(labels.download?.(name, format) ?? `Download ${name}`, () => {
           // Without the byte order mark Excel reads a CSV as the local code page.
           const text = (format === "csv" ? "\uFEFF" : "") + exportAs(table, format);
-          const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
-          const link = doc.createElement("a");
-          link.href = url;
-          link.download = `${fileName}.${ext}`;
-          link.click();
-          // Not at once: the browser may not have started reading it.
-          setTimeout(() => URL.revokeObjectURL(url), 10_000);
+          saveFile(doc, `${fileName}.${ext}`, text, mime);
         });
       }
 
       if (!bar.hasChildNodes()) return;
       table.after(bar);
       return () => bar.remove();
+    },
+  };
+}
+
+// ---- code -------------------------------------------------------------------
+
+export interface CodeToolbarLabels {
+  /** The button group. Default `"Code actions"`. */
+  toolbar?: string;
+  /** Default `"Copy"`. */
+  copy?: string;
+  /** Shown for a moment after a copy. Default `"Copied"`. */
+  copied?: string;
+  /** Default `"Download"`. */
+  download?: string;
+  /** The line-wrap toggle; its state is in `aria-pressed`. Default `"Wrap"`. */
+  wrap?: string;
+  /** Default `"Expand"`. */
+  expand?: string;
+  /** Default `"Collapse"`. */
+  collapse?: string;
+}
+
+/** The code block a callback is about. */
+export interface CodeInfo {
+  /** The code, exactly as copied. */
+  text: string;
+  /** From the fence, so model-written. `""` if it named none. */
+  language: string;
+  element: HTMLElement;
+}
+
+export interface CodeToolbarOptions {
+  /** Default true: takes the place of the renderer's own Copy button, so there is
+   *  one, with your label. False leaves the renderer's as it is. */
+  copy?: boolean;
+  /** Default true. */
+  download?: boolean;
+  /** Downloaded file name, without the extension, which follows from the language
+   *  (`txt` if unknown). Made safe for a file system. Default `"code"`. */
+  fileName?: string | ((info: CodeInfo) => string);
+  /** A button that wraps long lines. Default false. */
+  wrap?: boolean;
+  /** Start with long lines wrapped, with or without the button. Default false. */
+  wrapped?: boolean;
+  /** In pixels. Taller code scrolls inside this height and gets an Expand button.
+   *  Default: no limit. */
+  maxHeight?: number;
+  /** Drawn by `brookmd/styles.css`, outside the text: never copied or selected.
+   *  Default false. */
+  lineNumbers?: boolean;
+  labels?: CodeToolbarLabels;
+  onCopy?: (info: CodeInfo) => void;
+  /** The clipboard is missing or refused. */
+  onError?: (error: Error) => void;
+}
+
+/** One file extension per group, then the other names of the language. Windows batch
+ *  files are left out on purpose: a double click would run what a model wrote. */
+const EXTENSIONS =
+  "js javascript mjs cjs node|jsx|ts typescript mts cts|tsx|py python python3|rb ruby|rs rust|go golang|java|" +
+  "kt kotlin|swift|c|h|cpp c++ cc cxx hpp|cs csharp c#|fs fsharp f#|m objc objectivec objective-c|php|" +
+  "sh bash shell zsh|fish|ps1 powershell pwsh|sql mysql postgres postgresql sqlite|html htm|xml|svg|css|scss|sass|" +
+  "less|json jsonc|json5|yaml yml|toml|ini|md markdown|tex latex math|lua|pl perl|r|dart|scala|hs haskell|" +
+  "ex elixir|erl erlang|clj clojure|zig|nix|tf hcl terraform|graphql gql|proto protobuf|vue|svelte|diff|patch|" +
+  "csv|tsv|dockerfile docker|mk makefile make|jl julia|sol solidity|groovy|asm|wat";
+
+function extensionOf(language: string): string {
+  const name = language.toLowerCase();
+  for (const group of EXTENSIONS.split("|")) {
+    const names = group.split(" ");
+    if (names.includes(name)) return names[0];
+  }
+  return "txt";
+}
+
+/** `name` may be built from the message: no folders, no hidden files, no invisible
+ *  characters that make `exe.txt` out of `txt.exe`, no Windows device names. */
+function safeFileName(name: string): string {
+  const safe = Array.from(name.slice(0, 200))
+    .slice(0, 100)
+    .join("")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff<>:"/\\|?*]+/g, "-")
+    .replace(/^[\s.-]+|[\s.-]+$/g, "");
+  return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe) ? `_${safe}` : safe || "code";
+}
+
+function languageOf(code: HTMLElement, header: Element | null | undefined): string {
+  // Highlighted code has no language on it, only in the header, which says "text"
+  // for none.
+  const label = header?.querySelector(".brook-code-lang")?.textContent ?? "";
+  return code.getAttribute("data-lang") ?? /(?:^|\s)language-(\S+)/.exec(code.className)?.[1] ?? (label === "text" ? "" : label);
+}
+
+/** Read by the theme, for the width of the line numbers. */
+const DIGITS = "--brook-digits";
+
+/** How many rows each line of `code` takes up on screen. Yields after each line:
+ *  measuring thousands of them takes many frames' worth of time. */
+function* rowsPerLine(code: HTMLElement): Generator<void, number[]> {
+  const doc = code.ownerDocument;
+  const style = doc.defaultView!.getComputedStyle(code);
+  // The box of a line reaches from the top of the text in its first row to the bottom
+  // of that in its last, without the spacing around it. So one row is as high as the
+  // text, about 1.2em in any font, and only each further one as high as the rows are.
+  const textHeight = parseFloat(style.fontSize) * 1.2;
+  const rowHeight = parseFloat(style.lineHeight) || textHeight;
+  const rows: number[] = [];
+  const range = doc.createRange();
+  let started = false;
+  const endLine = (): void => {
+    const height = started ? range.getBoundingClientRect().height : 0;
+    rows.push(1 + Math.max(0, Math.round((height - textHeight) / rowHeight)));
+    started = false;
+  };
+  const walker = doc.createTreeWalker(code, 4 /* text nodes */);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.nodeValue!;
+    for (let from = 0; from < text.length; ) {
+      const newline = text.indexOf("\n", from);
+      const to = newline < 0 ? text.length : newline;
+      if (to > from) {
+        if (!started) range.setStart(node, from);
+        range.setEnd(node, to);
+        started = true;
+      }
+      if (newline >= 0) {
+        endLine();
+        yield;
+      }
+      from = to + 1;
+    }
+  }
+  if (started) endLine();
+  return rows;
+}
+
+/**
+ * Buttons for every code block: copy and download, and if you ask for them line
+ * wrap, a height limit with Expand, and line numbers. In the header of the
+ * renderer's code block, or below a fence that has none (in a list or quote).
+ * Diagrams (`mermaid` fences) are left alone.
+ */
+export function codeToolbar({
+  copy = true,
+  download = true,
+  fileName = "code",
+  wrap = false,
+  wrapped: startWrapped = false,
+  maxHeight,
+  lineNumbers = false,
+  labels = {},
+  onCopy,
+  onError,
+}: CodeToolbarOptions = {}): Enhancer {
+  return {
+    name: "code-toolbar",
+    selector: "pre > code:not(.language-mermaid)",
+    apply(el, ctx) {
+      if (!ctx.source) return;
+      const doc = el.ownerDocument;
+      const pre = el.parentElement!;
+      const header = el.closest(".brook-code-block")?.querySelector(".brook-code-header");
+      const builtInCopy = header?.querySelector<HTMLElement>(".brook-code-copy");
+      const info = (): CodeInfo => ({ text: el.textContent ?? "", language: languageOf(el, header), element: el });
+      const undo: (() => void)[] = [];
+      const { bar, button } = createToolbar(doc, "brook-code-toolbar", labels.toolbar ?? "Code actions");
+
+      let wrapped = false;
+      let unwrap: (() => void)[] = [];
+      let expandButton: HTMLButtonElement | undefined;
+      let limit: (() => void) | undefined;
+
+      const updateExpand = (): void => {
+        if (expandButton && limit) {
+          expandButton.style.display = pre.scrollHeight > pre.clientHeight + 1 ? "" : "none";
+        }
+      };
+
+      const drawNumbers = (rows: readonly number[]): void => {
+        const lines = ctx.source.replace(/\n$/, "").split("\n").length;
+        let numbers = "";
+        for (let i = 0; i < lines; i++) numbers += i + 1 + "\n".repeat(rows[i] ?? 1);
+        el.setAttribute("data-brook-lines", numbers);
+      };
+
+      let frame = 0;
+      /** Most code is done at once; very long code over several frames, so that the
+       *  page stays responsive. Starting again drops an unfinished count. */
+      const updateNumbers = (): void => {
+        if (!lineNumbers) return;
+        cancelAnimationFrame(frame);
+        if (!wrapped) return drawNumbers([]);
+        const counting = rowsPerLine(el);
+        const count = (): void => {
+          const start = performance.now();
+          let step = counting.next();
+          while (!step.done && performance.now() - start <= FRAME_BUDGET_MS) step = counting.next();
+          if (step.done) drawNumbers(step.value);
+          else frame = requestAnimationFrame(count);
+        };
+        count();
+      };
+
+      const setWrapped = (on: boolean): void => {
+        wrapped = on;
+        for (const fn of unwrap) fn();
+        unwrap = on
+          ? [
+              setStyle(pre, "white-space", "pre-wrap"),
+              setStyle(pre, "overflow-wrap", "anywhere"),
+              // With line numbers the theme makes it as wide as its longest line.
+              setStyle(el, "width", "auto"),
+            ]
+          : [];
+      };
+      undo.push(() => setWrapped(false));
+
+      const setLimited = (on: boolean): void => {
+        limit?.();
+        limit = undefined;
+        if (!on) return;
+        const undoHeight = setStyle(pre, "max-height", `${maxHeight}px`);
+        const undoScroll = setStyle(pre, "overflow-y", "auto");
+        limit = () => (undoHeight(), undoScroll());
+      };
+      undo.push(() => setLimited(false));
+
+      if (startWrapped) setWrapped(true);
+      if (wrap) {
+        const toggle = button(labels.wrap ?? "Wrap", () => {
+          setWrapped(!wrapped);
+          toggle.setAttribute("aria-pressed", String(wrapped));
+          updateNumbers();
+          updateExpand();
+        });
+        toggle.setAttribute("aria-pressed", String(wrapped));
+      }
+      if (maxHeight !== undefined) {
+        setLimited(true);
+        const toggle = (expandButton = button(labels.expand ?? "Expand", (setLabel) => {
+          setLimited(!limit);
+          setLabel(limit ? (labels.expand ?? "Expand") : (labels.collapse ?? "Collapse"));
+          toggle.setAttribute("aria-expanded", String(!limit));
+          updateExpand();
+        }));
+        toggle.setAttribute("aria-expanded", "false");
+      }
+      if (download) {
+        button(labels.download ?? "Download", () => {
+          const code = info();
+          const name = typeof fileName === "function" ? fileName(code) : fileName;
+          // Always as plain text: a blob of HTML would run with this page's origin.
+          saveFile(doc, `${safeFileName(name)}.${extensionOf(code.language)}`, code.text, "text/plain");
+        });
+      }
+      if (copy) {
+        if (builtInCopy) undo.push(setStyle(builtInCopy, "display", "none"));
+        addCopyButton(button, ctx.signal, {
+          label: labels.copy ?? "Copy",
+          copied: labels.copied ?? "Copied",
+          read: () => info().text,
+          onCopy: (text) => onCopy?.({ ...info(), text }),
+          onError,
+        });
+      }
+
+      if (lineNumbers) {
+        const digits = String(ctx.source.split("\n").length).length;
+        undo.push(setStyle(el, DIGITS, String(digits)), () => el.removeAttribute("data-brook-lines"));
+        // Before anything is measured, wrapped or not: the theme makes room for the
+        // numbers only where the attribute is, and that decides where lines wrap.
+        drawNumbers([]);
+      }
+      if (bar.hasChildNodes()) {
+        if (builtInCopy) builtInCopy.before(bar);
+        else if (header) header.append(bar);
+        else pre.after(bar);
+        undo.push(() => bar.remove());
+      }
+
+      if (expandButton || (lineNumbers && (wrap || startWrapped))) {
+        // Reports the first size too, also of a block that starts out hidden, and
+        // after the browser has laid it out: measuring here would make it do so again
+        // for every block.
+        let size = "";
+        const resized = new ResizeObserver(() => {
+          updateExpand();
+          // The height too: another font or text size moves the line breaks.
+          const now = `${pre.clientWidth} ${el.offsetHeight}`;
+          if (!wrapped || !pre.clientWidth || now === size) return;
+          // Before the first paint. Later on a frame later: fewer numbers can make the
+          // block lower, which the browser reports as an error from inside an observer.
+          if (!size) updateNumbers();
+          else {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(updateNumbers);
+          }
+          size = now;
+        });
+        resized.observe(pre);
+        resized.observe(el);
+        undo.push(() => {
+          resized.disconnect();
+          cancelAnimationFrame(frame);
+        });
+      }
+      return () => {
+        for (const fn of undo.reverse()) fn();
+      };
+    },
+  };
+}
+
+// ---- links ------------------------------------------------------------------
+
+export interface ConfirmLinksLabels {
+  /** Default `"Open this link?"`. */
+  title?: string;
+  /** Before the address. Default `"It leads to:"`. */
+  message?: string;
+  /** Default `"Open link"`. */
+  open?: string;
+  /** Default `"Cancel"`. */
+  cancel?: string;
+}
+
+export interface ConfirmLinksOptions {
+  /** Return true to follow a link without asking. Only called for links that leave
+   *  the page's origin. Compare `url.origin` or `url.host`, not a part of the text.
+   *  If it throws, the link is asked about. */
+  allow?: (url: URL) => boolean;
+  labels?: ConfirmLinksLabels;
+}
+
+/** The parts of a click that are used: a React event fits as well as a DOM one. */
+export interface LinkClickEvent {
+  readonly defaultPrevented: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+  preventDefault(): void;
+}
+
+export interface LinkConfirmation {
+  /** Pass it to any renderer's `onLinkClick`. */
+  onLinkClick: (event: LinkClickEvent, link: { href: string; element: HTMLAnchorElement }) => void;
+  /** For middle clicks, which browsers do not report as clicks: pass it to
+   *  `enhance` or `<Enhance>`. When that stops, as on unmount, a dialog about one of
+   *  its links closes. */
+  middleClick: Enhancer;
+  /** Close the dialog, if one is open, without following the link. For a view that
+   *  goes away while `middleClick` is not in use. */
+  close: () => void;
+}
+
+/** The dialog sits outside the message, so it takes these along. */
+const DIALOG_COLORS = ["fg", "fg-muted", "border", "bg-code", "bg-inline", "accent", "radius"];
+
+let dialogCount = 0;
+
+/**
+ * Ask before a link leaves the page's origin, in a `<dialog>` that shows the real
+ * address: the host by itself (punycode as such) and the whole URL, as text.
+ * `mailto:`, `tel:` and app links are asked about too.
+ *
+ * It sees clicks, taps, Enter, and clicks with Ctrl, Cmd or Shift; with
+ * `middleClick` also the middle button. It cannot see the context menu ("Open in new
+ * tab", "Copy link"), a link dragged to the tab bar, or a page where no script runs.
+ */
+export function confirmLinks({ allow, labels = {} }: ConfirmLinksOptions = {}): LinkConfirmation {
+  let shown: { dialog: HTMLDialogElement; message: Element } | undefined;
+
+  function ask(url: URL, link: HTMLElement, newTab: boolean): void {
+    const doc = link.ownerDocument;
+    const add = <K extends keyof HTMLElementTagNameMap>(parent: Element, tag: K, className: string, text = "") => {
+      const el = doc.createElement(tag);
+      el.className = className;
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+    const dialog = doc.createElement("dialog");
+    dialog.className = "brook-link-dialog";
+    const title = labels.title ?? "Open this link?";
+    dialog.setAttribute("aria-label", title);
+    const message = link.closest(".brook-md");
+    // A message that is still streaming may replace the link while the dialog is open.
+    const href = link.getAttribute("href");
+    const sameLinks = (): HTMLElement[] =>
+      [...(message?.querySelectorAll<HTMLElement>("a[href]") ?? [])].filter((a) => a.getAttribute("href") === href);
+    const position = sameLinks().indexOf(link);
+    if (message) {
+      const theme = doc.defaultView!.getComputedStyle(message);
+      for (const name of DIALOG_COLORS) {
+        dialog.style.setProperty(`--brook-${name}`, theme.getPropertyValue(`--brook-${name}`));
+      }
+    }
+
+    add(dialog, "p", "brook-link-title", title);
+    add(dialog, "p", "brook-link-message", labels.message ?? "It leads to:");
+    // By itself, so that a long path or a `user@` in front cannot disguise it.
+    if (url.host) add(dialog, "p", "brook-link-host", url.host).dir = "ltr";
+    const address = add(dialog, "p", "brook-link-url", url.href);
+    address.id = `brook-link-url${++dialogCount}`;
+    address.dir = "ltr";
+    // However long it is, the host and the buttons stay in view.
+    address.tabIndex = 0;
+    address.style.cssText = "max-height:8em;overflow:auto;overflow-wrap:anywhere";
+    dialog.setAttribute("aria-describedby", address.id);
+
+    const buttons = add(dialog, "div", "brook-link-buttons");
+    const cancel = add(buttons, "button", "brook-link-cancel", labels.cancel ?? "Cancel");
+    cancel.type = "button";
+    // Not the link: Enter held down on the message's link would go straight through.
+    cancel.autofocus = true;
+    cancel.addEventListener("click", () => dialog.close());
+    // A real link, to exactly the address shown. The browser follows it, so no popup
+    // blocker is in the way.
+    const open = add(buttons, "a", "brook-link-open", labels.open ?? "Open link");
+    open.href = url.href;
+    open.target = newTab ? "_blank" : (link.getAttribute("target") ?? "");
+    open.rel = "noopener noreferrer";
+    open.addEventListener("click", () => dialog.close());
+    open.addEventListener("auxclick", (event) => event.button === 1 && dialog.close());
+
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      // Safari does not focus a clicked link, so the browser has nothing to go back to.
+      (link.isConnected ? link : sameLinks()[position])?.focus({ preventScroll: true });
+    });
+    doc.body.append(dialog);
+    shown = { dialog, message: message ?? link };
+    dialog.showModal();
+  }
+
+  function guard(event: Pick<LinkClickEvent, "defaultPrevented" | "preventDefault">, link: HTMLElement, href: string, newTab: boolean): void {
+    if (event.defaultPrevented) return;
+    const doc = link.ownerDocument;
+    let url: URL;
+    try {
+      url = new URL(href, doc.baseURI);
+    } catch {
+      event.preventDefault();
+      return;
+    }
+    // Reaches here only with `unsafeHtml` and no sanitizer. Never worth a dialog.
+    if (/^(javascript|vbscript|data|blob):$/.test(url.protocol)) {
+      event.preventDefault();
+      return;
+    }
+    const { origin } = doc.location;
+    // "null" is every origin that is not a host's, so it says nothing.
+    if (origin !== "null" && url.origin === origin) return;
+    if (url.href.split("#")[0] === doc.URL.split("#")[0]) return;
+    try {
+      if (allow?.(url)) return;
+    } catch (err) {
+      // It must not let the link through: ask, as if it had said no.
+      // eslint-disable-next-line no-console
+      console.error("brookmd/enhance: confirmLinks allow threw", err);
+    }
+    event.preventDefault();
+    if (!shown?.dialog.isConnected) ask(url, link, newTab);
+  }
+
+  const close = (): void => {
+    if (shown?.dialog.open) shown.dialog.close();
+  };
+
+  return {
+    close,
+    onLinkClick: (event, { href, element }) =>
+      guard(event, element, href, event.ctrlKey || event.metaKey || event.shiftKey),
+    middleClick: {
+      name: "confirm-links",
+      // Nothing to enhance, only the listener below.
+      selector: ":not(*)",
+      apply() {},
+      connect(root) {
+        const onAuxClick = (event: MouseEvent): void => {
+          // The right button is an `auxclick` too.
+          if (event.button !== 1) return;
+          const link = (event.target as Element | null)?.closest?.<HTMLElement>("a[href]");
+          if (link && root.contains(link) && link.closest(".brook-md")) {
+            guard(event, link, link.getAttribute("href")!, true);
+          }
+        };
+        root.addEventListener("auxclick", onAuxClick);
+        return () => {
+          root.removeEventListener("auxclick", onAuxClick);
+          if (shown && (root.contains(shown.message) || !shown.message.isConnected)) close();
+        };
+      },
     },
   };
 }

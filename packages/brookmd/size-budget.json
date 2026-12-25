@@ -76,16 +76,16 @@
     "brotli": 950
   },
   "brookmd/enhance": {
-    "gzip": 5451,
-    "brotli": 4909
+    "gzip": 8393,
+    "brotli": 7603
   },
   "brookmd/enhance/react": {
     "gzip": 1694,
     "brotli": 1531
   },
   "brookmd/styles.css": {
-    "gzip": 7841,
-    "brotli": 6705
+    "gzip": 8757,
+    "brotli": 7498
   },
   "worker file": {
     "gzip": 3612,

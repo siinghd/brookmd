@@ -172,6 +172,26 @@ The same option exists on `MountOptions`, as the `<brook-markdown>`
 `.onLinkClick` property, and on the Vue / Svelte / Solid bindings (there the
 event is a native `MouseEvent`; in React it is the synthetic event).
 
+**Since 0.32.0**, `confirmLinks` is a ready-made interstitial. It asks before a link leaves
+the page's origin, in a `<dialog>` with the real host (punycode as such) and the full URL:
+
+```tsx
+import { confirmLinks } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";
+
+const links = confirmLinks({ allow: (url) => url.origin === "https://docs.example.com" });
+const ENHANCERS = [links.middleClick]; // middle clicks are not clicks: onLinkClick misses them
+
+<Enhance with={ENHANCERS}>
+  <BrookMarkdown stream={stream} onLinkClick={links.onLinkClick} />
+</Enhance>;
+```
+
+No page can intercept the context menu ("Open link in new tab"), a link dragged to the tab
+bar, or server-rendered links before the script runs. Do not present it as a guarantee.
+If you use `onLinkClick` without `middleClick`, call `links.close()` when the view unmounts,
+or an open dialog stays over the next one.
+
 `onLinkClick` is not a security boundary on its own — `rel="noopener
 noreferrer nofollow"` and the scheme blocklist still do the hard work. It is the
 place to add product policy on top.
@@ -188,7 +208,8 @@ place to add product policy on top.
 4. Never build a URL in a `decorator` or override without `safeUrl` / `wrapLink`.
 5. Pass `urlTransform={createUrlPolicy(…)}` and send a CSP `img-src`, so that images cannot
    carry data out. For proxying, write your own `urlTransform`; its output is re-sanitized.
-6. Gate navigation with `onLinkClick` if your product needs an interstitial.
+6. Gate navigation with `onLinkClick` (or the ready-made `confirmLinks`) if your product needs
+   an interstitial.
 7. Leave `allowSchemes` empty unless you own the click handling.
 8. Wire `onBlockError` so a throwing override is reported rather than silently
    swallowed by the per-block error boundary.

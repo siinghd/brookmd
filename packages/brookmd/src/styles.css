@@ -518,6 +518,126 @@
   }
 }
 
+/* Code buttons, in the block's header; below a fence that has no header. */
+.brook-md .brook-code-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  /* The room the language leaves; with too little for all buttons, they wrap. */
+  flex: 1 1 0;
+  gap: 2px;
+  margin-left: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.brook-md pre + .brook-code-toolbar { margin-top: 4px; }
+.brook-md .brook-code-toolbar > button {
+  margin: 0;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 0.75em;
+  line-height: 1.5;
+  color: var(--brook-fg-muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--brook-radius);
+  cursor: pointer;
+}
+.brook-md .brook-code-toolbar > button:hover {
+  color: var(--brook-fg);
+  background: var(--brook-bg-inline);
+  border-color: var(--brook-border);
+}
+.brook-md .brook-code-toolbar > button[aria-pressed="true"] { color: var(--brook-accent); }
+.brook-md .brook-code-toolbar > button:focus-visible {
+  outline: 2px solid var(--brook-accent);
+  outline-offset: 1px;
+}
+/* Line numbers are generated content, so no selection or copy can include them. The
+   code is as wide as its longest line, or they would stop sticking part way through
+   a sideways scroll. The negative margin leaves the float no width of its own: it
+   sits in the padding and pushes no line aside. */
+.brook-md pre > code[data-brook-lines] {
+  --brook-digits: 2;
+  --brook-gutter: calc(var(--brook-digits) * 1ch + 1.5em);
+  display: block;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  padding-inline-start: var(--brook-gutter);
+  /* As a block it no longer gets its line height from the larger text of the `pre`. */
+  line-height: calc(1.5 / 0.9);
+}
+.brook-md pre > code[data-brook-lines]::before {
+  content: attr(data-brook-lines);
+  /* The same, but not read out, where that is supported. */
+  content: attr(data-brook-lines) / "";
+  float: left;
+  float: inline-start;
+  position: sticky;
+  /* Over the padding of the `pre`, where the scrolled code would show. */
+  inset-inline-start: -16px;
+  box-sizing: border-box;
+  width: var(--brook-gutter);
+  margin-inline-start: calc(-1 * var(--brook-gutter));
+  padding-inline-end: 1em;
+  white-space: pre;
+  text-align: end;
+  color: var(--brook-fg-faint);
+  background: var(--brook-bg-code);
+}
+
+/* The dialog of `confirmLinks`. It is on the page's body, not in `.brook-md`; the
+   script copies the variables of the message it asks about. */
+.brook-link-dialog {
+  box-sizing: border-box;
+  width: min(30rem, calc(100vw - 32px));
+  padding: 20px;
+  font: 1rem/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--brook-fg);
+  background: var(--brook-bg-code);
+  border: 1px solid var(--brook-border);
+  border-radius: var(--brook-radius);
+}
+/* Resets that zero every margin also undo the browser's centering. */
+.brook-link-dialog:modal { margin: auto; }
+.brook-link-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.brook-link-dialog > p { margin: 0 0 8px; }
+.brook-link-dialog > .brook-link-title { font-size: 1.125em; font-weight: 600; }
+.brook-link-dialog > .brook-link-message { color: var(--brook-fg-muted); }
+.brook-link-dialog > .brook-link-host { font-weight: 600; overflow-wrap: anywhere; }
+.brook-link-dialog > .brook-link-url {
+  padding: 8px 10px;
+  font: 0.85em/1.5 ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  border: 1px solid var(--brook-border);
+  border-radius: var(--brook-radius);
+}
+.brook-link-dialog > .brook-link-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.brook-link-dialog :is(.brook-link-cancel, .brook-link-open) {
+  margin: 0;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 0.9em;
+  color: var(--brook-fg);
+  text-decoration: none;
+  background: none;
+  border: 1px solid var(--brook-border);
+  border-radius: var(--brook-radius);
+  cursor: pointer;
+}
+.brook-link-dialog .brook-link-open { color: var(--brook-accent); border-color: currentColor; }
+.brook-link-dialog :is(.brook-link-cancel, .brook-link-open):hover { background: var(--brook-bg-inline); }
+.brook-link-dialog :is(.brook-link-cancel, .brook-link-open, .brook-link-url):focus-visible {
+  outline: 2px solid var(--brook-accent);
+  outline-offset: 1px;
+}
+
 /* ---- footnotes ------------------------------------------------------------- */
 .brook-md .footnotes {
   padding-top: var(--brook-gap);
