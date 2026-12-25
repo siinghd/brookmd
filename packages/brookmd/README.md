@@ -1223,8 +1223,10 @@ When to enable each flag:
 
 The React Native, Kotlin, Swift and C bindings have `cjkFriendly`, `footnoteIdPrefix`,
 `htmlAttributes` and `retainCommittedHtml` since 0.32.0 (there, `retainCommittedHtml`
-defaults to `true`). Older native builds ignore them without a warning, and the Flutter
-scaffold does not have them yet.
+defaults to `true`). In React Native that means `brookmd-react-native` 0.1.11 or later;
+earlier versions ignore them without a warning. Rebuild the app when you upgrade that
+package: new JS on an older native build cannot create a parser at all. The Flutter
+scaffold does not have these options yet.
 
 **Footnotes** (`gfmFootnotes`) work in streaming with one honest caveat: a
 `[^1]` reference renders speculatively the moment it's seen (committed blocks

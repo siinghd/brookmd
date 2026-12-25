@@ -184,7 +184,9 @@ for different flags.
 `dirAuto`, `a11y`, `blockData`, `gfmMath`, `htmlAllowlist: ["br", "sub", "sup"]`,
 `blockHtml`, `htmlAttributes: false`. If you add a tag that needs an attribute, set
 `htmlAttributes: true`. React Native applies `cjkFriendly`, `footnoteIdPrefix`,
-`htmlAttributes` and `retainCommittedHtml` **since 0.32.0** and ignores them before that.
+`htmlAttributes` and `retainCommittedHtml` **since 0.32.0** (`brookmd-react-native` 0.1.11);
+earlier versions of that package ignore them. After you upgrade it, rebuild the app: a
+JS-only update on an older native build cannot create a parser.
 
 `streamingHighlight` is a **renderer** option (React prop / `MountOptions`), not
 part of `ParserConfig`.

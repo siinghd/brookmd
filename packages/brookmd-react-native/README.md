@@ -83,7 +83,11 @@ Pass `config` (to `<BrookMarkdown>` when it owns the client, or to `createBrookC
 | `retainCommittedHtml` | `true` here | `false`: the parser drops each block's HTML once the client has it, so a long stream uses less memory (since 0.32.0). |
 | `blockData` | `true` here | Structured `kind.data` (table/heading/code/…) for custom renderers. |
 
-`lenientLists`, `softBreaks`, `blockHtml` and `allowSchemes` work as in the [web package](../brookmd/README.md). "Since 0.32.0" is the `brookmd` version; older native builds ignore those options.
+`lenientLists`, `softBreaks`, `blockHtml` and `allowSchemes` work as in the [web package](../brookmd/README.md).
+
+Options marked "since 0.32.0" (a `brookmd` version) need `brookmd-react-native` 0.1.11 or later. Earlier versions of the package ignore them.
+
+After you upgrade this package, rebuild the app. Do not ship the new version as a JS-only (over-the-air) update: the JS and the native library must come from the same version. JS from 0.1.11 on an older native build (or the reverse) throws when it creates a parser, even when you set no options.
 
 `<BrookMarkdown>` defaults `blockData` to `true` — RN renderers commonly build UI from the structured channel.
 
