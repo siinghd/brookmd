@@ -167,9 +167,10 @@ are experimental Swift, Kotlin, Flutter and C bindings: see the
 | Replace a whole block | component | function returning a node or string | same | same | same | same |
 | Replace one HTML tag | `components.a`, … | no | no | no | no | no |
 | `urlTransform`, `sanitize`, `decorators`, `onLinkClick`, `virtualize`, `stickToBottom` | yes | yes | yes | yes | yes | yes |
+| `reveal` (since 0.32.0) | yes | yes | yes | yes | yes | yes |
 | Placeholder until the first block | `fallback` | no | no | no | no | no |
 | Even pacing | `useSmoothText` | `smoothText` | `smoothText` | `smoothText` | `smoothText` | `smoothText` |
-| Math, diagrams, table buttons | `<Enhance>` | `enhance` | `enhance` | `enhance` | `enhance` | `enhance` |
+| Math, diagrams, table and code buttons | `<Enhance>` | `enhance` | `enhance` | `enhance` | `enhance` | `enhance` |
 | Id of the block still streaming | `client.getSnapshot()` | `useTailBlockId` | `tailBlockId` | `createTailBlockId` | `client.getSnapshot()` | `handle.openBlockId()` |
 
 `smoothText` is in [`brookmd/stream`](#even-pacing), and `enhance` in
@@ -481,31 +482,32 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 <!-- sizes:start (scripts/size.mjs --write) -->
 | | gzip | brotli |
 |---|---|---|
-| `brookmd` | 25.8 kB | 23.1 kB |
-| `brookmd/client` | 7.8 kB | 7.0 kB |
-| `brookmd/react` | 25.3 kB | 22.7 kB |
+| `brookmd` | 26.1 kB | 23.3 kB |
+| `brookmd/client` | 7.8 kB | 7.1 kB |
+| `brookmd/react` | 25.6 kB | 22.9 kB |
 | `brookmd/stream` | 4.1 kB | 3.8 kB |
 | `brookmd/stream/react` | 1.4 kB | 1.3 kB |
-| `brookmd/server` | 4.1 kB | 3.8 kB |
+| `brookmd/server` | 6.0 kB | 5.4 kB |
 | `brookmd/server/react` | 11.5 kB | 10.2 kB |
-| `brookmd/dom` | 16.9 kB | 15.1 kB |
-| `brookmd/element` | 24.3 kB | 21.7 kB |
-| `brookmd/vue` | 23.6 kB | 21.2 kB |
-| `brookmd/svelte` | 23.0 kB | 20.6 kB |
-| `brookmd/solid` | 23.5 kB | 21.1 kB |
-| `brookmd/standalone` | 167.2 kB | 141.7 kB |
+| `brookmd/dom` | 17.0 kB | 15.3 kB |
+| `brookmd/element` | 24.6 kB | 21.9 kB |
+| `brookmd/vue` | 23.8 kB | 21.4 kB |
+| `brookmd/svelte` | 23.2 kB | 20.9 kB |
+| `brookmd/solid` | 23.7 kB | 21.3 kB |
+| `brookmd/standalone` | 170.4 kB | 144.8 kB |
 | `brookmd/in-process` | 5.4 kB | 4.9 kB |
 | `brookmd/highlight` | 4.9 kB | 4.2 kB |
 | `brookmd/languages` | 7.0 kB | 6.2 kB |
 | `brookmd/html-to-react` | 4.3 kB | 3.9 kB |
 | `brookmd/block-props` | 0.8 kB | 0.7 kB |
 | `brookmd/worker-core` | 1.1 kB | 0.9 kB |
-| `brookmd/enhance` | 5.5 kB | 4.9 kB |
+| `brookmd/enhance` | 8.4 kB | 7.6 kB |
 | `brookmd/enhance/react` | 1.7 kB | 1.5 kB |
-| `brookmd/styles.css` | 7.8 kB | 6.7 kB |
+| `brookmd/styles.css` | 8.8 kB | 7.5 kB |
 | worker file | 3.6 kB | 3.3 kB |
 | WASM parser | 102.8 kB | 86.8 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
+| `reveal` animation, on demand | 2.4 kB | 2.2 kB |
 | embedded copy, only if the worker file cannot start | 137.0 kB | 115.2 kB |
 <!-- sizes:end -->
 
@@ -568,7 +570,8 @@ true — highlight a code fence while it is still streaming; see
 `morphOpenBlocks` (default false — morph a growing generic open block's subtree in
 place instead of rebuilding it via `innerHTML`, so only the changed parts repaint
 and focus/selection in the streaming tail survive; the rendered result is
-equivalent to the default rebuild path).
+equivalent to the default rebuild path), `reveal` (default false, since 0.32.0 —
+[fade new text in](#fade-new-text-in--reveal)).
 Block-kind overrides use `components` keyed by block-kind (`CodeBlock`, `Table`,
 `Alert`, `Component`, …) with values `(props) => HTMLElement | string`. Tag-level
 (lowercase `a`/`table`/`code`) overrides are **React-only** — there's no virtual
@@ -615,7 +618,7 @@ alone.
 | Attributes | |
 |---|---|
 | content | `markdown`, `src` |
-| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)*, `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
+| renderer | `stick-to-bottom`, `virtualize` *(both since 0.30.0)*, `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks`, `reveal` *(since 0.32.0)* |
 | config (tri-state) | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `cjk-friendly`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html` |
 | config (text) | `footnote-id-prefix` |
 | config (lists) | `component-tags`, `allow-schemes` — comma- or space-separated |
@@ -776,8 +779,18 @@ export default function Doc({ md }: { md: string }) {
   framework may bundle a startup file and a page separately, and each then has its
   own copy of the module. On edge runtimes pass the module or bytes yourself:
   `initBrook({ wasm })`.
-- **`renderToString(md, { config })`** — synchronous HTML string, **zero React
-  dependency** (imports cleanly with no `react` installed).
+- **`renderToString(md, { config, urlTransform })`** — synchronous HTML string, **zero
+  React dependency** (imports cleanly with no `react` installed). `urlTransform` (since
+  0.32.0) works as it does on `<BrookMarkdownStatic>`, so
+  [`createUrlPolicy`](#images-and-links-can-leak-data--createurlpolicy) does too. It needs
+  no DOM: the markup is written out again with the URL attributes checked, and is
+  otherwise the same string. **It does not make `unsafeHtml` safe.** With that on, URLs in
+  a `<style>` element, in `srcdoc` and in `<meta http-equiv="refresh">` pass through
+  unchecked. Comments, event handlers and a `style` attribute that could load something
+  are dropped on the way, and a named entity in a URL is kept as literal text unless it is
+  a common one such as `&amp;`. The checking adds about 1.9 kB (gzip) to
+  `brookmd/server`, used or not: rendering is synchronous, so it cannot be loaded on
+  demand.
 - **`parseToBlocks(md, { config })`** — the block array, for custom rendering.
 
 **Document assembly.** A `Block.html` never ends with a newline — the terminator
@@ -798,7 +811,7 @@ it's what makes the output byte-identical to a reference CommonMark/GFM renderer
   render `<BrookMarkdown>` on the client instead — it's a separate component, and it
   does not hydrate `<BrookMarkdownStatic>`'s markup. To go from one to the other, pass
   the static one as [`fallback`](#server-rendered-history--fallback). It takes
-  `urlTransform` and `decorators` too; `renderToString` takes neither.
+  `urlTransform` and `decorators` too; `renderToString` takes only the first.
 
 ## What it does
 
@@ -954,6 +967,39 @@ they already show a "streaming" pill. Retint it with `--brook-caret`, and it
 stops blinking under `prefers-reduced-motion`. Bringing your own CSS? The
 [block-state classes](#block-state-classes) are all it is built from.
 
+### Fade new text in — `reveal`
+
+*Since 0.32.0.* Off by default. `reveal` makes words fade in as they arrive, over 300 ms:
+
+```tsx
+<BrookMarkdown client={client} reveal />
+```
+
+It has the same name everywhere: a prop in React, Vue and Solid, an option of
+`mountBrookMarkdown` and the Svelte action, and an attribute of `<brook-markdown reveal>`.
+It needs no stylesheet.
+
+- **Only new text fades.** Text that was on screen stays as it is when its block is
+  rendered again or closes. So does text that was there when the component mounted, and a
+  finished document that arrives whole. When one update rearranges a block and adds to it,
+  what it adds appears at once.
+- **The document is the same with it on or off.** The fade is painted with the CSS Custom
+  Highlight API, over ranges of text, so there are no extra elements, nothing moves, and
+  copying and screen readers are unaffected. Each word fades to its own color, links and
+  dark mode included.
+- **What fades is text.** Code blocks, math and diagrams appear as they do without it. In
+  lists, tables and inline code, the bullet, the borders and the background are there at
+  once and the text fades.
+- **Where it does nothing:** on the server, with `prefers-reduced-motion: reduce`, in a
+  hidden tab, and in a browser without the API (it is in Chrome and Edge 105, Safari 17.2
+  and Firefox 140, and `color-mix()`, which it also needs, in Chrome and Edge 111). Text
+  just appears.
+- **Cost.** The code is a separate file that is loaded only when the option is on
+  (`brookmd/standalone` is one file, so it always carries it, about 3 kB). With
+  it on, each update costs roughly 2 to 3 ms more of main-thread time while text is
+  streaming (measured in desktop Chromium on a 30 KB answer arriving in 750 updates).
+  With it off there is no extra work.
+
 ### Tailwind / design systems
 
 Two hooks, no wrapper components: `className` on the root, and the **element
@@ -1004,7 +1050,7 @@ Every subpath is independently importable; you pay only for what you import.
 | `brookmd/react` | `BrookMarkdown`, `useBrookStream`, `useBrookMarkdownString`, `chatDefaults`, `createUrlPolicy`, `blockKindProps`, `blocksEqual` |
 | `brookmd/stream` | `textDeltas`, `smoothStream`, `smoothText` — [LLM event streams](#llm-event-streams) and [pacing](#even-pacing) |
 | `brookmd/stream/react` | `useSmoothText` |
-| `brookmd/enhance` | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable` — [math, diagrams and table buttons](#math-diagrams-and-table-buttons--brookmdenhance) |
+| `brookmd/enhance` | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `codeToolbar`, `confirmLinks`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable` — [math, diagrams and table buttons](#math-diagrams-and-table-buttons--brookmdenhance), [code buttons](#code-buttons--codetoolbar), [asking before a link opens](#asking-before-a-link-opens--confirmlinks) |
 | `brookmd/enhance/react` | `Enhance` |
 | `brookmd/server` | worker-free, **React-free** one-shot: `initBrook`, `initBrookSync`, `isBrookReady`, `renderToString`, `parseToBlocks`, `chatDefaults`, `createUrlPolicy` |
 | `brookmd/server/react` | `BrookMarkdownStatic` — hookless, RSC-safe |
@@ -1231,8 +1277,12 @@ When to enable each flag:
   out of the parser. The server renderers (`renderToString` / `parseToBlocks`) do
   exactly that and pin it on regardless of what you pass.
 
-`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes` exist in the web package only. The native bindings,
-React Native included, ignore them without a warning.
+The React Native, Kotlin, Swift and C bindings have `cjkFriendly`, `footnoteIdPrefix`,
+`htmlAttributes` and `retainCommittedHtml` since 0.32.0 (there, `retainCommittedHtml`
+defaults to `true`). In React Native that means `brookmd-react-native` 0.1.11 or later;
+earlier versions ignore them without a warning. Rebuild the app when you upgrade that
+package: new JS on an older native build cannot create a parser at all. The Flutter
+scaffold does not have these options yet.
 
 **Footnotes** (`gfmFootnotes`) work in streaming with one honest caveat: a
 `[^1]` reference renders speculatively the moment it's seen (committed blocks
@@ -1311,6 +1361,7 @@ value, the first in that order wins.
 | `urlTransform` | `UrlTransform` | — | Rewrite or block URLs; the output is re-sanitized. See [`createUrlPolicy`](#images-and-links-can-leak-data--createurlpolicy). **Hoist it.** |
 | `sanitize` | `(html: string) => string` | — | Runs on every block's HTML **including the open tail**. **Hoist it.** |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `"wavefront"` | [Where the colour front sits](#where-the-colour-front-sits-wavefront-default-vs-eager). |
+| `reveal` | `boolean` | `false` | Fade new text in as it streams — [details](#fade-new-text-in--reveal). *(since 0.32.0)* |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` on closed blocks — [long documents](#long-documents--virtualize). |
 | `stickToBottom` | `boolean` | `false` | Emits the scroll-snap anchor — [stick to bottom](#stick-to-bottom-while-streaming--sticktobottom). |
 | `deferTail` | `boolean` | `false` | Route the block list through React's `useDeferredValue`, so a burst of patches can yield to higher-priority updates; the root carries `brook-deferred` while a deferred render is in flight. Commit timing only — output is unchanged. rAF coalescing (`coalesce`) is the preferred way to absorb patch bursts. |
@@ -1534,7 +1585,37 @@ restores the original DOM.
   `className={"brook-block" + (open ? " brook-open" : "")}`.
 - Write your own with `{ name, selector, apply(element, ctx) }`, the `Enhancer` type.
 
-Prefer to draw them in a component? `components.MathBlock` receives the LaTeX of display
+##### Code buttons — `codeToolbar`
+
+*(since 0.32.0)* Buttons in the header of every code block, or below a fence that has no
+header (in a list or a quote). Copy and Download are on; the rest you ask for:
+
+<!-- typechecked -->
+```ts
+import { codeToolbar } from "brookmd/enhance";
+
+const enhancers = [
+  codeToolbar({
+    wrap: true,          // a button that wraps long lines; `wrapped: true` starts that way
+    maxHeight: 400,      // px: taller code scrolls, and gets an Expand button
+    lineNumbers: true,   // never part of a copy or a selection
+    fileName: "answer",  // answer.ts, answer.py, …; or (info) => string
+    labels: { copy: "Kopieren", copied: "Kopiert", download: "Herunterladen" },
+  }),
+];
+```
+
+- There is one Copy button: this one takes the place of the renderer's own, so `labels` and
+  `onCopy` apply to it. `copy: false` keeps the renderer's.
+- Buttons appear when the block has closed. Diagrams (`mermaid` fences) get none.
+- The file extension comes from a fixed list; an unknown language, and a Windows batch
+  file, is saved as `.txt`. The file name is made safe, so it may come from the message.
+- Line numbers need `brookmd/styles.css`. They are drawn from the `data-brook-lines`
+  attribute of the `<code>`, if you write your own CSS.
+- Other options: `download`, `onCopy({ text, language, element })`, `onError`. Further
+  labels: `toolbar`, `wrap`, `expand`, `collapse`.
+
+Prefer to draw math or diagrams in a component? `components.MathBlock` receives the LaTeX of display
 math as `props.text`. Skip it while `props.open` is true: a half-typed formula or diagram
 does not parse.
 
@@ -2305,11 +2386,12 @@ export function Answer({ text, streaming }: { text: string; streaming: boolean }
 
 List entries are exact origins, with no wildcard or path; anything else throws. A blocked
 image keeps its alt text, and a blocked link becomes `#`. The policy works in every
-renderer that takes `urlTransform`, `<BrookMarkdownStatic>` included.
+renderer that takes `urlTransform`, `<BrookMarkdownStatic>` and (since 0.32.0)
+`renderToString` included.
 
 **What it does not cover:**
 
-- **`renderToString`** and `parseToBlocks`, which take no `urlTransform`.
+- **`parseToBlocks`**, which takes no `urlTransform`, and `renderToString` unless you pass it.
 - **`unsafeHtml`.** URLs can hide in other places there: `<iframe srcdoc>`, an SVG
   `<animate>`, `<meta>` refresh, a form's `action`, scripts, CSS.
 - **The raw `html` string** given to a component override, and anything you fetch yourself.
@@ -2397,6 +2479,51 @@ a bare new tab, take the click:
 - Same hook on the DOM mount (`{ onLinkClick }`, with the native `MouseEvent`),
   forwarded by the Vue / Svelte / Solid bindings, and available as the
   `<brook-markdown>` element's `.onLinkClick` property.
+
+#### Asking before a link opens — `confirmLinks`
+
+*(since 0.32.0)* A ready-made interstitial for `onLinkClick`. Before a link leaves your
+origin, a native `<dialog>` shows where it really goes: the host by itself, then the whole
+URL, as text. A look-alike host appears in its punycode form (`xn--…`).
+
+<!-- typechecked -->
+```tsx
+import { BrookMarkdown } from "brookmd/react";
+import { confirmLinks } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";
+
+// Outside the component.
+const links = confirmLinks({
+  allow: (url) => url.origin === "https://docs.example.com",   // follow without asking
+  labels: { title: "Leave this site?", open: "Continue", cancel: "Stay" },
+});
+const enhancers = [links.middleClick];
+
+export function Message({ stream }: { stream: AsyncIterable<string> }) {
+  return (
+    <Enhance with={enhancers}>
+      <BrookMarkdown stream={stream} onLinkClick={links.onLinkClick} />
+    </Enhance>
+  );
+}
+```
+
+- **Covered by `onLinkClick`:** clicks, taps, Enter, and clicks with Ctrl, Cmd or Shift, which
+  open in a new tab once confirmed.
+- **Covered by `middleClick`:** the middle button. Browsers do not report it as a click, so
+  `onLinkClick` never sees it; pass this enhancer to `<Enhance>` or `enhance` as well.
+- **Not covered, because a page cannot intercept it:** the context menu ("Open link in new
+  tab", "Copy link address"), dragging a link to the tab bar, a link-preview gesture, and
+  server-rendered links before your script has run. It is advice to the reader, not a
+  security boundary.
+- `mailto:`, `tel:` and app links are asked about too. Links within your origin are not.
+- If `allow` throws, the link is asked about.
+- The dialog starts on Cancel, Escape closes it, and the focus returns to the link. All of
+  `title`, `message`, `open` and `cancel` can be translated.
+- The dialog closes when the `<Enhance>` (or `enhance`) that has `middleClick` stops. Without
+  it, call `links.close()` when the view goes away, such as on a route change.
+- `BrookMarkdownStatic` has no `onLinkClick`: call `links.onLinkClick(event, { href, element })`
+  from a click listener of your own.
 
 This is also the piece that makes [`allowSchemes`](#un-blocking-a-scheme--allowschemes)
 usable: a privileged host that un-blocks `file:` should intercept the click and
@@ -2773,6 +2900,7 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` on **closed** blocks. |
 | `stickToBottom` | `boolean` | `false` | Emits a snap sentinel; you add `scroll-snap-type: y proximity`. |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `"wavefront"` | Highlight an open fence. |
+| `reveal` | `boolean` | `false` | **Since 0.32.0.** Fade new text in as it streams. |
 | `className`, `id`, `role`, `aria-live`, `aria-atomic` | | — | Land on the `.brook-md` root. |
 | `onBlockError` | `(error, info) => void` | — | Per-block error boundary hook. |
 | `onRenderMetrics` | `RenderMetricsHook` | — | Fires per ACTUAL block render. |
@@ -2815,7 +2943,7 @@ import { BrookMarkdownStatic } from "brookmd/server/react"; // hookless, RSC-saf
 // New, each a separate import:
 import { textDeltas, smoothText } from "brookmd/stream";   // LLM event streams, even pacing
 import { useSmoothText } from "brookmd/stream/react";
-import { katexEnhancer, mermaidEnhancer, tableToolbar } from "brookmd/enhance";
+import { katexEnhancer, mermaidEnhancer, tableToolbar, codeToolbar, confirmLinks } from "brookmd/enhance";
 import { Enhance } from "brookmd/enhance/react";           // wrap the thread once
 import { createInProcessPool } from "brookmd/in-process";  // no Worker allowed
 ```
@@ -2873,7 +3001,7 @@ Rust core over JSI, no Web Worker.
   never-allowed schemes, `allowSchemes`, raw-HTML tiers, the `sanitize` hook,
   trusted surfaces, `createUrlPolicy`, `onLinkClick` interstitials.
 - [references/recipes.md](references/recipes.md) — Vercel AI SDK `useChat`,
-  event streams, pacing, KaTeX, Mermaid, Shiki, `registerLanguage`, table toolbars,
+  event streams, pacing, KaTeX, Mermaid, Shiki, `registerLanguage`, table and code toolbars,
   interactive checkboxes, lazy images, accessible chat, persist/hydrate,
   `getMetrics()`.
 - [references/troubleshooting.md](references/troubleshooting.md) — symptom →
@@ -2908,7 +3036,7 @@ is no default export; import from the narrowest subpath you need.
 | `brookmd/server/react` | `BrookMarkdownStatic` (hookless, RSC-safe) | server / RSC |
 | `brookmd/stream` (**since 0.31.0**) | `textDeltas`, `smoothStream`, `smoothText`; types `StreamFormat`, `StreamEvent`, `StreamError`, `TextDeltasOptions`, `SmoothOptions`, `SmoothText` | yes |
 | `brookmd/stream/react` (**since 0.31.0**) | `useSmoothText` | yes |
-| `brookmd/enhance` (**since 0.31.0**) | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable`; types `Enhancer`, `EnhanceContext`, … | import-safe; `enhance` needs a DOM |
+| `brookmd/enhance` (**since 0.31.0**) | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `codeToolbar` and `confirmLinks` (both **since 0.32.0**), `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable`; types `Enhancer`, `EnhanceContext`, … | import-safe; `enhance` needs a DOM |
 | `brookmd/enhance/react` (**since 0.31.0**) | `Enhance` | yes |
 | `brookmd/standalone` (**since 0.31.0**) | one bundled file: registers `<brook-markdown>`; exports `BrookClient`, `BrookPool`, `getDefaultPool`, `mountBrookMarkdown`, `defineBrookMarkdown`, `chatDefaults`, `createUrlPolicy` | browser |
 | `brookmd/in-process` (**since 0.31.0**) | `createInProcessPool`, `createInProcessWorker`: parse on the current thread | yes |
@@ -2956,6 +3084,7 @@ Naming none throws. `content`, `streaming`, `config`, `onError` and `fallback` a
 | `onLinkClick` | `(event: React.MouseEvent<HTMLElement>, link: LinkClickInfo) => void` | — | **Since 0.30.0.** One delegated listener on the `.brook-md` root. `event.preventDefault()` cancels navigation. Streaming links with no href yet (`<a data-brook-pending>`) never fire it. |
 | `childMemo` | `boolean` | `false` | Reuse unchanged top-level children of an OPEN block (only on the `components`/`sanitize` walk path). |
 | `streamingHighlight` | `boolean \| "wavefront" \| "eager"` | `true` ⇒ `"wavefront"` | Highlight an open fence. `"eager"` recolours the tail per patch; `false` = plain until close. |
+| `reveal` | `boolean` | `false` | **Since 0.32.0.** Fade new text in as it streams, without touching the DOM (CSS Custom Highlight API). Code, math and documents that arrive whole do not fade. No-op with `prefers-reduced-motion`, on the server, or without the API. |
 | `deferTail` | `boolean` | `false` | Routes the block list through `useDeferredValue`; adds `brook-deferred` to the root while deferring. |
 | `className` | `string` | — | Appended to the root class, which is always `brook-md`. |
 | `id`, `role` | `string` | — | Set on the root. |
@@ -3072,8 +3201,10 @@ for different flags.
 `chatDefaults` (**since 0.31.0**) is a frozen `ParserConfig`: `softBreaks`, `cjkFriendly`,
 `dirAuto`, `a11y`, `blockData`, `gfmMath`, `htmlAllowlist: ["br", "sub", "sup"]`,
 `blockHtml`, `htmlAttributes: false`. If you add a tag that needs an attribute, set
-`htmlAttributes: true`. React Native ignores `cjkFriendly`, `footnoteIdPrefix` and
-`htmlAttributes`.
+`htmlAttributes: true`. React Native applies `cjkFriendly`, `footnoteIdPrefix`,
+`htmlAttributes` and `retainCommittedHtml` **since 0.32.0** (`brookmd-react-native` 0.1.11);
+earlier versions of that package ignore them. After you upgrade it, rebuild the app: a
+JS-only update on an older native build cannot create a parser.
 
 `streamingHighlight` is a **renderer** option (React prop / `MountOptions`), not
 part of `ParserConfig`.
@@ -3222,6 +3353,12 @@ const stop = enhance(element, [katexEnhancer(katex), mermaidEnhancer(() => impor
 
 - `katexEnhancer(katex, { options?, onError? })`, `mermaidEnhancer(mermaid | loader, { config?, onError? })`
 - `tableToolbar({ formats?, copy?, download?, fileName?, labels?, csvFormulaGuard?, onCopy?, onError? })`
+- **Since 0.32.0:** `codeToolbar({ copy?, download?, fileName?, wrap?, wrapped?, maxHeight?, lineNumbers?, labels?, onCopy?, onError? })`.
+  Copy and download are on by default. Its Copy replaces the renderer's own, so there is one.
+- **Since 0.32.0:** `confirmLinks({ allow?, labels? })` returns `{ onLinkClick, middleClick, close }`: a
+  handler for any renderer's `onLinkClick`, an enhancer for middle clicks, and a function
+  that closes the open dialog. See
+  [security.md](security.md).
 - An `Enhancer` is `{ name, selector, key?, apply(el, ctx), connect?(root) }`; `apply` may
   return a cleanup, and `ctx.replace(output)` shows `output` in place of the element.
 - Works on blocks that have closed and sit in a `.brook-block` wrapper.
@@ -3241,12 +3378,13 @@ import { BrookMarkdownStatic } from "brookmd/server/react";
   compiled module yourself. Await it in each server entry that renders. A failed
   init is not cached, so it can be retried.
 - `initBrookSync(bytes)` — for edge runtimes with no filesystem.
-- `renderToString(md, { config })` — synchronous HTML string, zero React.
+- `renderToString(md, { config, urlTransform })` — synchronous HTML string, zero React.
+  `urlTransform` (**since 0.32.0**) takes `createUrlPolicy()` too; it needs no DOM.
 - `parseToBlocks(md, { config })` — the block array.
 - `<BrookMarkdownStatic content config components urlTransform decorators className id role aria-live aria-atomic />`
   — hookless, RSC-safe, **render-once**. No error boundary, no Mermaid; code
   is highlighted, with an inert Copy button. `BrookMarkdown` does not hydrate its markup;
-  pass it as `fallback`. `renderToString` takes no `urlTransform`.
+  pass it as `fallback`.
 
 **Document assembly rule.** A `Block.html` never ends with a newline. Insert a
 `\n` before a block only when the output does not already end with one, and end
@@ -3330,6 +3468,7 @@ worker/stream lifecycle.
 | `streamingHighlight` | `"wavefront"` | `true` \| `"wavefront"` \| `"eager"` \| `false`. |
 | `batch` | `true` | One DOM write per `requestAnimationFrame`. |
 | `morphOpenBlocks` | `false` | Morph a growing generic block's subtree in place, so only changed parts repaint and focus/selection in the tail survives. |
+| `reveal` | `false` | **Since 0.32.0.** Fade new text in as it streams. Same as the React prop; `reveal` is also the attribute on the element. |
 | `decorators`, `urlTransform` | — | Parity with the React props. |
 | `onLinkClick` | — | **Since 0.30.0.** `(event: MouseEvent, link: LinkClickInfo) => void`. One listener on the root, removed by `handle.destroy()`. |
 | `className`, `id`, `role`, `ariaLive`, `ariaAtomic` | — | Set on the root. |
@@ -3366,7 +3505,7 @@ default-on flag.
 | Lists | `component-tags`, `allow-schemes` |
 | Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html`, `cjk-friendly` (**since 0.31.0**) |
 | Text | `footnote-id-prefix` (**since 0.31.0**) |
-| Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
+| Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks`, `reveal` (**since 0.32.0**) |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
 `drop-html-tags` or `block-data`; drive those with a caller-owned client.
@@ -3883,6 +4022,21 @@ Cells that a spreadsheet would run as a formula get a leading `'`. For buttons o
 
 ---
 
+## Copy, download, wrap and line numbers on code
+
+**Since 0.32.0.** `codeToolbar()` puts Copy and Download on every closed code block. Its Copy
+takes the place of the built-in one. The other features are opt-in:
+
+```tsx
+import { codeToolbar } from "brookmd/enhance";
+
+const ENHANCERS = [codeToolbar({ wrap: true, maxHeight: 400, lineNumbers: true, fileName: "answer" })];
+```
+
+`lineNumbers` needs `brookmd/styles.css`. The numbers are never copied or selected.
+
+---
+
 ## A table component from `blockData`
 
 With `blockData: true` a `Table` block's `props.table` is
@@ -4139,7 +4293,7 @@ const urlTransform = createUrlPolicy({ images: ["https://cdn.example.com"] }); /
 ```
 
 `images` defaults to your own origin. `links` is unrestricted until you set it. **Not
-covered:** `renderToString`, `unsafeHtml` (URLs hide in `srcdoc`, CSS, `<meta>`, …), the raw
+covered:** `parseToBlocks`, `renderToString` without its `urlTransform` option (**since 0.32.0**), `unsafeHtml` (URLs hide in `srcdoc`, CSS, `<meta>`, …), the raw
 `html` given to overrides, and links and images inside Mermaid diagrams. So also send a
 CSP: `img-src 'self' data: https://cdn.example.com`.
 
@@ -4260,6 +4414,26 @@ The same option exists on `MountOptions`, as the `<brook-markdown>`
 `.onLinkClick` property, and on the Vue / Svelte / Solid bindings (there the
 event is a native `MouseEvent`; in React it is the synthetic event).
 
+**Since 0.32.0**, `confirmLinks` is a ready-made interstitial. It asks before a link leaves
+the page's origin, in a `<dialog>` with the real host (punycode as such) and the full URL:
+
+```tsx
+import { confirmLinks } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";
+
+const links = confirmLinks({ allow: (url) => url.origin === "https://docs.example.com" });
+const ENHANCERS = [links.middleClick]; // middle clicks are not clicks: onLinkClick misses them
+
+<Enhance with={ENHANCERS}>
+  <BrookMarkdown stream={stream} onLinkClick={links.onLinkClick} />
+</Enhance>;
+```
+
+No page can intercept the context menu ("Open link in new tab"), a link dragged to the tab
+bar, or server-rendered links before the script runs. Do not present it as a guarantee.
+If you use `onLinkClick` without `middleClick`, call `links.close()` when the view unmounts,
+or an open dialog stays over the next one.
+
 `onLinkClick` is not a security boundary on its own — `rel="noopener
 noreferrer nofollow"` and the scheme blocklist still do the hard work. It is the
 place to add product policy on top.
@@ -4276,7 +4450,8 @@ place to add product policy on top.
 4. Never build a URL in a `decorator` or override without `safeUrl` / `wrapLink`.
 5. Pass `urlTransform={createUrlPolicy(…)}` and send a CSP `img-src`, so that images cannot
    carry data out. For proxying, write your own `urlTransform`; its output is re-sanitized.
-6. Gate navigation with `onLinkClick` if your product needs an interstitial.
+6. Gate navigation with `onLinkClick` (or the ready-made `confirmLinks`) if your product needs
+   an interstitial.
 7. Leave `allowSchemes` empty unless you own the click handling.
 8. Wire `onBlockError` so a throwing override is reported rather than silently
    swallowed by the per-block error boundary.
@@ -4365,6 +4540,11 @@ Core-emitted markup you can also target: `code.language-X[data-lang="X"]`,
 What `brookmd/enhance` draws (since 0.31.0) has `brook-enhanced`, plus
 `brook-math-output`, `brook-math-output-display`, `brook-mermaid-output`,
 `brook-mermaid-error` or `brook-table-toolbar`.
+
+Since 0.32.0 also `brook-code-toolbar` (in `.brook-code-header`, or after a `<pre>` without
+one), `code[data-brook-lines]` for line numbers, which only the theme draws, and
+`dialog.brook-link-dialog` for `confirmLinks`. The dialog is a child of `<body>`, not of
+`.brook-md`; the `--brook-*` colors of the message are copied onto it.
 
 An anchor with no `href` gets no default link styling, so without a rule the
 link "pops" blue only when the URL completes. The bundled theme already styles
@@ -4510,7 +4690,7 @@ These are also the token classes `registerLanguage` definitions emit — see
 
 # brookmd — troubleshooting
 
-Symptom → cause → fix.
+Each heading is a symptom, followed by its cause and fix.
 
 ---
 
@@ -4522,9 +4702,9 @@ leaves the page blank: usually a Content-Security-Policy (see below), or a tab f
 deploy whose files are all gone. On 0.30.2 and older, any 404 of the worker does it.
 
 **Fix.**
-- Be on ≥ 0.24.0, where the client registers `error` / `messageerror` listeners
-  on the worker and enforces a per-worker **boot deadline (default 20 000 ms)**.
-- Render a fallback off the failure signals:
+- Use 0.24.0 or later. The client then listens for `error` / `messageerror` on the worker
+  and gives each worker a **boot deadline (default 20 000 ms)**.
+- Render a fallback when the client reports a failure:
 
 ```ts
 const client = new BrookClient({
@@ -4534,23 +4714,24 @@ const client = new BrookClient({
 if (client.failed) showReloadPrompt();
 ```
 
-- `recovery` defaults to **true**: the first fatal worker death is healed
-  invisibly by re-feeding the buffered document, `failed` stays `null`, and
-  `onError` does **not** fire. A *second* death is terminal — that is when
-  `failed` is set and `onError` fires. Long-lived tabs should prompt a reload.
+- `recovery` defaults to **true**: the first fatal worker death is repaired invisibly, by
+  feeding the buffered document to a new worker. `failed` stays `null` and `onError` does
+  **not** fire.
+  A *second* death is terminal: `failed` is set and `onError` fires. Long-lived tabs should
+  prompt a reload.
 - Tune or disable the boot deadline with `new BrookPool(factory, cap, { bootTimeoutMs })`
   (`0` disables it) and pass the pool as `new BrookClient({ pool })`.
-- With `recovery: false` you save the buffer on giant documents, but
-  `getPersistable()` then throws unless you pass the source explicitly, and a
-  worker death restarts the document with a dev warning instead of healing.
+- `recovery: false` saves the memory of the buffer on very large documents. In return,
+  `getPersistable()` throws unless you pass the source explicitly, and a worker death
+  restarts the document with a dev warning instead of recovering it.
 
 ---
 
 ## Vite dev: WASM 404, "magic word", or a warning about the embedded copy
 
 **Cause.** Vite 5 to 7 pre-bundle dependencies into `.vite/deps/` in development, and the
-worker cannot find its WASM from there. brookmd then runs the worker embedded in the package, so markdown still
-renders, after a failed request and an extra download.
+worker cannot find its WASM from there. brookmd then runs the worker embedded in the
+package, so markdown still renders, after a failed request and an extra download.
 
 **Fix.**
 
@@ -4587,39 +4768,38 @@ asset/loader config, and the Vite `optimizeDeps` workaround does not apply.
 **Cause.** The root's `className` / `role` / `aria-live` / `aria-atomic` / `id`
 differ between the server markup and the client render.
 
-**Fix.** Pass identical root a11y props on both sides. Also: do not SSR
-`<BrookMarkdownStatic>` and hydrate with `<BrookMarkdown>` — the client
-renderer's markup (Copy button, math and Mermaid slots) does not hydrate the
-static renderer's. Pass the static one as `fallback` to `<BrookMarkdown>` instead.
+**Fix.** Pass identical root a11y props on both sides. Do not server-render
+`<BrookMarkdownStatic>` and hydrate it with `<BrookMarkdown>`: the client renderer's markup
+(Copy button, math and Mermaid slots) does not match the static renderer's. Pass the static
+one as `fallback` to `<BrookMarkdown>` instead.
 
 ---
 
 ## Everything re-renders on every patch
 
-**Cause.** An inline object/array/function identity for `components`,
-`decorators`, `urlTransform`, `sanitize` or `onBlockError`. A fresh identity
-busts the per-block memo, so every committed block re-renders per patch —
-quadratic over a stream.
+**Cause.** `components`, `decorators`, `urlTransform`, `sanitize` or `onBlockError` is
+written inline, so it is a new object, array or function on every render. That defeats the
+per-block memo: every committed block re-renders on every patch, which is quadratic over a
+stream.
 
 **Fix.** Define them at module scope, or `useMemo`/`useCallback` with a stable
 dependency list. In development brookmd emits a one-shot warning when
-`decorators` or `urlTransform` change identity. `onLinkClick` is exempt: it is
-delegated to the root, so a fresh closure re-renders nothing.
+`decorators` or `urlTransform` change identity. `onLinkClick` can be inline: it is
+delegated to the root, so a new closure re-renders nothing.
 
-Confirm with `onRenderMetrics` — a committed block whose `renderCount` keeps
-climbing is the smoking gun.
+To confirm, use `onRenderMetrics`: with this problem, the `renderCount` of a committed block
+keeps climbing.
 
 ---
 
 ## `can't access property "kind", block is undefined` and the page blanks
 
-**Cause.** The `components` **two-contract collision**. The same key is served by
-two dispatchers: the block dispatcher passes `BlockComponentProps` (with
-`block`), the element dispatcher passes attributes + `children` only (**no
-`block`**). A component registered for a name that can appear in both positions
-read `props.block` unconditionally.
+**Cause.** The `components` **two-contract collision**: a component read `props.block`
+without checking it, and its name can appear in two positions. As a block it receives
+`BlockComponentProps` (with `block`). As an element it receives attributes + `children`
+only (**no `block`**).
 
-**Fix.** Guard:
+**Fix.** Check `block` first:
 
 ```tsx
 const Thinking = ({ block, children }: any) =>
@@ -4628,8 +4808,8 @@ const Thinking = ({ block, children }: any) =>
 
 Type block-kind keys to `BlockComponentProps` (the `Components` mapped type does
 this for you, so the mismatch becomes a compile error), and never read
-`props.block` on an element-path override. The per-block error boundary contains
-the crash to one block; wire `onBlockError` to see it.
+`props.block` in an override for an element. The per-block error boundary limits the crash
+to one block; pass `onBlockError` to see it.
 
 ---
 
@@ -4638,12 +4818,12 @@ the crash to one block; wire `onBlockError` to see it.
 **Cause.** `brookmd/styles.css` was not imported. The highlighter emits
 `<span class="t-…">` and ships no colours of its own.
 
-**Fix.** `import "brookmd/styles.css";` — or define the `--brook-t-*` variables /
+**Fix.** `import "brookmd/styles.css";`, or define the `--brook-t-*` variables /
 `.t-*` rules yourself if you bring your own theme.
 
-Related: a big fence can render unhighlighted for a beat because close-time
-highlighting is sliced across tasks. The settled markup is byte-identical to a
-direct `highlight()` call.
+A big fence can also render unhighlighted for a moment after it closes, because the
+highlighting is split across tasks. The final markup is byte-identical to a direct
+`highlight()` call.
 
 ---
 
@@ -4651,17 +4831,17 @@ direct `highlight()` call.
 
 **Cause.** The stream was never finalized. With `useBrookMarkdownString` /
 `brookMarkdownString` / `useBrookMarkdown`-string helpers, omitting `streaming`
-(or leaving it `true`) keeps the stream OPEN forever.
+(or leaving it `true`) keeps the stream open forever.
 
-**Fix.** Pass `streaming: false` when the content is final — or call
+**Fix.** Pass `streaming: false` when the content is final, or call
 `client.finalize()` / `client.setContent(text, { done: true })` directly.
 
 ---
 
 ## Math is not typeset while streaming
 
-**Cause.** By design. An open block holds partial LaTeX, and KaTeX throws on it
-on essentially every patch.
+**Cause.** This is by design. An open block holds partial LaTeX, and KaTeX throws on it
+on almost every patch.
 
 **Fix.** Use `katexEnhancer` and `mermaidEnhancer` from `brookmd/enhance`, which wait for the
 block to close. In your own component, gate on `!props.open`. A formula that stays raw
@@ -4705,15 +4885,15 @@ recognised, better since 0.31.0, but telling a price from a formula is a guess.
 rebound to a new worker. Fixed in 0.24.0 / 0.25.0.
 
 **Fix.** Upgrade. Remember that `ParserConfig` is applied once and is
-**immutable** for a stream's lifetime — `reset()` keeps it; use a new client for
+**immutable** for a stream's lifetime. `reset()` keeps it, so use a new client for
 different flags.
 
 ---
 
 ## Duplicate React keys, or the document shrinks after an error
 
-**Cause.** Two parser generations merged under colliding block ids after a
-worker restart. Fixed: a restart now starts a clean generation and warns.
+**Cause.** After a worker restart, blocks from the old and the new parser were merged under
+the same ids. Fixed: a restart now starts the document clean and warns.
 
 **Fix.** Upgrade. In development you will see "the parser was rebuilt on a new
 worker … document restarted".
@@ -4722,10 +4902,10 @@ worker … document restarted".
 
 ## A missed final render, or a frame-late "done"
 
-**Cause.** rAF coalescing (`coalesce: true` on the React hooks' internal client,
-`batch: true` on the DOM mount).
+**Cause.** Updates are grouped into one per animation frame (`coalesce: true` on the React
+hooks' internal client, `batch: true` on the DOM mount).
 
-**Fix.** Nothing — the finalize patch always flushes **synchronously**, and
+**Fix.** None needed: the finalize patch always flushes **synchronously**, and
 `reset()` cancels the pending frame. If you own the client and need every patch
 synchronously, construct it with `coalesce: false` (the constructor default).
 
@@ -4733,9 +4913,9 @@ synchronously, construct it with `coalesce: false` (the constructor default).
 
 ## First-token latency spike
 
-**Cause.** WASM init is on the critical path for the first stream.
+**Cause.** The first stream has to wait for the WASM to initialize.
 
-**Fix.** Warm the pool on route entry:
+**Fix.** Warm the pool when the user enters the route:
 
 ```tsx
 useEffect(() => { getDefaultPool().warm(); }, []);
@@ -4761,7 +4941,7 @@ Checked in Chromium by `web/delivery.smoke.mjs`:
 ## React Native: "use the brookmd-react-native package"
 
 **Cause.** Metro resolved `brookmd`'s `react-native` field, which maps the asset
-resolver to a shim that throws — the Web Worker path cannot work on Hermes.
+resolver to a shim that throws, because the Web Worker path cannot work on Hermes.
 
 **Fix.** Install **`brookmd-react-native`**, which runs the same Rust core
 natively over JSI (RN ≥ 0.76, new architecture).
@@ -4775,9 +4955,9 @@ natively over JSI (RN ≥ 0.76, new architecture).
   Turn it on only if you need the parser to still hold the whole document.
   The server renderers pin it on regardless.
 - `virtualize` applies `content-visibility: auto` to **closed** blocks (hundreds
-  of blocks and up). It never defers the tail. Beware `flex`/`grid` parents.
-- `stickToBottom` is CSS-only: it emits a snap sentinel, and you must add
+  of blocks and up). It never defers the tail. Be careful with `flex`/`grid` parents.
+- `stickToBottom` is CSS-only: it renders a snap target, and you must add
   `scroll-snap-type: y proximity` to your scroll container. Safari re-snap is
   best-effort.
-- Read `getMetrics().retainedBytes` / `wasmMemoryBytes` to confirm — but note
-  worker-level numbers are shared by every stream multiplexed onto that worker.
+- To confirm, read `getMetrics().retainedBytes` / `wasmMemoryBytes`. Worker-level numbers
+  are shared by every stream on that worker.

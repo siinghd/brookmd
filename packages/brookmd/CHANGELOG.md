@@ -4,6 +4,37 @@ Notable changes to brookmd (formerly `flux-md`). Format based on
 [Keep a Changelog](https://keepachangelog.com/); this project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**Text that fades in, code block buttons and link confirmation.** Everything new is off
+until you turn it on, and the wire contract is unchanged at v1.3.0.
+
+### Added
+
+- `reveal`, a fade for newly streamed text, in every binding (`reveal` as a prop, option or
+  element attribute). It uses the CSS Custom Highlight API, so the DOM, layout and copied
+  text do not change. `prefers-reduced-motion` switches it off, and browsers without the
+  API show text at once. The code (2.4 kB gzip) loads only when the option is on, except in
+  `brookmd/standalone`, which always carries it.
+- `codeToolbar()` in `brookmd/enhance`: Copy and Download for code blocks, and on request a
+  line-wrap button, a height limit with Expand, and line numbers that are never copied or
+  selected. Labels can be translated.
+- `confirmLinks()` in `brookmd/enhance`: asks before a link leaves your origin, in a native
+  dialog that shows the real host and the full URL. The README lists what a page cannot
+  intercept.
+- `urlTransform` for `renderToString` in `brookmd/server`, `createUrlPolicy()` included. It
+  does not make `unsafeHtml` safe.
+- React Native, Kotlin, Swift and the C ABI accept `cjkFriendly`, `footnoteIdPrefix`,
+  `htmlAttributes` and `retainCommittedHtml`, with defaults that leave output unchanged. In
+  React Native this needs a new app build: an update of the JavaScript alone cannot create
+  a parser on an older native build.
+
+### Changed
+
+- Sizes, gzip: `brookmd/server` is 6.0 kB (was 4.1), whether or not you pass
+  `urlTransform`; `brookmd/enhance` in full is 8.4 kB (was 5.5) and `brookmd/styles.css`
+  8.8 kB (was 7.8). An app that imports only one enhancer pays for that one.
+
 ## 0.31.0 — 2026-12-25
 
 **String and stream input for chat, a URL policy, math and diagrams, and a worker that
