@@ -2,7 +2,10 @@ import { test, expect, beforeAll, afterAll, beforeEach, spyOn } from "bun:test";
 import type { GlobalWindow } from "happy-dom";
 import { BrookClient, BrookPool } from "../src/client";
 import { mountBrookMarkdown, type MountOptions } from "../src/dom";
-import { enhance as startEnhance, katexEnhancer, mermaidEnhancer, type Enhancer } from "../src/enhance";
+import {
+  enhance as startEnhance, katexEnhancer, mermaidEnhancer, tableToolbar, tableToRows, toCsv, toMarkdownTable, toTsv,
+  type Enhancer,
+} from "../src/enhance";
 import type { ParserConfig } from "../src/types";
 import { fakeKatex, fakeMermaid, frames, haveWasm, InProcessWorker, installPage, MATH } from "./enhance-harness";
 
@@ -394,4 +397,148 @@ test("mermaid: a result that arrives after stop() is ignored", async () => {
   expect(root.innerHTML).toBe(html);
   expect(lib.state.sources).toEqual(["one"]);
   expect(document.body.children.length).toBe(1);
+});
+
+// ---- tables ----
+
+/** RFC 4180 reader, to check the writer against something other than itself. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [[]];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') cell += text[++i];
+      else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "," || (c === "\r" && text[i + 1] === "\n")) {
+      rows.at(-1)!.push(cell);
+      cell = "";
+      if (c === "\r") rows.push([]), i++;
+    } else cell += c;
+  }
+  rows.at(-1)!.push(cell);
+  return rows;
+}
+
+test("toCsv round-trips commas, quotes, line breaks and CJK", () => {
+  const rows = [["名前", 'say "hi"'], ["a,b", "two\nlines"], ["", "crlf\r\nhere"], ["東京, 日本", '"']];
+  expect(parseCsv(toCsv(rows))).toEqual(rows);
+  expect(toCsv([["a", "b"], ["c", "d"]])).toBe("a,b\r\nc,d");
+});
+
+test("the formula guard covers what a spreadsheet runs and leaves negative numbers alone", () => {
+  const one = (cell: string) => parseCsv(toCsv([[cell]]))[0][0];
+  for (const bad of ['=HYPERLINK("http://x","y")', "+1+1", "-1+1", "-", "-A1", "@SUM(A1)", "\t=1", "\r=1", "\n=1", "＝1", "--1", "-1,2", "-%"]) {
+    expect(one(bad)).toBe("'" + bad);
+  }
+  for (const fine of ["-3.5", "-12", "-1,234,567.8", "-1e-9", "-.5", "-4%", "3", "a=b", ""]) expect(one(fine)).toBe(fine);
+  expect(toCsv([["=1"]], { formulaGuard: false })).toBe("=1");
+  expect(toTsv([["=1", "a\tb"], ["c\nd", "-2"]])).toBe("'=1\ta b\nc d\t-2");
+});
+
+parserTest("toMarkdownTable escapes pipes and line breaks, and parses back to the same cells", async () => {
+  const rows = [["a|b", "$\\|x\\|$"], ["two\nlines", "x"], ["short"]];
+  const md = toMarkdownTable(rows);
+  expect(md.split("\n")[0]).toBe("| a\\|b | $\\\\\\|x\\\\\\|$ |");
+  expect(toMarkdownTable([])).toBe("");
+  const { client, host } = message();
+  client.append(md);
+  client.finalize();
+  await frames();
+  expect(tableToRows(host.querySelector("table")!)).toEqual([["a|b", "$\\|x\\|$"], ["two lines", "x"], ["short", ""]]);
+});
+
+parserTest("tableToolbar: added once on close, reads the table live, survives math in its cells", async () => {
+  const copied: string[] = [];
+  const events: string[] = [];
+  const g = globalThis as any;
+  const nav = Object.getOwnPropertyDescriptor(g, "navigator");
+  Object.defineProperty(g, "navigator", {
+    configurable: true,
+    value: { clipboard: { writeText: async (t: string) => void copied.push(t) } },
+  });
+  try {
+    const { client, host } = message();
+    const html = () => host.innerHTML;
+    // Toolbar first: math typeset later in a cell must not make it start over.
+    const stop = enhance(root, [
+      tableToolbar({ onCopy: (e) => events.push(e.format) }),
+      katexEnhancer(fakeKatex()),
+    ]);
+    client.append("| n | f |\n|---|---|\n| a,b | $x^2$ |\n");
+    await frames();
+    expect(host.querySelector(".brook-table-toolbar")).toBeNull();
+    client.append("\nend");
+    client.finalize();
+    await frames();
+    const bar = host.querySelector(".brook-block-table > .brook-table-toolbar")!;
+    expect(bar.getAttribute("role")).toBe("group");
+    expect(bar.getAttribute("aria-label")).toBe("Table actions");
+    const buttons = [...bar.querySelectorAll("button")];
+    expect(buttons.map((b) => [b.type, b.hasAttribute("tabindex"), b.getAttribute("aria-label")])).toEqual(
+      ["Copy CSV", "Copy Markdown", "Download CSV", "Download Markdown"].map((l) => ["button", false, l]),
+    );
+    buttons[0].click();
+    buttons[1].click();
+    await frames();
+    expect(copied).toEqual(['n,f\r\n"a,b",$x^2$', "| n | f |\n| --- | --- |\n| a,b | $x^2$ |"]);
+    expect(events).toEqual(["csv", "markdown"]);
+    expect(buttons[0].getAttribute("aria-label")).toBe("Copied");
+    expect(host.querySelector(".brook-table-toolbar")).toBe(bar);
+    stop();
+    expect(html()).not.toContain("toolbar");
+  } finally {
+    Object.defineProperty(g, "navigator", nav!);
+  }
+});
+
+test("tableToolbar: options, labels, and a refused clipboard", async () => {
+  root.innerHTML = block("<table><tr><th>a</th></tr><tr><td><table><tr><td>in</td></tr></table></td></tr></table>", "table");
+  const errors: Error[] = [];
+  const g = globalThis as any;
+  const nav = Object.getOwnPropertyDescriptor(g, "navigator");
+  Object.defineProperty(g, "navigator", { configurable: true, value: {} });
+  try {
+    enhance(root, [
+      tableToolbar({
+        formats: ["tsv"], download: false, onError: (e) => errors.push(e),
+        labels: { toolbar: "Tabelle", copy: (name) => `${name} kopieren` },
+      }),
+    ]);
+    const buttons = root.querySelectorAll("button");
+    expect([...buttons].map((b) => b.textContent)).toEqual(["TSV kopieren"]);
+    buttons[0].click();
+    await frames();
+    expect(errors.length).toBe(1);
+    expect(buttons[0].textContent).toBe("TSV kopieren");
+  } finally {
+    Object.defineProperty(g, "navigator", nav!);
+  }
+});
+
+test("tableToolbar: a download is a named file, with a byte order mark for CSV", async () => {
+  root.innerHTML = block("<table><tr><td>é</td></tr></table>", "table");
+  const blobs: Blob[] = [];
+  const names: string[] = [];
+  const create = spyOn(URL, "createObjectURL").mockImplementation((b: any) => (blobs.push(b), "blob:x"));
+  const revoke = spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const A = (win as any).HTMLAnchorElement.prototype;
+  const click = A.click;
+  A.click = function () {
+    names.push(this.download);
+  };
+  try {
+    enhance(root, [tableToolbar({ copy: false, fileName: "prices" })]);
+    for (const b of root.querySelectorAll("button")) b.click();
+    expect(names).toEqual(["prices.csv", "prices.md"]);
+    expect([...new Uint8Array(await blobs[0].arrayBuffer())]).toEqual([0xef, 0xbb, 0xbf, 0xc3, 0xa9]);
+    expect(await blobs[1].text()).toBe("| é |\n| --- |");
+  } finally {
+    A.click = click;
+    create.mockRestore();
+    revoke.mockRestore();
+  }
 });

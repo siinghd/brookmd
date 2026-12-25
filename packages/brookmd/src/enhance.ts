@@ -1,11 +1,12 @@
 /**
- * `brookmd/enhance`: post-close DOM enhancers (math typesetting, diagrams) for
- * every renderer. brookmd stays zero-dep: you pass in your own KaTeX or Mermaid.
+ * `brookmd/enhance`: post-close DOM enhancers (math typesetting, diagrams,
+ * table export) for every renderer. brookmd stays zero-dep: you pass in your own KaTeX or Mermaid.
  *
  * ```ts
  * const stop = enhance(threadElement, [
  *   katexEnhancer(katex),
  *   mermaidEnhancer(() => import("mermaid")),
+ *   tableToolbar(),
  * ]);
  * ```
  *
@@ -546,6 +547,191 @@ export function mermaidEnhancer(
         // eslint-disable-next-line no-console
         console.error("brookmd/enhance: mermaid onError threw", err);
       });
+    },
+  };
+}
+
+// ---- tables -----------------------------------------------------------------
+
+export type TableFormat = "csv" | "tsv" | "markdown";
+
+/** Cell text by row, header first. Math reads as its source (`$x$`), typeset or
+ *  not, and an image as its alt text. */
+export function tableToRows(table: Element): string[][] {
+  return [...table.querySelectorAll("tr")]
+    .filter((row) => row.closest("table") === table)
+    .map((row) =>
+      [...row.children].filter((c) => c.tagName === "TD" || c.tagName === "TH").map((c) => cellText(c).trim()),
+    );
+}
+
+function cellText(node: Node): string {
+  if (node.nodeType === 3) return node.nodeValue ?? "";
+  if (!isElement(node) || node.classList.contains(OUTPUT_CLASS)) return "";
+  if (node.classList.contains("math")) return delimited(node.textContent ?? "", isDisplay(node));
+  if (node.tagName === "BR") return "\n";
+  if (node.tagName === "IMG") return node.getAttribute("alt") ?? "";
+  return [...node.childNodes].map(cellText).join("");
+}
+
+/** What a spreadsheet may run as a formula, full-width forms included. */
+const FORMULA_START = /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/;
+const NEGATIVE_NUMBER = /^-(\d+|\d{1,3}(,\d{3})+)?(\.\d+)?([eE][+-]?\d+)?%?$/;
+
+function guardFormula(cell: string): string {
+  if (!FORMULA_START.test(cell) || (/\d/.test(cell) && NEGATIVE_NUMBER.test(cell))) return cell;
+  return "'" + cell;
+}
+
+/** RFC 4180: CRLF between records, quotes doubled. `formulaGuard` (default on)
+ *  puts a `'` before cells a spreadsheet would run as a formula. */
+export function toCsv(rows: readonly (readonly string[])[], { formulaGuard = true } = {}): string {
+  const field = (cell: string): string => {
+    const text = formulaGuard ? guardFormula(cell) : cell;
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return rows.map((row) => row.map(field).join(",")).join("\r\n");
+}
+
+/** Tab-separated, which spreadsheets split into cells on paste. The format cannot
+ *  hold a tab or line break inside a cell, so each becomes a space. */
+export function toTsv(rows: readonly (readonly string[])[], { formulaGuard = true } = {}): string {
+  const field = (cell: string): string =>
+    (formulaGuard ? guardFormula(cell) : cell).replace(/\r\n|[\t\r\n]/g, " ");
+  return rows.map((row) => row.map(field).join("\t")).join("\n");
+}
+
+/** A GFM table with the first row as its header. */
+export function toMarkdownTable(rows: readonly (readonly string[])[]): string {
+  if (rows.length === 0) return "";
+  const width = Math.max(1, ...rows.map((row) => row.length));
+  const field = (cell: string): string =>
+    // Backslashes right before a pipe are doubled, or they would unescape it.
+    cell.replace(/(\\*)\|/g, "$1$1\\|").replace(/\r\n|[\r\n]/g, " ");
+  const line = (row: readonly string[]): string =>
+    `| ${Array.from({ length: width }, (_, i) => field(row[i] ?? "")).join(" | ")} |`;
+  const rule = `| ${Array(width).fill("---").join(" | ")} |`;
+  return [line(rows[0]), rule, ...rows.slice(1).map(line)].join("\n");
+}
+
+export interface TableToolbarLabels {
+  /** The button group. Default `"Table actions"`. */
+  toolbar?: string;
+  /** Default ``(name) => `Copy ${name}` ``, where `name` is "CSV", "TSV" or "Markdown". */
+  copy?: (name: string, format: TableFormat) => string;
+  /** Default ``(name) => `Download ${name}` ``. */
+  download?: (name: string, format: TableFormat) => string;
+  /** Shown for a moment after a copy. Default `"Copied"`. */
+  copied?: string;
+}
+
+export interface TableToolbarOptions {
+  /** One copy and one download button each. Default `["csv", "markdown"]`. */
+  formats?: readonly TableFormat[];
+  /** Default true. */
+  copy?: boolean;
+  /** Default true. */
+  download?: boolean;
+  /** Downloaded file name, without the extension. Default `"table"`. */
+  fileName?: string;
+  labels?: TableToolbarLabels;
+  /** See {@link toCsv}. The table is model-written, so leave it on unless the
+   *  output never reaches a spreadsheet. Default true. */
+  csvFormulaGuard?: boolean;
+  onCopy?: (info: { format: TableFormat; text: string; table: HTMLTableElement }) => void;
+  /** The clipboard is missing or refused. */
+  onError?: (error: Error) => void;
+}
+
+const FORMATS: Record<TableFormat, { name: string; ext: string; mime: string }> = {
+  csv: { name: "CSV", ext: "csv", mime: "text/csv" },
+  tsv: { name: "TSV", ext: "tsv", mime: "text/tab-separated-values" },
+  markdown: { name: "Markdown", ext: "md", mime: "text/markdown" },
+};
+
+/** Copy and download buttons on every top-level table. */
+export function tableToolbar({
+  formats = ["csv", "markdown"],
+  copy = true,
+  download = true,
+  fileName = "table",
+  labels = {},
+  csvFormulaGuard = true,
+  onCopy,
+  onError,
+}: TableToolbarOptions = {}): Enhancer {
+  // Read from the page at click time: there is nothing to keep in sync.
+  const exportAs = (table: Element, format: TableFormat): string => {
+    const rows = tableToRows(table);
+    if (format === "markdown") return toMarkdownTable(rows);
+    return (format === "csv" ? toCsv : toTsv)(rows, { formulaGuard: csvFormulaGuard });
+  };
+
+  return {
+    name: "table-toolbar",
+    selector: ".brook-block-table table",
+    apply(el, ctx) {
+      if (el.parentElement?.closest("table")) return;
+      const table = el as HTMLTableElement;
+      const doc = el.ownerDocument;
+      const bar = doc.createElement("div");
+      bar.className = "brook-table-toolbar";
+      bar.setAttribute("role", "group");
+      bar.setAttribute("aria-label", labels.toolbar ?? "Table actions");
+
+      const button = (label: string, onClick: (setLabel: (text: string) => void) => void): void => {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        const setLabel = (text: string): void => {
+          btn.textContent = text;
+          btn.setAttribute("aria-label", text);
+        };
+        setLabel(label);
+        btn.addEventListener("click", () => onClick(setLabel));
+        bar.append(btn);
+      };
+
+      for (const format of copy ? formats : []) {
+        const { name } = FORMATS[format];
+        const label = labels.copy?.(name, format) ?? `Copy ${name}`;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        ctx.signal.addEventListener("abort", () => clearTimeout(timer));
+        button(label, async (setLabel) => {
+          const text = exportAs(table, format);
+          try {
+            // Undefined on an insecure origin; the TypeError goes to onError too.
+            await navigator.clipboard.writeText(text);
+          } catch (err) {
+            onError?.(toError(err));
+            return;
+          }
+          if (!ctx.signal.aborted) {
+            setLabel(labels.copied ?? "Copied");
+            clearTimeout(timer);
+            timer = setTimeout(() => setLabel(label), 1500);
+          }
+          onCopy?.({ format, text, table });
+        });
+      }
+
+      for (const format of download ? formats : []) {
+        const { name, ext, mime } = FORMATS[format];
+        button(labels.download?.(name, format) ?? `Download ${name}`, () => {
+          // Without the byte order mark Excel reads a CSV as the local code page.
+          const text = (format === "csv" ? "\uFEFF" : "") + exportAs(table, format);
+          const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
+          const link = doc.createElement("a");
+          link.href = url;
+          link.download = `${fileName}.${ext}`;
+          link.click();
+          // Not at once: the browser may not have started reading it.
+          setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        });
+      }
+
+      if (!bar.hasChildNodes()) return;
+      table.after(bar);
+      return () => bar.remove();
     },
   };
 }
