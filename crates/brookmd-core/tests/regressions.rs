@@ -327,3 +327,36 @@ fn link_destination_paren_nesting_is_capped() {
         assert_eq!(streamed(&md), render(&md), "{md:?}");
     }
 }
+
+/// A table's last line can look like the start of another block until it is
+/// complete (`#` before `#tag`). The table must not be committed on that guess,
+/// or the finished line ends up in a paragraph instead of a row.
+#[test]
+fn table_row_that_first_looks_like_a_block_stays_a_row() {
+    for row in ["#tag | x", "*em* | x", "</pre> | x"] {
+        let md = format!("| a | b |\n|---|---|\n| 1 | 2 |\n{row}\n");
+        assert_eq!(render(&md).matches("<tr>").count(), 3, "{row:?}");
+        for at in 0..md.len() {
+            let mut p = StreamParser::new().with_gfm_autolinks(true).with_gfm_alerts(true);
+            p.append(&md[..at]);
+            p.append(&md[at..]);
+            p.finalize();
+            assert_eq!(collect(&p), render(&md), "{row:?} split at {at}");
+        }
+    }
+}
+
+/// A code span that crosses quoted lines must not be frozen halfway through while
+/// its closing line is still arriving.
+#[test]
+fn quoted_code_span_across_lines_is_not_cut_mid_span() {
+    for md in ["> E\n> b` c\n> b` c", "> E\nb` c\nb` c"] {
+        let mut live = StreamParser::new();
+        for i in 0..md.len() {
+            live.append(&md[i..i + 1]);
+        }
+        let mut once = StreamParser::new();
+        once.append(md);
+        assert_eq!(collect(&live), collect(&once), "{md:?}");
+    }
+}

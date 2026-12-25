@@ -2644,7 +2644,12 @@ impl StreamParser {
                 && is_resumable(&renderable[n - 2].kind))
                 || ((last_starts_final_line || last_is_provisional_table)
                     && prev_line_nonblank
-                    && (matches!(renderable[n - 2].kind, RawBlockKind::Paragraph)
+                    // A table takes any line that opens no block as a row, so it
+                    // is as open to a dissolving final line as a paragraph is.
+                    && (matches!(
+                        renderable[n - 2].kind,
+                        RawBlockKind::Paragraph | RawBlockKind::Table
+                    )
                         || is_resumable(&renderable[n - 2].kind))))
         {
             // A resumable container immediately followed by a paragraph may
@@ -4552,7 +4557,17 @@ impl StreamParser {
         let active_slice = trim_trailing_newlines(&cache.inner_buffer[cache.inner_cut..]);
         let mut active_html = String::new();
         let boundary_rel = render_inline_para_boundary(active_slice, &opts, &mut active_html);
-        let new_cut = (cache.inner_cut + boundary_rel).min(committed_inner_end);
+        let mut new_cut = cache.inner_cut + boundary_rel;
+        if new_cut > committed_inner_end {
+            // The boundary sits in the partial line, which is not committed yet.
+            // Clamping to the line start could land inside a construct that spans
+            // the lines, so ask again for the committed text on its own.
+            let committed = trim_trailing_newlines(
+                cache.inner_buffer.get(cache.inner_cut..committed_inner_end).unwrap_or(""),
+            );
+            let rel = render_inline_para_boundary(committed, &opts, &mut String::new());
+            new_cut = cache.inner_cut + rel;
+        }
         if new_cut > cache.inner_cut {
             let mut seg = String::new();
             render_inline_para_settled(&cache.inner_buffer[cache.inner_cut..new_cut], &opts, &mut seg);
