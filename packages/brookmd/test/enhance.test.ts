@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, afterAll, beforeEach, spyOn } from "bun:test";
+import { test, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from "bun:test";
 import type { GlobalWindow } from "happy-dom";
 import { BrookClient, BrookPool } from "../src/client";
 import { mountBrookMarkdown, type MountOptions } from "../src/dom";
@@ -28,7 +28,12 @@ const enhance: typeof startEnhance = (...args) => {
   stops.push(stop);
   return stop;
 };
+// The engine yields after 12 ms of work, so on a busy machine a pass could spill into
+// the next frame. A still clock keeps each pass whole; the budget has its own test.
+let clock: ReturnType<typeof spyOn>;
+afterEach(() => clock.mockRestore());
 beforeEach(() => {
+  clock = spyOn(performance, "now").mockImplementation(() => 0);
   for (const stop of stops.splice(0)) stop();
   document.body.innerHTML = "";
   root = document.createElement("div");
