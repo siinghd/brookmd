@@ -1229,6 +1229,31 @@ fn closes_single_dollar(bytes: &[u8], content_start: usize, closer: usize) -> bo
     }
 }
 
+/// Should the unclosed body of a single `$` be shown as math while it is still
+/// streaming? A lone `$` is more often a price or a shell variable than math, and
+/// guessing wrong flashes prose as a formula until the block settles, so guess
+/// math only for a body that looks like TeX. Never consulted for finished text.
+pub(crate) fn open_dollar_looks_like_tex(body: &[u8]) -> bool {
+    // A shell-style name, `$HOME` or `${HOME}`. While the name still reaches the
+    // end of the text it could become one, so it does not count as math yet.
+    let name = body.strip_prefix(b"{").unwrap_or(body);
+    if name.first().map_or(true, u8::is_ascii_uppercase) {
+        let is_name = |b: &&u8| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'_');
+        let len = name.iter().take_while(is_name).count();
+        if len >= 3 || len == name.len() {
+            return false;
+        }
+    }
+    if body.iter().any(|b| TEX_SIGNS.contains(b)) {
+        return true;
+    }
+    !body.first().is_some_and(u8::is_ascii_digit)
+        && !body.windows(2).any(|w| w.iter().all(u8::is_ascii_alphabetic))
+}
+
+/// Bytes that mark an unclosed `$` body as TeX wherever they appear.
+pub(crate) const TEX_SIGNS: &[u8] = b"\\^_{=";
+
 /// Dollar-delimited inline math: `$…$` (inline) or `$$…$$` (display).
 ///
 /// Only the NEXT unescaped `$` may close a single `$`. If that one is not a valid
@@ -1282,11 +1307,12 @@ fn try_dollar_math(
         return DollarMath::Span(closer + n);
     }
     // EOF reached with no closing `$`/`$$` run. On the still-open abuts-EOF active
-    // tail, speculate: render the partial body as the final `<span class="math …">`
+    // tail, speculate (a single `$` only if it reads as TeX): render the partial body as the final `<span class="math …">`
     // so a streaming `$x^2 + y^2$` never flashes the raw `$` + source. At finalize
     // (open_tail=false) this is dead → literal (byte-parity with one-shot).
     let content = &bytes[content_start..];
-    if barrier == usize::MAX && open_tail && !content.is_empty() {
+    let speculate = open_tail && (display || open_dollar_looks_like_tex(content));
+    if barrier == usize::MAX && speculate && !content.is_empty() {
         emit_inline_math(content, display, out);
         return DollarMath::Span(bytes.len());
     }

@@ -359,3 +359,50 @@ fn price_dense_paragraph_streams_like_one_shot() {
     }
     check(&md);
 }
+
+/// The open view after every character of `md`.
+fn open_views(md: &str) -> Vec<String> {
+    let mut p = StreamParser::new().with_gfm_math(true);
+    let mut buf = [0u8; 4];
+    md.chars()
+        .map(|ch| {
+            p.append(ch.encode_utf8(&mut buf));
+            collect(&p)
+        })
+        .collect()
+}
+
+#[test]
+fn prices_and_shell_variables_never_flash_as_math() {
+    for md in [
+        "It costs $5 per seat",
+        "$5 per seat, billed yearly",
+        "Set $HOME to foo",
+        "Set $PATH=/usr/bin and $MY_VAR_2 first",
+        "Set ${HOME}/bin",
+        "- costs $5 per seat",
+        "> costs $5 per seat",
+        "| a |\n|---|\n| $5 per seat",
+        "# From $5 per seat",
+    ] {
+        check(md);
+        for view in open_views(md) {
+            assert!(!view.contains("class=\"math"), "{md:?} flashed: {view}");
+        }
+    }
+}
+
+#[test]
+fn tex_still_speculates_while_streaming() {
+    for (md, literal) in [
+        ("$x^2 + y^2$", "$x"),
+        ("$\\alpha + 1$", "$\\"),
+        ("so $x = 3$", "$x"),
+        ("$E = mc^2 + a_b$", "$E "),
+    ] {
+        check(md);
+        for view in open_views(md) {
+            assert!(!view.contains(literal), "{md:?} showed raw source: {view}");
+        }
+    }
+}

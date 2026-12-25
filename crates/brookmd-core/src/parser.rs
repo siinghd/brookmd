@@ -71,8 +71,9 @@ fn first_line_alert_undecided(stripped: &[u8]) -> bool {
     })
 }
 use crate::inline::{
-    open_tag_streaming_quote, render_inline, render_inline_boundary, render_inline_para,
+    open_dollar_looks_like_tex, open_tag_streaming_quote, render_inline, render_inline_boundary, render_inline_para,
     render_inline_para_boundary, render_inline_para_settled, render_inline_settled,
+    TEX_SIGNS,
 };
 use crate::url::{escape_attr, escape_html, sanitize_attrs};
 
@@ -7369,6 +7370,13 @@ fn build_dollar_tail_cache(buffer: &str, start: usize, id: u64) -> Option<Dollar
         _ => {}
     }
     if !dollar_span_stays_open(bytes, start + 1, len) {
+        return None;
+    }
+    // The full path shows the body as math only while it looks like TeX. Text that
+    // arrives later can reverse that verdict unless a TeX sign has already been
+    // seen, so arm only then: the answer can no longer change under the cache.
+    let body = &bytes[start + 1..len];
+    if !open_dollar_looks_like_tex(body) || !body.iter().any(|b| TEX_SIGNS.contains(b)) {
         return None;
     }
     let mut math = String::with_capacity(len - start);

@@ -863,6 +863,13 @@ fn dollar_soup(target: usize) -> String {
     s
 }
 
+/// One long unclosed `$` formula, extended in place by the DollarTailCache.
+fn open_dollar_formula(target: usize) -> String {
+    let mut s = repeat_to("x^2 + ", target);
+    s.insert(0, '$');
+    s
+}
+
 /// Prose that keeps quoting prices, with real math in between. A price used to
 /// pin the paragraph cut (or swallow the text after it as math) for good.
 fn price_para(target: usize) -> String {
@@ -1412,6 +1419,16 @@ fn shapes() -> Vec<Shape> {
         chunk: CHUNK,
         small: 1024,
         large: 8 * 1024,
+        scanned: Linear,
+        rendered: Linear,
+    });
+    v.push(Shape {
+        name: "open_dollar_formula",
+        gen: open_dollar_formula,
+        opts: base,
+        chunk: CHUNK,
+        small: 4 * 1024,
+        large: 64 * 1024,
         scanned: Linear,
         rendered: Linear,
     });
