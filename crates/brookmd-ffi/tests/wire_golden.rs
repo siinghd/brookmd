@@ -60,6 +60,10 @@ fn lib_default_config(block_data: bool) -> BrookConfig {
         allow_schemes: None,
         lenient_lists: false,
         block_html: false,
+        cjk_friendly: false,
+        footnote_id_prefix: None,
+        html_attributes: true,
+        retain_committed_html: true,
     }
 }
 

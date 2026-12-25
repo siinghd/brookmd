@@ -781,7 +781,9 @@ public func FfiConverterTypeBrookSession_lower(_ value: BrookSession) -> UInt64 
  *
  * The record's field defaults reproduce the worker's `?? default` behavior
  * exactly: GFM autolinks and alerts default **on** (LLM output is full of bare
- * URLs and `> [!NOTE]` callouts), everything else off. The five tag/allowlist/
+ * URLs and `> [!NOTE]` callouts), `html_attributes` too, everything else off.
+ * `retain_committed_html` is the exception: it defaults **on** here, because native
+ * callers read `all_blocks`, which the worker never does. The five tag/allowlist/
  * scheme fields are optional arrays (`Option<Vec<String>>`), matching the `?:`
  * optional arrays on the TypeScript side — `None` (omitted) is the "feature off"
  * state.
@@ -883,6 +885,30 @@ public struct BrookConfig: Equatable, Hashable {
      * for CommonMark HTML block types 6 and 7. Off by default.
      */
     public var blockHtml: Bool
+    /**
+     * Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+     * their writers mean them: `**注意：**请` is bold, and a URL ends at `。`. Off
+     * by default (strict CommonMark).
+     */
+    public var cjkFriendly: Bool
+    /**
+     * Put this in every footnote id and link (`fn-<prefix>-1`), so that several
+     * documents on one page do not link into each other. Only `[A-Za-z0-9_-]` is
+     * kept, up to 64 characters. `None` = plain `fn-1` / `fnref-1`.
+     */
+    public var footnoteIdPrefix: String?
+    /**
+     * Whether the tags the raw-HTML sanitizer renders keep their (sanitized)
+     * attributes. On by default; `false` renders `<sup class="x">` as `<sup>`.
+     */
+    public var htmlAttributes: Bool
+    /**
+     * Keep every committed block's HTML inside the parser. On by default, because
+     * `all_blocks` reads it back. With `false` a long stream retains about half as
+     * much and its patches are unchanged, but `all_blocks` returns committed
+     * blocks with an empty `html`.
+     */
+    public var retainCommittedHtml: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -959,7 +985,27 @@ public struct BrookConfig: Equatable, Hashable {
          * `<details><summary>…` block renders as real elements). Takes effect ONLY
          * when the sanitizer is engaged (`html_allowlist`/`drop_html_tags`), and only
          * for CommonMark HTML block types 6 and 7. Off by default.
-         */blockHtml: Bool = false) {
+         */blockHtml: Bool = false, 
+        /**
+         * Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+         * their writers mean them: `**注意：**请` is bold, and a URL ends at `。`. Off
+         * by default (strict CommonMark).
+         */cjkFriendly: Bool = false, 
+        /**
+         * Put this in every footnote id and link (`fn-<prefix>-1`), so that several
+         * documents on one page do not link into each other. Only `[A-Za-z0-9_-]` is
+         * kept, up to 64 characters. `None` = plain `fn-1` / `fnref-1`.
+         */footnoteIdPrefix: String? = nil, 
+        /**
+         * Whether the tags the raw-HTML sanitizer renders keep their (sanitized)
+         * attributes. On by default; `false` renders `<sup class="x">` as `<sup>`.
+         */htmlAttributes: Bool = true, 
+        /**
+         * Keep every committed block's HTML inside the parser. On by default, because
+         * `all_blocks` reads it back. With `false` a long stream retains about half as
+         * much and its patches are unchanged, but `all_blocks` returns committed
+         * blocks with an empty `html`.
+         */retainCommittedHtml: Bool = true) {
         self.gfmAutolinks = gfmAutolinks
         self.gfmAlerts = gfmAlerts
         self.gfmTagfilter = gfmTagfilter
@@ -978,6 +1024,10 @@ public struct BrookConfig: Equatable, Hashable {
         self.allowSchemes = allowSchemes
         self.lenientLists = lenientLists
         self.blockHtml = blockHtml
+        self.cjkFriendly = cjkFriendly
+        self.footnoteIdPrefix = footnoteIdPrefix
+        self.htmlAttributes = htmlAttributes
+        self.retainCommittedHtml = retainCommittedHtml
     }
 
     
@@ -1013,7 +1063,11 @@ public struct FfiConverterTypeBrookConfig: FfiConverterRustBuffer {
                 softBreaks: FfiConverterBool.read(from: &buf), 
                 allowSchemes: FfiConverterOptionSequenceString.read(from: &buf), 
                 lenientLists: FfiConverterBool.read(from: &buf), 
-                blockHtml: FfiConverterBool.read(from: &buf)
+                blockHtml: FfiConverterBool.read(from: &buf), 
+                cjkFriendly: FfiConverterBool.read(from: &buf), 
+                footnoteIdPrefix: FfiConverterOptionString.read(from: &buf), 
+                htmlAttributes: FfiConverterBool.read(from: &buf), 
+                retainCommittedHtml: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -1036,6 +1090,10 @@ public struct FfiConverterTypeBrookConfig: FfiConverterRustBuffer {
         FfiConverterOptionSequenceString.write(value.allowSchemes, into: &buf)
         FfiConverterBool.write(value.lenientLists, into: &buf)
         FfiConverterBool.write(value.blockHtml, into: &buf)
+        FfiConverterBool.write(value.cjkFriendly, into: &buf)
+        FfiConverterOptionString.write(value.footnoteIdPrefix, into: &buf)
+        FfiConverterBool.write(value.htmlAttributes, into: &buf)
+        FfiConverterBool.write(value.retainCommittedHtml, into: &buf)
     }
 }
 
@@ -1052,6 +1110,30 @@ public func FfiConverterTypeBrookConfig_lift(_ buf: RustBuffer) throws -> BrookC
 #endif
 public func FfiConverterTypeBrookConfig_lower(_ value: BrookConfig) -> RustBuffer {
     return FfiConverterTypeBrookConfig.lower(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = String?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
 }
 
 #if swift(>=5.8)

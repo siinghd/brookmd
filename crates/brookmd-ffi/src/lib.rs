@@ -28,7 +28,9 @@ uniffi::setup_scaffolding!();
 ///
 /// The record's field defaults reproduce the worker's `?? default` behavior
 /// exactly: GFM autolinks and alerts default **on** (LLM output is full of bare
-/// URLs and `> [!NOTE]` callouts), everything else off. The five tag/allowlist/
+/// URLs and `> [!NOTE]` callouts), `html_attributes` too, everything else off.
+/// `retain_committed_html` is the exception: it defaults **on** here, because native
+/// callers read `all_blocks`, which the worker never does. The five tag/allowlist/
 /// scheme fields are optional arrays (`Option<Vec<String>>`), matching the `?:`
 /// optional arrays on the TypeScript side — `None` (omitted) is the "feature off"
 /// state.
@@ -120,6 +122,26 @@ pub struct BrookConfig {
     /// for CommonMark HTML block types 6 and 7. Off by default.
     #[uniffi(default = false)]
     pub block_html: bool,
+    /// Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+    /// their writers mean them: `**注意：**请` is bold, and a URL ends at `。`. Off
+    /// by default (strict CommonMark).
+    #[uniffi(default = false)]
+    pub cjk_friendly: bool,
+    /// Put this in every footnote id and link (`fn-<prefix>-1`), so that several
+    /// documents on one page do not link into each other. Only `[A-Za-z0-9_-]` is
+    /// kept, up to 64 characters. `None` = plain `fn-1` / `fnref-1`.
+    #[uniffi(default = None)]
+    pub footnote_id_prefix: Option<String>,
+    /// Whether the tags the raw-HTML sanitizer renders keep their (sanitized)
+    /// attributes. On by default; `false` renders `<sup class="x">` as `<sup>`.
+    #[uniffi(default = true)]
+    pub html_attributes: bool,
+    /// Keep every committed block's HTML inside the parser. On by default, because
+    /// `all_blocks` reads it back. With `false` a long stream retains about half as
+    /// much and its patches are unchanged, but `all_blocks` returns committed
+    /// blocks with an empty `html`.
+    #[uniffi(default = true)]
+    pub retain_committed_html: bool,
 }
 
 /// Build a [`StreamParser`] from a [`BrookConfig`], applying the same
@@ -132,10 +154,12 @@ fn build_parser(config: &BrookConfig) -> StreamParser {
     p.set_gfm_alerts(config.gfm_alerts);
     p.set_gfm_tagfilter(config.gfm_tagfilter);
     p.set_gfm_footnotes(config.gfm_footnotes);
+    p.set_footnote_id_prefix(config.footnote_id_prefix.as_deref().unwrap_or_default());
     p.set_gfm_math(config.gfm_math);
     p.set_dir_auto(config.dir_auto);
     p.set_lenient_lists(config.lenient_lists);
     p.set_soft_breaks(config.soft_breaks);
+    p.set_cjk_friendly(config.cjk_friendly);
     p.set_a11y(config.a11y);
     p.set_unsafe_html(config.unsafe_html);
     p.set_component_tags(config.component_tags.clone().unwrap_or_default());
@@ -148,9 +172,11 @@ fn build_parser(config: &BrookConfig) -> StreamParser {
         config.html_allowlist.clone().unwrap_or_default(),
         config.drop_html_tags.clone().unwrap_or_default(),
     );
+    p.set_html_attributes(config.html_attributes);
     p.set_block_html(config.block_html);
     p.set_allow_schemes(config.allow_schemes.clone().unwrap_or_default());
     p.set_block_data(config.block_data);
+    p.set_retain_committed_html(config.retain_committed_html);
     p.set_wire_delta(config.wire_delta);
     p
 }

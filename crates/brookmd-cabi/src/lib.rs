@@ -62,8 +62,9 @@ const WIRE_VERSION: &CStr = c"1.2.0";
 ///
 /// The defaults reproduce the JS worker's `?? default` behavior exactly (and match
 /// `brookmd-ffi`'s uniffi `BrookConfig`): GFM autolinks and alerts default **on**
-/// (LLM output is full of bare URLs and `> [!NOTE]` callouts), everything else
-/// off. The five tag/allowlist/scheme fields are optional arrays; `None` (omitted)
+/// (LLM output is full of bare URLs and `> [!NOTE]` callouts), `html_attributes`
+/// too, everything else off. `retain_committed_html` is the exception: it defaults
+/// **on** here, because `brook_session_all_blocks` needs it. The five tag/allowlist/scheme fields are optional arrays; `None` (omitted)
 /// is the "feature off" state.
 ///
 /// Setting `html_allowlist` **or** `drop_html_tags` (even to an empty array)
@@ -125,12 +126,26 @@ struct BrookConfig {
     /// ONLY when the sanitizer is engaged, and only for HTML block types 6 and 7.
     /// Off by default.
     block_html: bool,
+    /// Emphasis and bare URLs in Chinese, Japanese and Korean text: `**注意：**请` is
+    /// bold, and a URL ends at `。`. Off by default (strict CommonMark).
+    cjk_friendly: bool,
+    /// Goes into every footnote id and link (`fn-<prefix>-1`), so that several
+    /// documents can share a page. Only `[A-Za-z0-9_-]` is kept, up to 64
+    /// characters. `None` = plain `fn-1` / `fnref-1`.
+    footnote_id_prefix: Option<String>,
+    /// Whether the tags the raw-HTML sanitizer renders keep their (sanitized)
+    /// attributes. On by default.
+    html_attributes: bool,
+    /// Keep every committed block's HTML inside the parser. On by default, because
+    /// `brook_session_all_blocks` reads it back; with `false` it returns committed
+    /// blocks with an empty `html`. Patches are the same either way.
+    retain_committed_html: bool,
 }
 
 impl Default for BrookConfig {
     fn default() -> Self {
-        // Mirrors brookmd-ffi's uniffi `BrookConfig` defaults: autolinks + alerts
-        // on, everything else off / None. `#[serde(default)]` fills each missing
+        // Mirrors brookmd-ffi's uniffi `BrookConfig` defaults: autolinks, alerts,
+        // html_attributes and retain_committed_html on, everything else off / None. `#[serde(default)]` fills each missing
         // JSON key from here, so `{}` yields exactly this config.
         BrookConfig {
             gfm_autolinks: true,
@@ -151,6 +166,10 @@ impl Default for BrookConfig {
             allow_schemes: None,
             lenient_lists: false,
             block_html: false,
+            cjk_friendly: false,
+            footnote_id_prefix: None,
+            html_attributes: true,
+            retain_committed_html: true,
         }
     }
 }
@@ -165,10 +184,12 @@ fn build_parser(config: &BrookConfig) -> StreamParser {
     p.set_gfm_alerts(config.gfm_alerts);
     p.set_gfm_tagfilter(config.gfm_tagfilter);
     p.set_gfm_footnotes(config.gfm_footnotes);
+    p.set_footnote_id_prefix(config.footnote_id_prefix.as_deref().unwrap_or_default());
     p.set_gfm_math(config.gfm_math);
     p.set_dir_auto(config.dir_auto);
     p.set_lenient_lists(config.lenient_lists);
     p.set_soft_breaks(config.soft_breaks);
+    p.set_cjk_friendly(config.cjk_friendly);
     p.set_a11y(config.a11y);
     p.set_unsafe_html(config.unsafe_html);
     p.set_component_tags(config.component_tags.clone().unwrap_or_default());
@@ -181,9 +202,11 @@ fn build_parser(config: &BrookConfig) -> StreamParser {
         config.html_allowlist.clone().unwrap_or_default(),
         config.drop_html_tags.clone().unwrap_or_default(),
     );
+    p.set_html_attributes(config.html_attributes);
     p.set_block_html(config.block_html);
     p.set_allow_schemes(config.allow_schemes.clone().unwrap_or_default());
     p.set_block_data(config.block_data);
+    p.set_retain_committed_html(config.retain_committed_html);
     p.set_wire_delta(config.wire_delta);
     p
 }
@@ -228,7 +251,7 @@ pub extern "C" fn brook_session_new() -> *mut BrookSession {
 ///
 /// `config_json` must be a NUL-terminated, UTF-8 C string holding a JSON object
 /// whose keys are `BrookConfig`'s snake_case field names (unknown keys ignored;
-/// missing keys take library defaults — autolinks/alerts on, the rest off/None).
+/// missing keys take the defaults documented on `BrookConfig`).
 ///
 /// Returns an owning pointer (free with [`brook_session_free`]), or **NULL** if
 /// `config_json` is NULL, is not valid UTF-8, or is not a valid JSON object.
