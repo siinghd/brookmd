@@ -79,6 +79,8 @@ Pass `config` (to `<BrookMarkdown>` when it owns the client, or to `createBrookC
 | `htmlAllowlist` / `dropHtmlTags` | — | Engage the safe raw-HTML sanitizer. |
 | `blockData` | `true` here | Structured `kind.data` (table/heading/code/…) for custom renderers. |
 
+`cjkFriendly` and `footnoteIdPrefix`, which the web package has, are ignored here for now.
+
 `<BrookMarkdown>` defaults `blockData` to `true` — RN renderers commonly build UI from the structured channel.
 
 ## Theming & overrides

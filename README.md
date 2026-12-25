@@ -22,11 +22,19 @@ npm i brookmd
 ```
 
 ```tsx
-import { BrookMarkdown } from "brookmd/react";
+import { BrookMarkdown, chatDefaults } from "brookmd/react";
+import "brookmd/styles.css";
 
-// `stream` is an AsyncIterable<string> (SSE deltas), a Response, or a ReadableStream
-<BrookMarkdown stream={stream} />;
+// A message your app already holds as a growing string:
+<BrookMarkdown content={text} streaming={isStreaming} config={chatDefaults} />
+
+// …or a fetch() Response, a ReadableStream or an AsyncIterable<string>:
+<BrookMarkdown stream={response} config={chatDefaults} />
 ```
+
+The [package README](packages/brookmd/README.md#quick-start) has a complete example for
+React, Vue, Svelte, Solid and plain HTML. [`examples/`](examples) has whole apps: a React
+chat on Vite, a Next.js App Router app and a single HTML file. None needs an API key.
 
 ## Agent skill
 
@@ -57,8 +65,8 @@ documentation set concatenated at
 - **Off the main thread** — a pooled Web Worker per stream; the parser re-parses
   only the active tail on each token, patches cross the worker boundary as
   verified splices (emitted bytes stay O(n) even for one giant growing block —
-  wire delta mode, contract v1.2.0), and heavy renderers (highlighting, math,
-  mermaid) defer until a block closes.
+  wire delta mode, contract v1.2.0). An open code block is highlighted as it grows;
+  math and diagrams wait until their block closes.
 - **SSR-safe** — imports and `renderToString` cleanly on the server across React,
   Vue, Solid, and Svelte; the worker is created lazily on the client.
 - **Structured `block.data` channel** *(opt-in, default off)* — tables, headings,
@@ -69,6 +77,9 @@ documentation set concatenated at
   framework-agnostic `<brook-markdown>` Web Component, and a vanilla DOM mount
   on the web; a React Native renderer and Swift/Kotlin/Flutter bindings over
   the native core (experimental — see [Platforms](#platforms)).
+- **Chat extras, each a separate import** — LLM event-stream decoding and even pacing
+  (`brookmd/stream`), KaTeX, Mermaid and table buttons (`brookmd/enhance`), and
+  `createUrlPolicy` to limit where images and links may point.
 - **Zero runtime dependencies.** The whole engine is one WASM binary plus a small
   TypeScript client.
 
@@ -88,6 +99,7 @@ per-stream config, framework bindings, security model, and scaling helpers
 | [`packages/brookmd-flutter`](packages/brookmd-flutter) | Flutter/Dart scaffold over the C ABI (experimental). |
 | [`bindings/kotlin`](bindings/kotlin) | Kotlin/Android bindings (experimental). |
 | [`bindings/swift`](bindings/swift) | Swift package (iOS + macOS) bindings (experimental). |
+| [`examples`](examples) | Complete apps that use the package from npm. |
 | [`web`](web) | The live demo / playground ([md.hsingh.app](https://md.hsingh.app/)). |
 
 ## Platforms
@@ -113,8 +125,9 @@ vendors its binaries in the npm tarball.
 
 **What each layer gets.** Everything in the Rust core — byte-exact
 CommonMark/GFM output, the streaming caches and O(new-bytes) guarantees, the
-sanitizers, and every `ParserConfig` feature — is identical on **all**
-platforms above. The client-layer optimizations live in the npm package's
+sanitizers, and the `ParserConfig` features — is identical on **all**
+platforms above, with two exceptions: the native bindings do not expose
+`cjkFriendly` and `footnoteIdPrefix` yet. The client-layer optimizations live in the npm package's
 TS/renderer layer and are **web-path only**: streaming syntax highlighting,
 incremental DOM application, `hydrate()` instant reopen, and the
 `retainCommittedHtml` memory default (native bindings consume `allBlocks()`
@@ -128,6 +141,9 @@ bun install
 bun run build:wasm        # compile the Rust core → WASM
 cd packages/brookmd && bun test
 ```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the toolchains and every check. Report security
+problems as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 CI enforces the conformance floors — **652/652 CommonMark 0.31 and 24/24 GFM,
 byte-exact**, not merely structurally normalized — as the harnesses' default

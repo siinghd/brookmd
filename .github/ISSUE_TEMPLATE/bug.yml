@@ -1,0 +1,54 @@
+name: Bug
+description: Something renders wrong, breaks or does not load
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Security problems do not go here. See the [security policy](https://github.com/siinghd/brookmd/security/policy).
+  - type: textarea
+    id: input
+    attributes:
+      label: Markdown
+      description: The smallest text that shows it. If it goes wrong only while streaming, give the pieces in the order they arrived.
+      render: markdown
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens, and what you expected
+      description: The rendered HTML, a screenshot, or the error from the console.
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: How you render it
+      description: The component or client call, with its config and overrides. A link to a repository is best.
+      render: tsx
+  - type: input
+    id: version
+    attributes:
+      label: Package and version
+      placeholder: brookmd 0.30.2
+    validations:
+      required: true
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      options:
+        - React
+        - Vue
+        - Svelte
+        - Solid
+        - <brook-markdown> element
+        - DOM (mountBrookMarkdown)
+        - Server
+        - React Native
+        - Rust crate or another binding
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser or runtime, and bundler
+      placeholder: Chrome 143, Vite 7.3
