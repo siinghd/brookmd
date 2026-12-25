@@ -111,3 +111,64 @@ globalThis.fetch = async (u) => {
     "https://app.test/assets/wasm/brook_md_core_bg.wasm\n<p><strong>hi</strong></p>",
   ]);
 });
+
+test.skipIf(!haveWasm)("in a page, a slow initBrook() does not replace the WASM under an in-process pool", async () => {
+  // One bundle, so both use one copy of the WASM glue, as they would in an app.
+  const out = await build({
+    stdin: {
+      contents: `import { initBrook, renderToString } from "../src/server.tsx";
+import { BrookClient } from "../src/client.ts";
+import { createInProcessPool } from "../src/in-process.ts";
+const slow = initBrook();
+// Depending on what the parser finds in the wrong memory, it traps or loses text.
+// recovery would hide the first.
+const client = new BrookClient({ pool: createInProcessPool(), recovery: false });
+const text = "# T\\n\\npara more\\n\\n- a\\n- b\\n\\nend";
+globalThis.parsed = new Promise((r) => client.subscribe(r));
+client.append(text.slice(0, 9));
+await slow;
+client.append(text.slice(9));
+client.finalize();
+await client.whenReady();
+await new Promise((r) => setTimeout(r, 20));
+console.log(client.getSnapshot().map((b) => b.html).join("").replace(/\\s*\\n\\s*/g, ""));
+console.log(renderToString("**hi**").trim());`,
+      resolveDir: import.meta.dir,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    define: { "import.meta.url": JSON.stringify("https://app.test/assets/app.js") },
+    banner: {
+      js: `import { readFileSync } from "node:fs";
+globalThis.window = globalThis;
+globalThis.fetch = async () => {
+  // Until the pool has parsed something. In turn it cannot have yet, so not forever.
+  await Promise.race([globalThis.parsed, new Promise((r) => setTimeout(r, 1500))]);
+  return new Response(readFileSync(${JSON.stringify(wasmPath)}), { headers: { "content-type": "application/wasm" } });
+};`,
+    },
+    plugins: [
+      {
+        name: "embedded",
+        setup(b) {
+          b.onResolve({ filter: /\/embedded$|_inline\.js$/ }, () => ({ path: "embedded", namespace: "stub" }));
+          b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+            contents: `export const workerCode = ""; export const wasmBase64 = async () => ${JSON.stringify(wasmB64)};`,
+          }));
+        },
+      },
+    ],
+  });
+  const file = join(dir, "race.mjs");
+  writeFileSync(file, out.outputFiles[0].text);
+  const proc = Bun.spawn(["node", file], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  expect([stderr, ...stdout.trim().split("\n")]).toEqual([
+    "",
+    "<h1>T</h1><p>para more</p><ul><li>a</li><li>b</li></ul><p>end</p>",
+    "<p><strong>hi</strong></p>",
+  ]);
+});

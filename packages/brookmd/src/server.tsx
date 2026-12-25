@@ -1,6 +1,7 @@
 import initWasmAsync, { BrookParser, initSync } from "./wasm/brook_md_core.js";
 import { configureParser } from "./configure-parser";
 import type { Block, ParserConfig } from "./types";
+import { inWasmTurn } from "./wasm-turn";
 
 // Here as well as in brookmd/react: that is a client module, so a Server
 // Component importing from it gets a reference instead of the object.
@@ -109,8 +110,11 @@ export function initBrook(opts?: { wasm?: BufferSource | WebAssembly.Module }): 
         await initFromEmbedded();
       } else {
         // The literal must stay inside `new URL(…, import.meta.url)`: that is the
-        // pattern bundlers recognize to emit the asset.
-        await initWasmAsync({ module_or_path: new URL("./wasm/brook_md_core_bg.wasm", import.meta.url) });
+        // pattern bundlers recognize to emit the asset. In turn, because a page may
+        // also be parsing in process (brookmd/in-process) on the same instance.
+        await inWasmTurn(() =>
+          initWasmAsync({ module_or_path: new URL("./wasm/brook_md_core_bg.wasm", import.meta.url) }),
+        );
         ready = true;
       }
     })().catch((cause) => {

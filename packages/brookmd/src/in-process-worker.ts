@@ -1,18 +1,16 @@
 import type { FromWorker, ToWorker, WorkerLike } from "./types-core";
 import { decodeBase64 } from "./decode-base64";
+import { inWasmTurn } from "./wasm-turn";
 import { createBrookCore } from "./worker-shell";
 
-// One load for every in-process worker: they share one WASM instance, and a
-// second init() racing the first would replace it under the first one's parsers.
 let bytes: Promise<Uint8Array> | null = null;
-let turn: Promise<void> = Promise.resolve();
 
 function loadBytes(): Promise<Uint8Array> {
   bytes ??= import("./embedded")
     .then((m) => m.wasmBase64())
     .then(decodeBase64)
     .catch((e) => {
-      bytes = null; // a failed chunk load may succeed next time
+      bytes = null; // as in worker-fallback.ts
       throw e;
     });
   return bytes;
@@ -49,7 +47,9 @@ export function createInProcessWorker(): WorkerLike {
       // Not before someone listens: with the WASM already loaded, `ready` could
       // otherwise be posted to nobody.
       started = true;
-      turn = turn.then(() => (alive ? load(loadBytes) : undefined));
+      void inWasmTurn(async () => {
+        if (alive) await load(loadBytes);
+      });
     },
     terminate() {
       alive = false;
