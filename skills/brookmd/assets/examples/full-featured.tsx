@@ -12,7 +12,7 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { katexEnhancer, mermaidEnhancer, toCsv } from "brookmd/enhance";
 import { Enhance } from "brookmd/enhance/react";
-import { BrookMarkdown, chatDefaults } from "brookmd/react";
+import { BrookMarkdown, chatDefaults, createUrlPolicy } from "brookmd/react";
 import { safeUrl, wrapLink } from "brookmd/html-to-react";
 import type {
   BlockComponentProps,
@@ -169,12 +169,15 @@ const DECORATORS: Decorator[] = [
   },
 ];
 
+const sameOriginOnly = createUrlPolicy();
 /** Output is re-sanitized (`safeUrl(transform(safeUrl(v)))`), so it can't smuggle a scheme. */
 const URL_TRANSFORM: UrlTransform = (url, ctx) => {
-  if (ctx.attr === "src" && /^https?:/i.test(url)) {
-    return `/img-proxy?u=${encodeURIComponent(url)}`;
+  // Remote images go through your proxy. `//host/x.png` is remote too.
+  if (ctx.attr === "src" && /^(https?:)?\/\//i.test(url)) {
+    return `/img-proxy?u=${encodeURIComponent(url.replace(/^\/\//, "https://"))}`;
   }
-  return url;
+  // The policy judges what is left, such as `srcset`.
+  return sameOriginOnly(url, ctx);
 };
 
 /** Applied to every block's HTML before injection — INCLUDING the open tail. */

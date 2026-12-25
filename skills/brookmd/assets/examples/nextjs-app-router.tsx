@@ -21,11 +21,15 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BrookMarkdown, chatDefaults } from "brookmd/react";
+import { BrookMarkdown, chatDefaults, createUrlPolicy } from "brookmd/react";
 import { getDefaultPool } from "brookmd/client";
 import type { Components } from "brookmd";
 
 const COMPONENTS: Components = {};
+
+// Images from this origin only, so that the model cannot send data out in an image URL.
+// Give a `<BrookMarkdownStatic>` fallback the same policy, from `brookmd/server`.
+const urlTransform = createUrlPolicy();
 
 export default function Answer({ endpoint, prompt }: { endpoint: string; prompt: string }) {
   const [stream, setStream] = useState<Response | null>(null);
@@ -56,6 +60,7 @@ export default function Answer({ endpoint, prompt }: { endpoint: string; prompt:
       stream={stream}
       config={chatDefaults}
       components={COMPONENTS}
+      urlTransform={urlTransform}
       className="brook-caret"
       stickToBottom
       onError={(err) => {

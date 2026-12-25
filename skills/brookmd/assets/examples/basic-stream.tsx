@@ -10,8 +10,12 @@
  * A `Response` of type `text/event-stream` (OpenAI, Anthropic, Gemini, AI SDK) is decoded.
  */
 import { useEffect, useState } from "react";
-import { BrookMarkdown, chatDefaults } from "brookmd/react";
+import { BrookMarkdown, chatDefaults, createUrlPolicy } from "brookmd/react";
 import { getDefaultPool } from "brookmd/client";
+
+// Images from this origin only, so that the model cannot send data out in an image URL.
+// At module scope: a new function on every render would render every block again.
+const urlTransform = createUrlPolicy();
 
 export function Answer({ prompt }: { prompt: string }) {
   const [stream, setStream] = useState<Response | null>(null);
@@ -43,7 +47,14 @@ export function Answer({ prompt }: { prompt: string }) {
   // A new `stream` identity supersedes the previous one: the old pipe is
   // aborted, the parser is reset, the new stream is piped.
   // `null` renders an empty root.
-  return <BrookMarkdown stream={stream} config={chatDefaults} onError={(e) => console.error(e)} />;
+  return (
+    <BrookMarkdown
+      stream={stream}
+      config={chatDefaults}
+      urlTransform={urlTransform}
+      onError={(e) => console.error(e)}
+    />
+  );
 }
 
 /**
@@ -51,5 +62,5 @@ export function Answer({ prompt }: { prompt: string }) {
  * most hand-rolled LLM clients produce.
  */
 export function AnswerFromDeltas({ deltas }: { deltas: AsyncIterable<string> }) {
-  return <BrookMarkdown stream={deltas} config={chatDefaults} />;
+  return <BrookMarkdown stream={deltas} config={chatDefaults} urlTransform={urlTransform} />;
 }

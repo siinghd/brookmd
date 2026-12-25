@@ -4,6 +4,10 @@
  *
  * `brookmd/server` is React-free: it imports no framework, so it works with no
  * `react` installed. The React server component lives in `brookmd/server/react`.
+ *
+ * `renderToString` and `parseToBlocks` have no `urlTransform`, so the browser fetches
+ * every image the text names. For model or user text, send a Content-Security-Policy
+ * with an `img-src`, or render `<BrookMarkdownStatic urlTransform={createUrlPolicy()}>`.
  */
 import { initBrook, initBrookSync, isBrookReady, parseToBlocks, renderToString } from "brookmd/server";
 import type { Block, ParserConfig } from "brookmd/types";
