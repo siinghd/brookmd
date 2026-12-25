@@ -2,7 +2,10 @@ import type { WorkerLike } from "./types-core";
 import { warnOnce } from "./warn";
 
 // What runs when the packaged worker file cannot start. Loaded on demand by
-// resilient-worker.ts, so a page whose worker loads never pays for it.
+// resilient-worker.ts, so wherever dynamic imports are separate files (unbundled,
+// or any bundler that splits code) a page whose worker loads never downloads it. A
+// bundler set to emit a single file has to inline it, about 135 KB gzip: there
+// is no worker file beside such a bundle, so this is what makes it render at all.
 
 let blob: Promise<Blob> | null = null;
 
@@ -13,7 +16,9 @@ function workerBlob(): Promise<Blob> {
     if (!workerCode) throw new Error("brookmd is running from source, which has no embedded worker");
     return new Blob([`var BROOK_WASM="${await wasmBase64()}";\n`, workerCode], { type: "text/javascript" });
   })().catch((e) => {
-    blob = null; // a failed chunk load may succeed next time
+    // Try again next time. That helps where a repeated import() asks for a failed
+    // file again; Chromium's own does not until the page is reloaded.
+    blob = null;
     throw e;
   });
   return blob;
@@ -45,11 +50,15 @@ export async function startFallbackWorker(cause: string | null): Promise<WorkerL
   // Only once the script has run or failed: revoking earlier can cancel the load.
   worker.addEventListener("message", release, { once: true });
   worker.addEventListener("error", release, { once: true });
-  if (cause !== null && typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  // Vite pre-bundles only in dev, and leaves `typeof process` in place on a page
+  // that has no `process`. So the hint is its own proof of dev; the usual gate
+  // alone would hide it from exactly the people it is for.
+  const hint = viteHint();
+  if (cause !== null && (hint !== "" || (typeof process !== "undefined" && process.env.NODE_ENV !== "production"))) {
     warnOnce(
       "worker-fallback",
       `brookmd: the worker file did not start (${cause || "it could not be loaded"}), so the copy embedded in ` +
-        `the package is used. Output is the same; the page downloads about 130 KB more.${viteHint()}`,
+        `the package is used. Output is the same; the page downloads about 130 KB more.${hint}`,
     );
   }
   return worker as unknown as WorkerLike;

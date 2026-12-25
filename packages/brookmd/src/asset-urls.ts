@@ -20,7 +20,7 @@
 // Where that worker cannot start (the package served from another origin or
 // rewritten by a CDN, a pre-bundled dependency, no `Worker` at all), the copy
 // embedded in the package takes over: see resilient-worker.ts. It is a dynamic
-// import, so nothing of it is downloaded unless it is needed.
+// import, so a bundler that splits code downloads none of it unless it is needed.
 import { createResilientWorker } from "./resilient-worker";
 import type { WorkerLike } from "./types-core";
 

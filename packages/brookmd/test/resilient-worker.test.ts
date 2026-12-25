@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build } from "esbuild";
 import { __resetWorkerFallback, createResilientWorker } from "../src/resilient-worker";
 import type { FromWorker, ToWorker, WorkerLike } from "../src/types-core";
 import * as realFallback from "../src/worker-fallback";
@@ -136,7 +140,7 @@ test("a fallback that cannot be loaded is reported, not thrown", async () => {
   worker.addEventListener("error", (ev) => errors.push(ev.message ?? ""));
   worker.postMessage(append("a"));
   await settle();
-  expect(errors).toEqual(["loading its replacement failed too: chunk 404"]);
+  expect(errors).toEqual(["loading its replacement failed too: chunk 404. It may need a page reload."]);
 });
 
 test("terminate() while the fallback is loading stops it", async () => {
@@ -146,4 +150,52 @@ test("terminate() while the fallback is loading stops it", async () => {
   await settle();
   expect(t.fallback.sent).toEqual([]);
   expect(t.errors).toEqual([]);
+});
+
+test("the Vite hint is printed on a page with no `process`, and only where Vite pre-bundled", async () => {
+  // Vite's dev output keeps `typeof process` and substitutes NODE_ENV; a page has
+  // no `process`. The hint comes from where the module is served, so run it there.
+  const out = await build({
+    stdin: {
+      contents: `import { startFallbackWorker } from "./worker-fallback";
+globalThis.Worker = class { addEventListener() {} };
+console.warn = (m) => console.log(m);
+delete globalThis.process;
+await startFallbackWorker("404");
+console.log("started");`,
+      resolveDir: join(import.meta.dir, "../src"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    define: { "process.env.NODE_ENV": '"development"' },
+    plugins: [
+      {
+        name: "embedded",
+        setup(b) {
+          b.onResolve({ filter: /\/embedded$/ }, () => ({ path: "embedded", namespace: "stub" }));
+          b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+            contents: `export const workerCode = "x"; export const wasmBase64 = async () => "";`,
+          }));
+        },
+      },
+    ],
+  });
+  const dir = mkdtempSync(join(tmpdir(), "brook-vite-hint-"));
+  const run = async (sub: string) => {
+    mkdirSync(join(dir, sub), { recursive: true });
+    const file = join(dir, sub, "worker-fallback.mjs");
+    writeFileSync(file, out.outputFiles[0].text);
+    const proc = Bun.spawn(["node", file], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(stderr).toBe("");
+    return stdout;
+  };
+  try {
+    expect(await run("node_modules/.vite/deps")).toContain('optimizeDeps: { exclude: ["brookmd"] }');
+    expect(await run("assets")).toBe("started\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

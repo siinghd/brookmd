@@ -65,7 +65,7 @@ export function createResilientWorker(
       if (terminated) return;
       const message = fallback
         ? fallback.explainFailure(cause, fallbackCause)
-        : `${cause === null ? "" : `${cause || "the worker file could not be loaded"}; `}loading its replacement failed too: ${fallbackCause}`;
+        : `${cause === null ? "" : `${cause || "the worker file could not be loaded"}; `}loading its replacement failed too: ${fallbackCause}. It may need a page reload.`;
       emit("error", { message } as Parameters<Listener>[0]);
     };
     try {
