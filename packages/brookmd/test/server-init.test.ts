@@ -83,6 +83,21 @@ test("a runtime that cannot use the embedded copy is told about initBrook({ wasm
   expect(r.stdout.endsWith("false")).toBe(true);
 });
 
+test("a runtime that looks like a web worker but has no asset URL is told the same", async () => {
+  // workerd (Cloudflare Workers) exposes WorkerGlobalScope and gives modules no
+  // usable import.meta.url, so the failure comes from `new URL`, not the embed.
+  const r = await run(
+    "workerd",
+    "",
+    `globalThis.WorkerGlobalScope = class {};\n${NO_NETWORK}`,
+    "",
+    `await server.initBrook().catch((e) => console.log(e.message, "| cause:", e.cause instanceof Error)); console.log(server.isBrookReady());`,
+  );
+  expect(r.stdout).toContain("initBrook({ wasm })");
+  expect(r.stdout).toContain("| cause: true");
+  expect(r.stdout.endsWith("false")).toBe(true);
+});
+
 test.skipIf(!haveWasm)("in a page the asset URL is still fetched, and the embedded copy is not used", async () => {
   const prelude = `import { readFileSync } from "node:fs";
 globalThis.window = globalThis;

@@ -75,19 +75,9 @@ async function readColocatedWasm(): Promise<BufferSource | null> {
 /** Initialize from the copy of the `.wasm` embedded in the package as base64. A
  *  dynamic import, so its bytes are only ever loaded by a server that needs them. */
 async function initFromEmbedded(): Promise<void> {
-  try {
-    // @ts-ignore — written into dist/wasm by scripts/build.mjs; absent from src.
-    const mod = (await import("./wasm/brook_md_core_inline.js")) as { default: string };
-    initBrookSync(Uint8Array.from(atob(mod.default), (ch) => ch.charCodeAt(0)));
-  } catch (cause) {
-    // Some edge runtimes refuse to compile WASM from bytes at all.
-    throw new Error(
-      "brookmd/server: could not initialize the embedded WASM on this runtime " +
-        `(${cause instanceof Error ? cause.message : String(cause)}). ` +
-        "Import the .wasm the way your platform documents and pass it: `initBrook({ wasm })`.",
-      { cause },
-    );
-  }
+  // @ts-ignore — written into dist/wasm by scripts/build.mjs; absent from src.
+  const mod = (await import("./wasm/brook_md_core_inline.js")) as { default: string };
+  initBrookSync(Uint8Array.from(atob(mod.default), (ch) => ch.charCodeAt(0)));
 }
 
 /** Initialize the sync core. In Node it reads the package's co-located `.wasm`
@@ -117,12 +107,20 @@ export function initBrook(opts?: { wasm?: BufferSource | WebAssembly.Module }): 
         await initWasmAsync({ module_or_path: new URL("./wasm/brook_md_core_bg.wasm", import.meta.url) });
         ready = true;
       }
-    })().catch((err) => {
+    })().catch((cause) => {
       // Drop the cached rejected promise so a transient failure (e.g. a flaky
       // .wasm fetch on the web path) can be retried by the next initBrook()
       // instead of poisoning every subsequent call until a process restart.
       initPromise = null;
-      throw err;
+      // Edge runtimes land here by different routes: some refuse to compile WASM
+      // from bytes, and some look like a web worker but have no asset to fetch.
+      // The raw error ("Invalid URL string.") names neither cause nor remedy.
+      throw new Error(
+        "brookmd/server: could not load the WASM on this runtime " +
+          `(${cause instanceof Error ? cause.message : String(cause)}). ` +
+          "Import the .wasm the way your platform documents and pass it: `initBrook({ wasm })`.",
+        { cause },
+      );
     });
   }
   return initPromise;
