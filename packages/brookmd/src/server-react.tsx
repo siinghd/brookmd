@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from "react";
+import { blockKindProps } from "./block-kind-props";
 import { htmlToReact } from "./html-to-react";
-import { blockKindProps } from "./react";
 import { parseToBlocks } from "./server";
 import type { Block, Components, ParserConfig } from "./types";
 
