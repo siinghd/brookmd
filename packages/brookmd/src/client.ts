@@ -7,6 +7,8 @@ import type { Block, FromWorker, ParserConfig, Patch, ToWorker, WorkerLike } fro
 import { createWorker } from "./asset-urls";
 import { noteSplice } from "./splice";
 export { chatDefaults } from "./presets";
+export { createUrlPolicy } from "./url-policy";
+export type { UrlPolicyOptions } from "./url-policy";
 
 /**
  * The ordered-block store backing a stream, extracted as a pure function so

@@ -29,6 +29,8 @@ import { warnOnce } from "./warn";
 // Moved to a module server code can load; still exported here for existing imports.
 export { blockKindProps };
 export { chatDefaults } from "./presets";
+export { createUrlPolicy } from "./url-policy";
+export type { UrlPolicyOptions } from "./url-policy";
 
 /**
  * Render a streaming markdown document from a BrookClient. Each block is its

@@ -5,6 +5,8 @@ import type { Block, ParserConfig } from "./types";
 // Here as well as in brookmd/react: that is a client module, so a Server
 // Component importing from it gets a reference instead of the object.
 export { chatDefaults } from "./presets";
+export { createUrlPolicy } from "./url-policy";
+export type { UrlPolicyOptions } from "./url-policy";
 
 /**
  * Synchronous, worker-free server / static rendering for brookmd.
@@ -183,6 +185,10 @@ export function parseToBlocks(markdown: string, opts?: { config?: ParserConfig }
  * trailing newline, so an unconditional join would double it. The document ends
  * with a final newline. This is exactly what a reference CommonMark/GFM renderer
  * emits, and what the spec harnesses measure byte-for-byte against.
+ *
+ * The string is the parser's own output: there is no `urlTransform` here, so a
+ * `createUrlPolicy` does not apply to it. Render through `BrookMarkdownStatic`
+ * for that, or limit image origins with a Content-Security-Policy `img-src`.
  *
  * If you assemble `Block.html` yourself (rather than calling this), use the same
  * rule.

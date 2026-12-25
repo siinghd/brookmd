@@ -48,6 +48,8 @@ export interface MountHandle {
 }
 
 export type { LinkClickInfo };
+export { createUrlPolicy } from "./url-policy";
+export type { UrlPolicyOptions } from "./url-policy";
 
 export type DomBlockComponent = (props: BlockComponentProps) => HTMLElement | string;
 

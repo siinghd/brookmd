@@ -55,6 +55,13 @@ assert.match(
 );
 console.log("ok  - chatDefaults from brookmd/server");
 
+// Same reason: brookmd/react is a client module, so a Server Component that wants
+// a URL policy for BrookMarkdownStatic has to be able to get it from here.
+const policy = m.createUrlPolicy({ images: ["https://cdn.example.com"] });
+assert.equal(policy("https://cdn.example.com/a.png", { tag: "img", attr: "src" }), "https://cdn.example.com/a.png");
+assert.equal(policy("https://evil.example/a.png", { tag: "img", attr: "src" }), "");
+console.log("ok  - createUrlPolicy from brookmd/server");
+
 const mr = await import("brookmd/server/react");
 assert.equal(typeof mr.BrookMarkdownStatic, "function", "brookmd/server/react missing BrookMarkdownStatic");
 const React = await import("react");
