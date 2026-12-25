@@ -19,7 +19,7 @@ is no default export; import from the narrowest subpath you need.
 | `brookmd/server/react` | `BrookMarkdownStatic` (hookless, RSC-safe) | server / RSC |
 | `brookmd/stream` (**since 0.31.0**) | `textDeltas`, `smoothStream`, `smoothText`; types `StreamFormat`, `StreamEvent`, `StreamError`, `TextDeltasOptions`, `SmoothOptions`, `SmoothText` | yes |
 | `brookmd/stream/react` (**since 0.31.0**) | `useSmoothText` | yes |
-| `brookmd/enhance` (**since 0.31.0**) | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable`; types `Enhancer`, `EnhanceContext`, … | import-safe; `enhance` needs a DOM |
+| `brookmd/enhance` (**since 0.31.0**) | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `codeToolbar` and `confirmLinks` (both **since 0.32.0**), `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable`; types `Enhancer`, `EnhanceContext`, … | import-safe; `enhance` needs a DOM |
 | `brookmd/enhance/react` (**since 0.31.0**) | `Enhance` | yes |
 | `brookmd/standalone` (**since 0.31.0**) | one bundled file: registers `<brook-markdown>`; exports `BrookClient`, `BrookPool`, `getDefaultPool`, `mountBrookMarkdown`, `defineBrookMarkdown`, `chatDefaults`, `createUrlPolicy` | browser |
 | `brookmd/in-process` (**since 0.31.0**) | `createInProcessPool`, `createInProcessWorker`: parse on the current thread | yes |
@@ -333,6 +333,11 @@ const stop = enhance(element, [katexEnhancer(katex), mermaidEnhancer(() => impor
 
 - `katexEnhancer(katex, { options?, onError? })`, `mermaidEnhancer(mermaid | loader, { config?, onError? })`
 - `tableToolbar({ formats?, copy?, download?, fileName?, labels?, csvFormulaGuard?, onCopy?, onError? })`
+- **Since 0.32.0:** `codeToolbar({ copy?, download?, fileName?, wrap?, wrapped?, maxHeight?, lineNumbers?, labels?, onCopy?, onError? })`.
+  Copy and download are on by default. Its Copy replaces the renderer's own, so there is one.
+- **Since 0.32.0:** `confirmLinks({ allow?, labels? })` returns `{ onLinkClick, middleClick }`: a
+  handler for any renderer's `onLinkClick`, and an enhancer for middle clicks. See
+  [security.md](security.md).
 - An `Enhancer` is `{ name, selector, key?, apply(el, ctx), connect?(root) }`; `apply` may
   return a cleanup, and `ctx.replace(output)` shows `output` in place of the element.
 - Works on blocks that have closed and sit in a `.brook-block` wrapper.

@@ -78,6 +78,11 @@ What `brookmd/enhance` draws (since 0.31.0) has `brook-enhanced`, plus
 `brook-math-output`, `brook-math-output-display`, `brook-mermaid-output`,
 `brook-mermaid-error` or `brook-table-toolbar`.
 
+Since 0.32.0 also `brook-code-toolbar` (in `.brook-code-header`, or after a `<pre>` without
+one), `code[data-brook-lines]` for line numbers, which only the theme draws, and
+`dialog.brook-link-dialog` for `confirmLinks`. The dialog is a child of `<body>`, not of
+`.brook-md`; the `--brook-*` colors of the message are copied onto it.
+
 An anchor with no `href` gets no default link styling, so without a rule the
 link "pops" blue only when the URL completes. The bundled theme already styles
 it; if you bring your own CSS, copy:

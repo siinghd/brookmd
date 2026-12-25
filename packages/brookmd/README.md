@@ -159,7 +159,7 @@ are experimental Swift, Kotlin, Flutter and C bindings: see the
 | `urlTransform`, `sanitize`, `decorators`, `onLinkClick`, `virtualize`, `stickToBottom` | yes | yes | yes | yes | yes | yes |
 | Placeholder until the first block | `fallback` | no | no | no | no | no |
 | Even pacing | `useSmoothText` | `smoothText` | `smoothText` | `smoothText` | `smoothText` | `smoothText` |
-| Math, diagrams, table buttons | `<Enhance>` | `enhance` | `enhance` | `enhance` | `enhance` | `enhance` |
+| Math, diagrams, table and code buttons | `<Enhance>` | `enhance` | `enhance` | `enhance` | `enhance` | `enhance` |
 | Id of the block still streaming | `client.getSnapshot()` | `useTailBlockId` | `tailBlockId` | `createTailBlockId` | `client.getSnapshot()` | `handle.openBlockId()` |
 
 `smoothText` is in [`brookmd/stream`](#even-pacing), and `enhance` in
@@ -490,9 +490,9 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 | `brookmd/html-to-react` | 4.3 kB | 3.9 kB |
 | `brookmd/block-props` | 0.8 kB | 0.7 kB |
 | `brookmd/worker-core` | 1.1 kB | 0.9 kB |
-| `brookmd/enhance` | 5.5 kB | 4.9 kB |
+| `brookmd/enhance` | 8.1 kB | 7.3 kB |
 | `brookmd/enhance/react` | 1.7 kB | 1.5 kB |
-| `brookmd/styles.css` | 7.8 kB | 6.7 kB |
+| `brookmd/styles.css` | 8.7 kB | 7.5 kB |
 | worker file | 3.6 kB | 3.3 kB |
 | WASM parser | 102.8 kB | 86.8 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
@@ -994,7 +994,7 @@ Every subpath is independently importable; you pay only for what you import.
 | `brookmd/react` | `BrookMarkdown`, `useBrookStream`, `useBrookMarkdownString`, `chatDefaults`, `createUrlPolicy`, `blockKindProps`, `blocksEqual` |
 | `brookmd/stream` | `textDeltas`, `smoothStream`, `smoothText` — [LLM event streams](#llm-event-streams) and [pacing](#even-pacing) |
 | `brookmd/stream/react` | `useSmoothText` |
-| `brookmd/enhance` | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable` — [math, diagrams and table buttons](#math-diagrams-and-table-buttons--brookmdenhance) |
+| `brookmd/enhance` | `enhance`, `katexEnhancer`, `mermaidEnhancer`, `tableToolbar`, `codeToolbar`, `confirmLinks`, `tableToRows`, `toCsv`, `toTsv`, `toMarkdownTable` — [math, diagrams and table buttons](#math-diagrams-and-table-buttons--brookmdenhance), [code buttons](#code-buttons--codetoolbar), [asking before a link opens](#asking-before-a-link-opens--confirmlinks) |
 | `brookmd/enhance/react` | `Enhance` |
 | `brookmd/server` | worker-free, **React-free** one-shot: `initBrook`, `initBrookSync`, `isBrookReady`, `renderToString`, `parseToBlocks`, `chatDefaults`, `createUrlPolicy` |
 | `brookmd/server/react` | `BrookMarkdownStatic` — hookless, RSC-safe |
@@ -1524,7 +1524,37 @@ restores the original DOM.
   `className={"brook-block" + (open ? " brook-open" : "")}`.
 - Write your own with `{ name, selector, apply(element, ctx) }`, the `Enhancer` type.
 
-Prefer to draw them in a component? `components.MathBlock` receives the LaTeX of display
+##### Code buttons — `codeToolbar`
+
+*(since 0.32.0)* Buttons in the header of every code block, or below a fence that has no
+header (in a list or a quote). Copy and Download are on; the rest you ask for:
+
+<!-- typechecked -->
+```ts
+import { codeToolbar } from "brookmd/enhance";
+
+const enhancers = [
+  codeToolbar({
+    wrap: true,          // a button that wraps long lines; `wrapped: true` starts that way
+    maxHeight: 400,      // px: taller code scrolls, and gets an Expand button
+    lineNumbers: true,   // never part of a copy or a selection
+    fileName: "answer",  // answer.ts, answer.py, …; or (info) => string
+    labels: { copy: "Kopieren", copied: "Kopiert", download: "Herunterladen" },
+  }),
+];
+```
+
+- There is one Copy button: this one takes the place of the renderer's own, so `labels` and
+  `onCopy` apply to it. `copy: false` keeps the renderer's.
+- Buttons appear when the block has closed. Diagrams (`mermaid` fences) get none.
+- The file extension comes from a fixed list; an unknown language, and a Windows batch
+  file, is saved as `.txt`. The file name is made safe, so it may come from the message.
+- Line numbers need `brookmd/styles.css`. They are drawn from the `data-brook-lines`
+  attribute of the `<code>`, if you write your own CSS.
+- Other options: `download`, `onCopy({ text, language, element })`, `onError`. Further
+  labels: `toolbar`, `wrap`, `expand`, `collapse`.
+
+Prefer to draw math or diagrams in a component? `components.MathBlock` receives the LaTeX of display
 math as `props.text`. Skip it while `props.open` is true: a half-typed formula or diagram
 does not parse.
 
@@ -2387,6 +2417,48 @@ a bare new tab, take the click:
 - Same hook on the DOM mount (`{ onLinkClick }`, with the native `MouseEvent`),
   forwarded by the Vue / Svelte / Solid bindings, and available as the
   `<brook-markdown>` element's `.onLinkClick` property.
+
+#### Asking before a link opens — `confirmLinks`
+
+*(since 0.32.0)* A ready-made interstitial for `onLinkClick`. Before a link leaves your
+origin, a native `<dialog>` shows where it really goes: the host by itself, then the whole
+URL, as text. A look-alike host appears in its punycode form (`xn--…`).
+
+<!-- typechecked -->
+```tsx
+import { BrookMarkdown } from "brookmd/react";
+import { confirmLinks } from "brookmd/enhance";
+import { Enhance } from "brookmd/enhance/react";
+
+// Outside the component.
+const links = confirmLinks({
+  allow: (url) => url.origin === "https://docs.example.com",   // follow without asking
+  labels: { title: "Leave this site?", open: "Continue", cancel: "Stay" },
+});
+const enhancers = [links.middleClick];
+
+export function Message({ stream }: { stream: AsyncIterable<string> }) {
+  return (
+    <Enhance with={enhancers}>
+      <BrookMarkdown stream={stream} onLinkClick={links.onLinkClick} />
+    </Enhance>
+  );
+}
+```
+
+- **Covered by `onLinkClick`:** clicks, taps, Enter, and clicks with Ctrl, Cmd or Shift, which
+  open in a new tab once confirmed.
+- **Covered by `middleClick`:** the middle button. Browsers do not report it as a click, so
+  `onLinkClick` never sees it; pass this enhancer to `<Enhance>` or `enhance` as well.
+- **Not covered, because a page cannot intercept it:** the context menu ("Open link in new
+  tab", "Copy link address"), dragging a link to the tab bar, a link-preview gesture, and
+  server-rendered links before your script has run. It is advice to the reader, not a
+  security boundary.
+- `mailto:`, `tel:` and app links are asked about too. Links within your origin are not.
+- The dialog starts on Cancel, Escape closes it, and the focus returns to the link. All of
+  `title`, `message`, `open` and `cancel` can be translated.
+- `BrookMarkdownStatic` has no `onLinkClick`: call `links.onLinkClick(event, { href, element })`
+  from a click listener of your own.
 
 This is also the piece that makes [`allowSchemes`](#un-blocking-a-scheme--allowschemes)
 usable: a privileged host that un-blocks `file:` should intercept the click and

@@ -167,7 +167,7 @@ import { BrookMarkdownStatic } from "brookmd/server/react"; // hookless, RSC-saf
 // New, each a separate import:
 import { textDeltas, smoothText } from "brookmd/stream";   // LLM event streams, even pacing
 import { useSmoothText } from "brookmd/stream/react";
-import { katexEnhancer, mermaidEnhancer, tableToolbar } from "brookmd/enhance";
+import { katexEnhancer, mermaidEnhancer, tableToolbar, codeToolbar, confirmLinks } from "brookmd/enhance";
 import { Enhance } from "brookmd/enhance/react";           // wrap the thread once
 import { createInProcessPool } from "brookmd/in-process";  // no Worker allowed
 ```
@@ -225,7 +225,7 @@ Rust core over JSI, no Web Worker.
   never-allowed schemes, `allowSchemes`, raw-HTML tiers, the `sanitize` hook,
   trusted surfaces, `createUrlPolicy`, `onLinkClick` interstitials.
 - [references/recipes.md](references/recipes.md) — Vercel AI SDK `useChat`,
-  event streams, pacing, KaTeX, Mermaid, Shiki, `registerLanguage`, table toolbars,
+  event streams, pacing, KaTeX, Mermaid, Shiki, `registerLanguage`, table and code toolbars,
   interactive checkboxes, lazy images, accessible chat, persist/hydrate,
   `getMetrics()`.
 - [references/troubleshooting.md](references/troubleshooting.md) — symptom →
