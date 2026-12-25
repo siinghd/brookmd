@@ -1,19 +1,19 @@
 # brookmd
 
-> Streaming markdown for the browser and beyond. One Rust core — incremental
-> parse with speculative closure for mid-stream constructs, stable block
-> identities so unchanged blocks never re-reconcile — compiled to WASM for the
-> web and to native libraries for mobile and desktop. 100% CommonMark 0.31 + GFM,
-> byte-exact (652/652 and 24/24). Zero runtime dependencies. In the browser the
-> parser runs in a pooled Web Worker per stream, so many concurrent LLM streams
-> render without blocking the UI thread.
+> Renders markdown while it streams in. One Rust core is compiled to WASM for the
+> web and to native libraries for mobile and desktop. It parses incrementally,
+> closes unfinished constructs speculatively mid-stream, and keeps block
+> identities stable so unchanged blocks never re-reconcile. 100% CommonMark 0.31
+> and GFM, byte-exact (652/652 and 24/24). Zero runtime dependencies. In the browser
+> the parser runs in a pooled Web Worker per stream, so many concurrent LLM
+> streams render without blocking the UI thread.
 
-Install with `npm i brookmd`. Renderers ship for React, Vue 3, Svelte 4/5,
-Solid, a `<brook-markdown>` Web Component, vanilla DOM, and a worker-free
+Install with `npm i brookmd`. It includes renderers for React, Vue 3, Svelte 4/5,
+Solid, a `<brook-markdown>` Web Component and vanilla DOM, and a worker-free
 synchronous server/RSC entry. In React, `<BrookMarkdown content={text}
 streaming={busy} config={chatDefaults} />` renders a growing string and `stream={response}`
-renders a `fetch` response, LLM event streams included. The agent skill below is the fastest way to get a
-coding agent productive with the library: `npx skills add siinghd/brookmd`.
+renders a `fetch` response, LLM event streams included. To teach a coding agent the library, install the agent
+skill below: `npx skills add siinghd/brookmd`.
 
 ## Agent skill
 
@@ -23,11 +23,11 @@ coding agent productive with the library: `npx skills add siinghd/brookmd`.
 - [Styling](https://raw.githubusercontent.com/siinghd/brookmd/main/skills/brookmd/references/styling.md): `styles.css`, the `--brook-*` variables, dark mode, the block-state class contract, the opt-in streaming caret, code-block chrome, Tailwind.
 - [Security](https://raw.githubusercontent.com/siinghd/brookmd/main/skills/brookmd/references/security.md): URL scheme policy, `createUrlPolicy` against data leaks through images, `allowSchemes`, the four raw-HTML tiers, the `sanitize` hook, trusted surfaces, `onLinkClick`.
 - [Recipes](https://raw.githubusercontent.com/siinghd/brookmd/main/skills/brookmd/references/recipes.md): Vercel AI SDK `useChat`, LLM event streams, even pacing, server-rendered history, KaTeX, Mermaid, Shiki, `registerLanguage`, table toolbars, interactive checkboxes, lazy images, accessible chat, persist/hydrate, metrics.
-- [Troubleshooting](https://raw.githubusercontent.com/siinghd/brookmd/main/skills/brookmd/references/troubleshooting.md): Symptom → cause → fix for blank output, worker/WASM load failures, bundler issues, hydration mismatches, re-render storms.
+- [Troubleshooting](https://raw.githubusercontent.com/siinghd/brookmd/main/skills/brookmd/references/troubleshooting.md): Symptom, cause and fix for blank output, worker/WASM load failures, bundler issues, hydration mismatches, re-render storms.
 
 ## Documentation
 
-- [Package README](https://raw.githubusercontent.com/siinghd/brookmd/main/packages/brookmd/README.md): The complete narrative documentation — API, per-stream config, framework bindings, security model, scaling helpers.
+- [Package README](https://raw.githubusercontent.com/siinghd/brookmd/main/packages/brookmd/README.md): The complete documentation: API, per-stream config, framework bindings, security model, scaling helpers.
 - [Examples](https://github.com/siinghd/brookmd/tree/main/examples): Complete apps: a React chat on Vite, a Next.js App Router app, a single HTML file. None needs an API key.
 - [Repository README](https://raw.githubusercontent.com/siinghd/brookmd/main/README.md): Project overview, repository layout, platform matrix, conformance floors.
 - [CHANGELOG](https://raw.githubusercontent.com/siinghd/brookmd/main/packages/brookmd/CHANGELOG.md): Release-by-release history of the npm package.

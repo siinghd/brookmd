@@ -8,26 +8,26 @@ parser. They wrap the plain C ABI in [`crates/brookmd-cabi`](../../crates/brookm
 > **This package is EXPERIMENTAL and demand-driven.**
 > The Rust C-ABI layer (`brookmd-cabi`) is unit-tested and CI-built for Android,
 > iOS, and macOS (`.github/workflows/cabi-build.yml`). The **Dart side has not been
-> validated on a device or emulator** — this host has no Flutter/Dart toolchain, so
-> the Dart code here was written and self-reviewed against the C header but never
+> validated on a device or emulator**. This host has no Flutter/Dart toolchain, so
+> the Dart code was written and self-reviewed against the C header but never
 > compiled or run. Treat it as a starting scaffold: expect to `dart analyze`, build
 > the native library, and smoke-test on a real target before relying on it.
 
 ## What you get
 
-- `BrookSession` — one streaming-parse session. `append(String) -> String`,
+- `BrookSession`: one streaming-parse session. `append(String) -> String`,
   `finalize()`, `allBlocks()`, `reset()`, `retainedBytes()`, `bufferLen()`,
   `dispose()`.
-- `BrookConfig` — per-stream options (GFM autolinks/alerts default on, everything
+- `BrookConfig`: per-stream options (GFM autolinks/alerts default on, everything
   else off), serialized to the JSON config the C ABI expects.
-- `BrookSession.wireVersion()` — the wire-contract version string (currently
+- `BrookSession.wireVersion()`: the wire-contract version string (currently
   `1.2.0`).
 
 `append`/`finalize` return the **JSON wire strings** defined by
-[`WIRE.md`](../../crates/brookmd-core/WIRE.md) — byte-identical to the WebAssembly/JS
-and React Native boundaries. Decode with `dart:convert`'s `jsonDecode`; render the
-`Block`s however you like (there is no Flutter widget layer here — that is the
-demand-driven next step).
+[`WIRE.md`](../../crates/brookmd-core/WIRE.md), byte-identical to the WebAssembly/JS
+and React Native boundaries. Decode them with `dart:convert`'s `jsonDecode` and
+render the `Block`s however you like. There is no Flutter widget layer here; that is
+the demand-driven next step.
 
 ```dart
 import 'package:brook_md/brook_md.dart';
@@ -77,7 +77,7 @@ platform, exactly as sentry / realm / powersync do for their native code.
 
 - **Prebuilt, not build-from-source.** Dart's native-asset build hooks
   (`hook/build.dart`) are stable as a Flutter feature, but the hook *package* API is
-  still experimental and moving; `cargokit` (the old build-Rust-from-a-plugin tool)
+  still experimental and changing; `cargokit` (the old build-Rust-from-a-plugin tool)
   was archived in 2026-03. Prebuilt binaries are the reliable path today. See
   `hook/build.dart` for a commented sketch of the future hook wiring.
 - **No `ffigen`.** The C surface is 11 functions. Hand-written bindings
