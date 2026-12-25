@@ -2531,7 +2531,7 @@ fn unclosed_link_destinations_are_linear() {
 /// used to read to the end of the text before it gave up, and each `[` repeated the
 /// probes after it: one render was quadratic, and a stream of small appends, which
 /// renders the unsettled text again every time, cubic (4,000 characters of `[<!-- `
-/// took over a minute). One render must be linear, which leaves the stream quadratic.
+/// took more than half a minute). One render must be linear, which leaves the stream quadratic.
 #[test]
 fn unclosed_openers_do_not_rescan() {
     let chat = Opts { cjk_friendly: true, html_sanitize: true, block_html: true, ..Opts::default() };

@@ -149,7 +149,7 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   tables, lists and quotes.
 - **Long runs of openers that never close, and of bare URLs that are no links, render once
   in linear time**: `[<!-- `, `<?`, `\(`, `$`, `www.a.b*`, `a_`. 4,000 characters of `[<!-- `
-  in small chunks took over 40 seconds.
+  in small chunks took more than 30 seconds.
 
 ## 0.30.2 — 2026-09-15
 
