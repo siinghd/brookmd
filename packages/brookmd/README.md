@@ -849,6 +849,11 @@ Force a mode on the root with `class="brook-md brook-dark"` or `brook-light`:
 }
 ```
 
+The theme puts back the list markers that a CSS reset removes, in lists that markdown
+writes. A list with a class (`list-none`, `list-disc`) keeps its own style, and so does
+every list inside a component override. For markers in an override's `children`, wrap
+them in `<div className="brook-block">`.
+
 ### What the theme covers
 
 Document elements, the highlighter's token colours (`.t-kw`, `.t-str`, …), the

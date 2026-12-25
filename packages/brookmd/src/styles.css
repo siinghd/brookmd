@@ -71,8 +71,10 @@
    block above applies, so overrides written against `.brook-md` keep working.
    A light section inside a dark page is light, and the reverse. Limit: a dark
    section inside that light one still reads as light, since a selector cannot ask
-   which ancestor is nearest; put `.brook-dark` on the root there. Every ancestor
-   test sits in `:where()` so all three rules weigh the same as before. */
+   which ancestor is nearest; put `.brook-dark` on the root there.
+   Weights: the OS rule and `.brook-dark` weigh two classes. The ancestor rule
+   weighs one, like the base block, so an app's `.brook-md { … }` after this file,
+   or `.dark .brook-md { … }` anywhere, still sets the palette. */
 @media (prefers-color-scheme: dark) {
   .brook-md:not(.brook-light):not(:where(.light *, [data-theme="light"] *)) {
     --brook-fg: #e6edf3;
@@ -99,7 +101,7 @@
     --brook-t-var: #ffa657;
   }
 }
-:where(.dark, [data-theme="dark"]) .brook-md:not(.brook-light):not(:where(:is(.dark, [data-theme="dark"]) :is(.light, [data-theme="light"]) *)),
+:where(.dark, [data-theme="dark"]) .brook-md:where(:not(.brook-light, :is(.dark, [data-theme="dark"]) :is(.light, [data-theme="light"]) *)),
 .brook-md.brook-dark {
   --brook-fg: #e6edf3;
   --brook-fg-muted: #9198a1;
@@ -181,29 +183,34 @@
 .brook-md ul, .brook-md ol { padding-left: 2em; }
 /* Restate the browser's default markers: common CSS resets (utility-framework
    preflights included) set `list-style: none` on every list, which would leave
-   bullets and numbers missing. `:where()` keeps each rule at the weight of a
-   plain `.brook-md ul`, so an app stylesheet loaded later still wins. */
-.brook-md ul:where(:not([type])) { list-style-type: disc; }
-.brook-md :where(ul, ol) ul:where(:not([type])) { list-style-type: circle; }
-.brook-md :where(ul, ol) :where(ul, ol) ul:where(:not([type])) { list-style-type: square; }
-.brook-md ol:where(:not([type])) { list-style-type: decimal; }
+   bullets and numbers missing. Only for a list markdown wrote. A list with a class
+   (`list-none`) is the app's to style, and so is one inside anything markdown does
+   not write around a list, such as the `<nav>` of a component override. Put
+   `class="brook-block"` around an override's children to have their markers
+   restated too. One class of weight: more than a reset's `ul`, less than an app's
+   `.chat ul`. */
+.brook-md ul { --brook-marker: disc; }
+.brook-md :where(ul, ol) ul { --brook-marker: circle; }
+.brook-md :where(ul, ol) :where(ul, ol) ul { --brook-marker: square; }
+.brook-md ol { --brook-marker: decimal; }
+.brook-md :where(:is(ul, ol):not([type], [class], .brook-md :not(ul, ol, li, blockquote, .markdown-alert, .footnotes, .brook-block, .brook-block-component > :not(nav), :where(:has(.brook-block))) *)) { list-style-type: var(--brook-marker); }
 /* Raw HTML lists (`unsafeHtml`) that pick a marker with `type`. The same resets
    beat that attribute, so restate what it asks for. Letters need the `s` flag to
    tell "a" from "A", and Chromium has none. There, `revert-layer` hands the marker
    back to the attribute, past any reset outside a cascade layer; under a layered
    reset those two forms stay bare. */
-.brook-md ol:where([type="1"]) { list-style-type: decimal; }
-.brook-md ol:where([type="a"], [type="i"]) { list-style-type: revert-layer; }
-.brook-md ol:where([type="a" s]) { list-style-type: lower-alpha; }
-.brook-md ol:where([type="A" s]) { list-style-type: upper-alpha; }
-.brook-md ol:where([type="i" s]) { list-style-type: lower-roman; }
-.brook-md ol:where([type="I" s]) { list-style-type: upper-roman; }
-.brook-md ul:where([type="disc" i]) { list-style-type: disc; }
-.brook-md ul:where([type="circle" i]) { list-style-type: circle; }
-.brook-md ul:where([type="square" i]) { list-style-type: square; }
+.brook-md :where(ol[type="1"]:not([class])) { list-style-type: decimal; }
+.brook-md :where(ol:is([type="a"], [type="i"]):not([class])) { list-style-type: revert-layer; }
+.brook-md :where(ol[type="a" s]:not([class])) { list-style-type: lower-alpha; }
+.brook-md :where(ol[type="A" s]:not([class])) { list-style-type: upper-alpha; }
+.brook-md :where(ol[type="i" s]:not([class])) { list-style-type: lower-roman; }
+.brook-md :where(ol[type="I" s]:not([class])) { list-style-type: upper-roman; }
+.brook-md :where(ul[type="disc" i]:not([class])) { list-style-type: disc; }
+.brook-md :where(ul[type="circle" i]:not([class])) { list-style-type: circle; }
+.brook-md :where(ul[type="square" i]:not([class])) { list-style-type: square; }
 /* A task item's checkbox IS its marker; `a11y` puts it inside a `<label>`. Own
    rule: `:has()` is not universal, and an engine without it should lose only this. */
-.brook-md ul > li:has(> input[type="checkbox"]:first-child, > label:first-child > input[type="checkbox"]:first-child) { list-style-type: none; }
+.brook-md :where(ul > li:not([class], .brook-md :not(ul, ol, li, blockquote, .markdown-alert, .footnotes, .brook-block, .brook-block-component > :not(nav), :where(:has(.brook-block))) *):has(> input[type="checkbox"]:first-child, > label:first-child > input[type="checkbox"]:first-child)) { list-style-type: none; }
 .brook-md li { margin: 0.25em 0; }
 .brook-md li > ul, .brook-md li > ol { margin: 0.25em 0; }
 .brook-md li::marker { color: var(--brook-fg-faint); }

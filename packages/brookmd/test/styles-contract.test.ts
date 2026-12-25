@@ -172,39 +172,62 @@ test("every custom property the theme uses is defined for light and dark", () =>
   }
 });
 
+// Ancestors markdown itself puts around a list. Anything else (`<nav>`, a widget's
+// `<div>`) is app markup, whose lists keep the app's own markers.
+const APP_ANCESTOR =
+  ".brook-md :not(ul, ol, li, blockquote, .markdown-alert, .footnotes, .brook-block, " +
+  ".brook-block-component > :not(nav), :where(:has(.brook-block))) *";
+
+/** Declarations of the rule whose selector is exactly `sel`. */
+const rule = (sel: string): string => {
+  const at = cssCode.indexOf(`\n${sel} {`);
+  expect([sel, at > -1]).toEqual([sel, true]);
+  return cssCode.slice(at, cssCode.indexOf("}", at));
+};
+
 test("list markers are restated so a `list-style: none` reset cannot remove them", () => {
-  /** Declarations of the rule whose selector is exactly `sel`. */
-  const rule = (sel: string): string => {
-    const at = cssCode.indexOf(`${sel} {`);
-    expect([sel, at > -1]).toEqual([sel, true]);
-    return cssCode.slice(at, cssCode.indexOf("}", at));
-  };
-  expect(rule(".brook-md ul:where(:not([type]))")).toContain("list-style-type: disc");
-  expect(rule(".brook-md :where(ul, ol) ul:where(:not([type]))")).toContain("list-style-type: circle");
-  expect(rule(".brook-md ol:where(:not([type]))")).toContain("list-style-type: decimal");
+  expect(rule(".brook-md ul")).toContain("--brook-marker: disc");
+  expect(rule(".brook-md :where(ul, ol) ul")).toContain("--brook-marker: circle");
+  expect(rule(".brook-md :where(ul, ol) :where(ul, ol) ul")).toContain("--brook-marker: square");
+  expect(rule(".brook-md ol")).toContain("--brook-marker: decimal");
+  expect(rule(`.brook-md :where(:is(ul, ol):not([type], [class], ${APP_ANCESTOR}))`)).toContain(
+    "list-style-type: var(--brook-marker)",
+  );
   // `type` on a raw HTML list is a presentational hint, which the reset also beats.
   for (const [sel, marker] of [
-    ['ol:where([type="1"])', "decimal"],
+    ['ol[type="1"]', "decimal"],
     // Matches "A" and "I" too, and must precede the exact-case rules.
-    ['ol:where([type="a"], [type="i"])', "revert-layer"],
-    ['ol:where([type="a" s])', "lower-alpha"],
-    ['ol:where([type="A" s])', "upper-alpha"],
-    ['ol:where([type="i" s])', "lower-roman"],
-    ['ol:where([type="I" s])', "upper-roman"],
-    ['ul:where([type="disc" i])', "disc"],
-    ['ul:where([type="circle" i])', "circle"],
-    ['ul:where([type="square" i])', "square"],
+    ['ol:is([type="a"], [type="i"])', "revert-layer"],
+    ['ol[type="a" s]', "lower-alpha"],
+    ['ol[type="A" s]', "upper-alpha"],
+    ['ol[type="i" s]', "lower-roman"],
+    ['ol[type="I" s]', "upper-roman"],
+    ['ul[type="disc" i]', "disc"],
+    ['ul[type="circle" i]', "circle"],
+    ['ul[type="square" i]', "square"],
   ]) {
-    expect(rule(`.brook-md ${sel}`)).toContain(`list-style-type: ${marker}`);
+    expect(rule(`.brook-md :where(${sel}:not([class]))`)).toContain(`list-style-type: ${marker}`);
+  }
+});
+
+test("every list marker rule weighs one class and leaves lists with a class alone", () => {
+  // Heavier, and `list-none` or an app's `.chat ul` would lose. The cascade itself
+  // is checked in a browser by web/delivery.smoke.mjs.
+  const rules = [...cssCode.matchAll(/^(.*)\{[^}]*list-style-type:/gm)].map((m) => m[1].trim());
+  expect(rules.length).toBe(11);
+  for (const sel of rules) {
+    expect(sel).toMatch(/^\.brook-md :where\(.*\)$/);
+    expect(sel).toContain("[class]");
   }
 });
 
 test("a task item shows its checkbox and no bullet, with and without `a11y`", () => {
-  const m = /\.brook-md ul > li:has\(([^{]*)\) \{ list-style-type: none; \}/.exec(cssCode);
+  const m = /\.brook-md :where\(ul > li:not\((.*)\):has\(([^{]*)\)\) \{ list-style-type: none; \}/.exec(cssCode);
   expect(m).not.toBeNull();
+  expect(m![1]).toBe(`[class], ${APP_ANCESTOR}`);
   // Both shapes the core writes for a tight task item. `a11y` adds the label, and
   // a selector that forgets it shows a bullet and a checkbox.
-  expect(splitSelectors(m![1])).toEqual([
+  expect(splitSelectors(m![2])).toEqual([
     '> input[type="checkbox"]:first-child',
     '> label:first-child > input[type="checkbox"]:first-child',
   ]);
@@ -220,8 +243,9 @@ test("dark mode follows an ancestor theme toggle, and light ancestors opt out of
   const end = cssCode.indexOf(".brook-md.brook-dark {");
   const list = splitSelectors(cssCode.slice(cssCode.lastIndexOf("}", end) + 1, end + ".brook-md.brook-dark".length));
   expect(list).toEqual([
-    ':where(.dark, [data-theme="dark"]) .brook-md:not(.brook-light)' +
-      ':not(:where(:is(.dark, [data-theme="dark"]) :is(.light, [data-theme="light"]) *))',
+    // One class of weight, so an app's `.brook-md { --brook-… }` still wins.
+    ':where(.dark, [data-theme="dark"]) .brook-md' +
+      ':where(:not(.brook-light, :is(.dark, [data-theme="dark"]) :is(.light, [data-theme="light"]) *))',
     ".brook-md.brook-dark",
   ]);
 });

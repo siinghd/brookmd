@@ -43,7 +43,8 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   `renderToString` output is unchanged.
 - **Dark mode in `styles.css` follows the page.** `.dark`, `.light` or `data-theme` on an
   ancestor wins over the operating system. `brook-dark` and `brook-light` on the root
-  still win over both.
+  still win over both. Your own `.brook-md { --brook-…: … }` after the theme, or
+  `.dark .brook-md { … }` anywhere, wins over the ancestor's palette.
 - **Tag overrides for tables, quotes and alerts apply while the block is streaming**, as
   they already did after it closed.
 - **Vue:** `className` lands on the renderer's root, not on the wrapper.
@@ -109,8 +110,11 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   after `null` does not duplicate its text.
 - **Solid: an option written inline no longer remounts the document on every token.** In
   every binding a new `onLinkClick` or `onRenderMetrics` takes over without a remount.
-- **List markers survive a CSS reset** such as Tailwind's, and task items show no bullet
-  beside their checkbox.
+- **List markers survive a CSS reset** such as Tailwind's, in lists that markdown writes.
+  A list with a class, or inside a `components` override, keeps your own styles. To have
+  the markers in an override's `children`, put `class="brook-block"` around them. A rule
+  on `ul` in a cascade layer, or one that weighs a single element, no longer removes the
+  markers. Task items show no bullet beside their checkbox.
 - **Time stays linear** for links with unclosed parentheses or titles, for unterminated
   strings and comments in highlighted code, and for `urlTransform` and `decorators` on open
   tables, lists and quotes.

@@ -44,6 +44,11 @@ nesting works either way (a light section in a dark page, or a dark one in a lig
 page). A dark section inside a light section inside a dark page resolves to light,
 so put `brook-dark` on the root there.
 
+**List markers** survive a CSS reset such as Tailwind's, in lists that markdown
+writes. A list with a class (`list-none`) or inside a component override keeps the
+app's styles. To get markers in an override's `children`, wrap them in
+`<div className="brook-block">`.
+
 ---
 
 ## 2. The block-state class contract

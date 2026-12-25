@@ -239,6 +239,50 @@ client.finalize();
   },
 };
 
+// Not a delivery case, but the cascade needs a real browser too.
+CASES["styles.css: markers survive a reset, and the app's own classes and variables win"] = async () => {
+  const theme = readFileSync(path.join(PKG, "src/styles.css"), "utf8");
+  const reset = "ol, ul, menu { list-style: none }";
+  const utilities = ".list-none { list-style: none } .list-roman { list-style-type: upper-roman }";
+  const lists = `<div class="brook-md">
+    <div class="brook-block"><ul id="md"><li>a<ul id="nested"><li>b</li></ul></li></ul></div>
+    <div class="brook-block"><ul><li id="task"><input type="checkbox" disabled> c</li></ul></div>
+    <div class="brook-block"><ul id="none" class="list-none"><li></li></ul><ol id="roman" class="list-roman"><li></li></ol></div>
+    <div class="brook-block"><blockquote><ol id="quoted"><li></li></ol></blockquote></div>
+    <div class="brook-block brook-block-component"><think><nav><ul id="widget"><li></li></ul></nav></think></div>
+    <details><ul id="override"><li></li></ul></details>
+    <details><div class="brook-block"><ul id="optedIn"><li></li></ul></div></details>
+  </div>`;
+  const page = await browser.newPage();
+  try {
+    for (const css of [
+      `@layer base { ${reset} } @layer utilities { ${utilities} } ${theme}`,
+      `${reset} ${utilities} ${theme}`,
+      `${theme} ${reset} ${utilities}`,
+    ]) {
+      await page.setContent(`<style>${css}</style>${lists}`);
+      const got = await page.evaluate(() =>
+        Object.fromEntries([...document.querySelectorAll("[id]")].map((e) => [e.id, getComputedStyle(e).listStyleType])),
+      );
+      assert.deepEqual(got, {
+        md: "disc", nested: "circle", task: "none", none: "none", roman: "upper-roman",
+        quoted: "decimal", widget: "none", override: "none", optedIn: "disc",
+      });
+    }
+    const fg = async (css, open) => {
+      await page.setContent(`<style>${css}</style>${open}<div class="brook-md">x</div>`);
+      return page.evaluate(() => getComputedStyle(document.querySelector(".brook-md")).color);
+    };
+    const [BUILT_IN_DARK, BUILT_IN_LIGHT] = ["rgb(230, 237, 243)", "rgb(31, 35, 40)"];
+    assert.equal(await fg(theme, '<div class="dark">'), BUILT_IN_DARK);
+    assert.equal(await fg(theme, '<div class="dark"><div data-theme="light">'), BUILT_IN_LIGHT);
+    assert.equal(await fg(`${theme} .brook-md { --brook-fg: rgb(1, 2, 3) }`, '<div class="dark">'), "rgb(1, 2, 3)");
+    assert.equal(await fg(`.dark .brook-md { --brook-fg: rgb(1, 2, 3) } ${theme}`, '<div class="dark">'), "rgb(1, 2, 3)");
+  } finally {
+    await page.close();
+  }
+};
+
 let failed = 0;
 try {
   for (const [name, run] of Object.entries(CASES)) {
