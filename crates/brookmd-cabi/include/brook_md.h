@@ -2,7 +2,7 @@
  * brook_md.h — C ABI for brookmd-cabi (a wrapper over brookmd-core).
  *
  * Streaming, incremental markdown parser. Feed chunks with brook_session_append;
- * each call returns a JSON "Patch" string (WIRE.md v1.2.0). This header is
+ * each call returns a JSON "Patch" string (WIRE.md v1.3.0). This header is
  * hand-written and is the source of truth for the exported surface — the Rust
  * crate's `symbol_drift` test tripwires header vs. exports so the two can't drift.
  *
@@ -119,7 +119,7 @@ void brook_session_free(BrookSession *s);
 void brook_string_free(char *ptr);
 
 /*
- * Wire contract version ("1.2.0"). Returns a pointer to a STATIC string — do NOT
+ * Wire contract version ("1.3.0"). Returns a pointer to a STATIC string — do NOT
  * free it.
  */
 const char *brook_wire_version(void);

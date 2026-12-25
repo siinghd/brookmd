@@ -321,7 +321,7 @@ export interface BlockComponentProps {
   children?: unknown;
   /** True while the block is still streaming (its HTML may still change). */
   open: boolean;
-  /** True if the block was closed speculatively and may yet be revised. */
+  /** True while later text may still revise the block. Always equal to `open` so far. */
   speculative: boolean;
   /** Decoded source text — present for `CodeBlock` / `MathBlock`. */
   text?: string;

@@ -7,7 +7,7 @@
 //! wire without pulling in wasm-bindgen.
 //!
 //! The wire shape is versioned independently of the crate version — see
-//! `WIRE.md`; it is currently **wire contract v1.2.0**. The serde field names
+//! `WIRE.md`; it is currently **wire contract v1.3.0**. The serde field names
 //! (`newly_committed` / `active` here, and the [`Block`] fields) ARE the
 //! contract: renaming or reordering them is a breaking change to every consumer.
 

@@ -144,8 +144,8 @@
 .brook-md .brook-block-heading { margin-top: 24px; }
 .brook-md > .brook-block-heading:first-child { margin-top: 0; }
 
-/* `brook-speculative` marks a block whose closing delimiter the parser GUESSED
-   and may retract. It is deliberately invisible: a speculative block that looks
+/* `brook-speculative` marks a block that is still arriving, so the parser may
+   revise it. It is deliberately invisible: a speculative block that looks
    different from the settled block it becomes would flash on every guess. Kept
    as a declared hook so overriding it is a one-liner. */
 .brook-md .brook-speculative { --brook-speculative: 1; }

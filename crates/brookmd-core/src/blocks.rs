@@ -20,8 +20,8 @@ pub struct Block {
     /// Whether this block is still being built (true) or has been
     /// definitively closed (false). Open blocks may change on the next append.
     pub open: bool,
-    /// True if `open == false` but the close happened via speculation rather
-    /// than from a real terminator. The next chunk may revise the block.
+    /// True while a later chunk may still revise the block. The parser has always
+    /// given it the same value as `open`.
     pub speculative: bool,
 }
 

@@ -1,5 +1,5 @@
 //! C-ABI wire-contract goldens — proves the `extern "C"` surface emits
-//! **byte-identical** wire (WIRE.md v1.2.0; default shape byte-identical to v1.1.0) to `brookmd-core`'s WASM/JS boundary
+//! **byte-identical** wire (WIRE.md v1.3.0; default shape byte-identical to v1.1.0) to `brookmd-core`'s WASM/JS boundary
 //! and to `brookmd-ffi`'s uniffi layer.
 //!
 //! The document, chunking, and golden strings are copied verbatim from
@@ -382,10 +382,30 @@ fn no_interior_nul_in_output() {
 /// The wire-version accessor returns the static contract string and must not be
 /// freed (we only read it).
 #[test]
-fn wire_version_is_1_2_0() {
+fn wire_version_is_1_3_0() {
     let ptr = brook_wire_version();
     assert!(!ptr.is_null());
     // SAFETY: static NUL-terminated string; never freed.
     let v = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap();
-    assert_eq!(v, "1.2.0", "wire contract version must match WIRE.md");
+    assert_eq!(v, "1.3.0", "wire contract version must match WIRE.md");
+}
+
+/// The two fields that contract 1.3.0 added reach the C boundary, so the version
+/// above describes what this library emits: `CodeBlock` `meta` with every option
+/// off, and the per-item `start` offset under `block_data`.
+#[test]
+fn emits_the_1_3_0_fields() {
+    let s = brook_session_new();
+    let json = append(s, "```ts title=\"x.ts\"\nc\n```\n\n");
+    assert!(json.contains(r#""data":{"lang":"ts","meta":"title=\"x.ts\""}"#), "{json}");
+    brook_session_free(s);
+
+    let cfg = lib_default_config_json(true);
+    let s = brook_session_new_with_config(cfg.as_ptr());
+    let json = append(s, "1. first\n2. **second**\n");
+    assert!(
+        json.contains(r#""items":[{"html":"first","start":0},{"html":"<strong>second</strong>","start":9}]"#),
+        "{json}"
+    );
+    brook_session_free(s);
 }

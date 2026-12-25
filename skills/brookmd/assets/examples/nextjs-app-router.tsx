@@ -10,9 +10,9 @@
  *      mount. It is still SSR-safe (it renders an empty shell on the server),
  *      but it cannot be a Server Component. For saved messages in the server's HTML, pass a
  *      `<BrookMarkdownStatic>` from `brookmd/server/react` as its `fallback`.
- *   2. Open the stream in CLIENT code. A Response / ReadableStream /
- *      AsyncIterable is not serializable, so a Server Component cannot pass one
- *      as a prop ("Only plain objects can be passed to Client Components").
+ *   2. Open the stream in CLIENT code. A Server Component cannot pass a Response as a
+ *      prop ("Only plain objects can be passed to Client Components"), and only React 19
+ *      can pass a ReadableStream or an AsyncIterable.
  *      Pass a URL or the messages from the server and fetch on the client.
  *
  * `brookmd/styles.css` is global CSS — App Router can import it anywhere; the

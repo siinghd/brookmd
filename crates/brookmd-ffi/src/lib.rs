@@ -4,7 +4,7 @@
 //!
 //! It exposes the streaming markdown parser as a [`BrookSession`] object whose
 //! `append`/`finalize`/`all_blocks` methods return the **JSON wire strings**
-//! specified in `../../brookmd-core/WIRE.md` (wire contract v1.2.0). Those strings
+//! specified in `../../brookmd-core/WIRE.md` (wire contract v1.3.0). Those strings
 //! are produced through the pure [`brook_md_core::wire`] helpers, so they are
 //! byte-identical to the WASM/JS boundary by construction — a React Native
 //! renderer decodes exactly the same bytes the JavaScript renderer does.

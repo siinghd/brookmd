@@ -4,7 +4,7 @@ import { warnOnce } from "./warn";
 // What runs when the packaged worker file cannot start. Loaded on demand by
 // resilient-worker.ts, so wherever dynamic imports are separate files (unbundled,
 // or any bundler that splits code) a page whose worker loads never downloads it. A
-// bundler set to emit a single file has to inline it, about 135 KB gzip: there
+// bundler set to emit a single file has to inline it, about 138 KB gzip: there
 // is no worker file beside such a bundle, so this is what makes it render at all.
 
 let blob: Promise<Blob> | null = null;

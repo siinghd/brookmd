@@ -52,7 +52,7 @@ entirely:
 
 ```toml
 [dependencies]
-brookmd-core = { version = "0.25", default-features = false }
+brookmd-core = { version = "0.28", default-features = false }
 ```
 
 ## Wire format
@@ -65,8 +65,9 @@ Contract v1.2.0 adds the opt-in **wire delta mode**
 (`StreamParser::set_wire_delta`): active blocks re-emitted across appends
 serialize as verified `html_delta` splices against their previous emit instead
 of full `html`. This makes total emitted bytes O(n) for a block that grows across
-many appends (WIRE.md §11). The mode is off by default, and the default wire stays
-byte-identical to v1.1.0. A consumer that enables it reconstructs
+many appends (WIRE.md §11). The mode is off by default. The default wire has
+the JSON shape of v1.1.0, except that since v1.3.0 a code fence with text after its
+language carries that text as `meta`. A consumer that enables it reconstructs
 `prev[..keep] + append` per patch; the npm and React Native packages do this
 transparently.
 

@@ -1,5 +1,5 @@
 //! FFI-layer wire-contract goldens — proves [`BrookSession`] emits **byte-identical**
-//! wire (WIRE.md v1.2.0; default shape byte-identical to v1.1.0) to `brookmd-core`'s WASM/JS boundary.
+//! wire (WIRE.md v1.3.0; default shape byte-identical to v1.1.0) to `brookmd-core`'s WASM/JS boundary.
 //!
 //! The document, chunking, and golden strings below are copied verbatim from
 //! `crates/brookmd-core/tests/wire_envelope_golden.rs` (crate 0.20.3). Provenance

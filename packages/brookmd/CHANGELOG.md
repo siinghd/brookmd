@@ -29,6 +29,13 @@ until you turn it on, and the wire contract is unchanged at v1.3.0.
   React Native this needs a new app build: an update of the JavaScript alone cannot create
   a parser on an older native build.
 
+### Fixed
+
+- C ABI: `brook_wire_version()` returns `1.3.0`, the version the library emits. It still
+  said `1.2.0` after the 1.3.0 fields were added.
+- Documentation: the wire contract describes `open`, `speculative`, the final patch and the
+  list item offsets as every released parser emits them. The contract did not change.
+
 ### Changed
 
 - Sizes, gzip: `brookmd/server` is 6.0 kB (was 4.1), whether or not you pass

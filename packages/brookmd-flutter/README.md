@@ -21,7 +21,7 @@ parser. They wrap the plain C ABI in [`crates/brookmd-cabi`](../../crates/brookm
 - `BrookConfig`: per-stream options (GFM autolinks/alerts default on, everything
   else off), serialized to the JSON config the C ABI expects.
 - `BrookSession.wireVersion()`: the wire-contract version string (currently
-  `1.2.0`).
+  `1.3.0`).
 
 `append`/`finalize` return the **JSON wire strings** defined by
 [`WIRE.md`](../../crates/brookmd-core/WIRE.md), byte-identical to the WebAssembly/JS
@@ -69,7 +69,9 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o out build --release
 # xcodebuild -create-xcframework ... (see .github/workflows/cabi-build.yml).
 ```
 
-CI (`cabi-build.yml`) produces these artifacts on every change to the crate. The
+CI (`cabi-build.yml`) produces the Android, iOS and macOS artifacts on every pull
+request that touches `crates/brookmd-cabi`, `crates/brookmd-core` or the workflow
+itself, and when it is started by hand. The
 shipping plan is to **vendor the CI-built binaries** into this package per
 platform, exactly as sentry / realm / powersync do for their native code.
 

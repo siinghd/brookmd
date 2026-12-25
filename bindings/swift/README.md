@@ -1,27 +1,32 @@
 # brookmd Swift bindings (EXPERIMENTAL)
 
-First-party Swift bindings for the brookmd streaming Markdown parser, generated
-by [uniffi](https://mozilla.github.io/uniffi-rs/) from the `crates/brookmd-ffi`
-crate. `BrookSession` streams Markdown and returns the JSON **wire strings**
-defined in `crates/brookmd-core/WIRE.md` (contract v1.3.0) — byte-identical to
-the WASM/JS boundary. Setting `wireDelta: true` on `BrookConfig` opts into the
-v1.2.0 **wire delta mode** (active re-emits arrive as verified `html_delta`
-splices, O(n) total emitted bytes — WIRE.md §11); the default keeps v1 bytes.
+First-party Swift bindings for the brookmd streaming Markdown parser.
+[uniffi](https://mozilla.github.io/uniffi-rs/) generates them from the
+`crates/brookmd-ffi` crate.
 
-> **Status: EXPERIMENTAL.** The bindings compile and pass the wire-golden
-> XCTest suite in CI (`bindings-build.yml`, macOS runner) against a locally
-> built XCFramework, and the same suite runs on an **iOS Simulator** via
-> `xcodebuild test` in CI (`device-validate.yml`, ios-simulator slice). What
-> remains truly device-only is physical-hardware behavior. Not yet published to
-> a registry; prebuilt XCFramework zips (SPM `binaryTarget`-ready, with
-> checksums) ship on each [GitHub release](https://github.com/siinghd/brookmd/releases).
+You stream Markdown into a `BrookSession`, and it returns the JSON wire strings
+defined in `crates/brookmd-core/WIRE.md` (contract v1.3.0). They are
+byte-identical to the WASM/JS boundary.
+
+Setting `wireDelta: true` on `BrookConfig` opts into the v1.2.0 wire delta mode
+(WIRE.md §11): active re-emits arrive as verified `html_delta` splices, and total
+emitted bytes are O(n). The default keeps v1 bytes.
+
+> **Status: EXPERIMENTAL.** Not yet published to a registry. Prebuilt XCFramework
+> zips (SPM `binaryTarget`-ready, with checksums) ship on each
+> [GitHub release](https://github.com/siinghd/brookmd/releases).
+>
+> In CI, the bindings compile and pass the wire-golden XCTest suite against a
+> locally built XCFramework (`bindings-build.yml`, macOS runner). The same suite
+> runs on an iOS Simulator via `xcodebuild test` (`device-validate.yml`,
+> ios-simulator slice). Only behavior on physical hardware is untested.
 
 ## What's here
 
 | Path | What it is |
 | --- | --- |
 | `Package.swift` | SPM package `BrookMd`; iOS 13+, macOS 11+. |
-| `Sources/BrookMd/brook_md_ffi.swift` | **Generated** uniffi Swift bindings (do not hand-edit — regenerate). |
+| `Sources/BrookMd/brook_md_ffi.swift` | **Generated** uniffi Swift bindings. Do not hand-edit; regenerate. |
 | `Tests/BrookMdTests/WireGoldenTests.swift` | XCTest wire goldens (byte-equality, block-data off + on). |
 | `Frameworks/brook_md_ffi.xcframework` | Built by `scripts/build-xcframework.sh` (not committed). |
 | `scripts/generate.sh` | Regenerates the Swift source (idempotent). |
@@ -41,9 +46,10 @@ let doc   = session.allBlocks()                      // whole document as JSON B
 session.reset()                                      // reuse; ids restart at 0
 ```
 
-`append` / `finalize` / `allBlocks` return the exact wire bytes; decode with
-`JSONDecoder`. `BrookConfig` field defaults mirror the crate (`gfmAutolinks`,
-`gfmAlerts`, `htmlAttributes` and `retainCommittedHtml` **on**, everything else off).
+`append` / `finalize` / `allBlocks` return the exact wire bytes. Decode them with
+`JSONDecoder`. `BrookConfig` field defaults mirror the crate: `gfmAutolinks`,
+`gfmAlerts`, `htmlAttributes` and `retainCommittedHtml` are **on**, and everything
+else is off.
 
 Since 0.32.0 `BrookConfig` also has these. They come last and have defaults, so
 existing calls keep compiling:
@@ -65,11 +71,11 @@ bindings/swift/scripts/build-xcframework.sh   # macOS + Xcode required
 swift test --package-path bindings/swift
 ```
 
-The `BrookMdRustFFI` binary target references the XCFramework **by path**
-(`Frameworks/brook_md_ffi.xcframework`), so it must exist before `swift build` /
-`swift test` — CI builds it first. The generated Swift imports the low-level C
-module `brook_md_ffiFFI`, which the XCFramework vends via a plain
-`module brook_md_ffiFFI` modulemap in each slice's `Headers/`.
+The `BrookMdRustFFI` binary target references the XCFramework by path
+(`Frameworks/brook_md_ffi.xcframework`), so the XCFramework must exist before
+`swift build` / `swift test`. CI builds it first. The generated Swift imports the
+low-level C module `brook_md_ffiFFI`. The XCFramework provides that module via a
+plain `module brook_md_ffiFFI` modulemap in each slice's `Headers/`.
 
 **Future release plan (url + checksum):** a published package will replace the
 path-based `binaryTarget` with
@@ -82,9 +88,10 @@ path-based `binaryTarget` with
 )
 ```
 
-SPM `url`-based consumption needs a `Package.swift` at a repository root, so
-publishing will use a GitHub release artifact (or a thin mirror repo) carrying
-the zipped XCFramework and its checksum. In-repo path consumption works today.
+SPM `url`-based consumption needs a `Package.swift` at a repository root.
+Publishing will therefore use a GitHub release artifact (or a thin mirror repo)
+that carries the zipped XCFramework and its checksum. Consuming the package by path
+from inside the repo works today.
 
 ## Regenerating
 
@@ -92,10 +99,10 @@ the zipped XCFramework and its checksum. In-repo path consumption works today.
 bindings/swift/scripts/generate.sh
 ```
 
-Runs the **in-crate** `uniffi-bindgen-swift` (pinned to `uniffi = "=0.31.0"`) and
-writes `Sources/BrookMd/brook_md_ffi.swift`. Commit the diff; CI regenerates and
-`git diff --exit-code`s it as a drift check.
+This runs the in-crate `uniffi-bindgen-swift` (pinned to `uniffi = "=0.31.0"`) and
+writes `Sources/BrookMd/brook_md_ffi.swift`. Commit the diff. As a drift check, CI
+regenerates the file and runs `git diff --exit-code` on it.
 
-> Bindings are read from the release **staticlib** (`.a`), not the `.so`/`.dylib`:
-> the release dynamic library is `strip = true`, which removes the uniffi
-> metadata symbols the bindgen needs. The `.a` retains them.
+> Bindings are read from the release staticlib (`.a`), not the `.so`/`.dylib`. The
+> release dynamic library is `strip = true`, which removes the uniffi metadata
+> symbols the bindgen needs. The `.a` retains them.

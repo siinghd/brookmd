@@ -1,19 +1,19 @@
 # brookmd — recipes
 
-Copy-pasteable solutions to the things people actually build. Every map,
-function and array below belongs at **module scope**: a fresh identity each
-render busts the per-block memo and re-renders the whole document per patch.
+Code to copy for common tasks. Every map, function and array below belongs at
+**module scope**: a fresh identity each render busts the per-block memo and
+re-renders the whole document per patch.
 
 Typechecked files: [../assets/examples/](../assets/examples/tsconfig.json). Whole apps:
 [examples/](https://github.com/siinghd/brookmd/tree/main/examples) in the repository.
 
-**Since 0.31.0** marks what needs that release or later.
+**Since X.Y.Z** marks what needs that release or later.
 
 ---
 
 ## Vercel AI SDK `useChat`
 
-`useChat` gives you a growing **string** per message (joined from
+`useChat` gives you a growing string per message (joined from
 `message.parts`), not a stream. Pass it as `content`.
 
 ```tsx
@@ -51,15 +51,15 @@ export function Chat() {
 }
 ```
 
-Three things that are easy to get wrong:
+Check these three points:
 
-1. **`streaming: false` on finish.** Omitted or `true` leaves the stream OPEN,
+1. **Pass `streaming: false` on finish.** Omitted or `true` leaves the stream open,
    so the last block never commits: a finished fence never highlights and never
-   shows its Copy button. brookmd refuses to infer "done" from an absent flag
-   because that would re-finalize on every token — an O(n²) reparse trap.
-2. **Only the last message can be streaming.** Gate on the message id, or every
+   shows its Copy button. brookmd does not infer "done" from an absent flag,
+   because that would re-finalize on every token, an O(n²) reparse.
+2. **Only the last message can be streaming.** Compare the message id, or every
    older bubble stays open forever.
-3. **`getDefaultPool().warm()`** in the chat shell moves WASM init off the
+3. **Call `getDefaultPool().warm()` in the chat shell.** It moves WASM init off the
    first-token critical path.
 
 Full file: [ai-sdk-chat.tsx](../assets/examples/ai-sdk-chat.tsx).
@@ -100,7 +100,7 @@ textDeltas(response, { format: ({ json }) => (json as { chunk?: string })?.chunk
 
 ## Show text at an even pace
 
-**Since 0.31.0.** Tokens arrive in bursts. In React:
+**Since 0.31.0.** Tokens arrive in bursts. To even them out in React:
 
 ```tsx
 import { useSmoothText } from "brookmd/stream/react";
@@ -108,8 +108,8 @@ import { useSmoothText } from "brookmd/stream/react";
 <BrookMarkdown {...useSmoothText(text, { streaming })} config={chatDefaults} />;
 ```
 
-Elsewhere, `smoothText((text, done) => client.setContent(text, { done }))` and call its
-`update(fullText, { done })` on every change. Pacing is off in hidden tabs and under
+Elsewhere, create `smoothText((text, done) => client.setContent(text, { done }))` and call
+its `update(fullText, { done })` on every change. Pacing is off in hidden tabs and under
 `prefers-reduced-motion`.
 
 ---
@@ -159,7 +159,7 @@ source: a formula that could freeze the page, or that defines a macro with param
 stays raw and goes to `onError`. Put shared macros in `options.macros`. Math in a long list
 appears when the list closes.
 
-For **display math only** you can use a component instead. `props.text` is the LaTeX:
+For display math only, you can use a component instead. `props.text` is the LaTeX:
 
 ```tsx
 const MathBlock = memo((props: BlockComponentProps) => {
@@ -221,18 +221,18 @@ const CodeBlock = memo((props: BlockComponentProps) => {
 ```
 
 `props.meta` carries everything after the language word in the info string
-(e.g. `title="src/main.ts"`), and it appears only once it can no longer change —
-so a filename header never flickers through a half-typed value.
+(e.g. `title="src/main.ts"`). It appears only once it can no longer change, so a
+filename header never flickers through a half-typed value.
 
-Trade-off: replacing the slot forfeits brookmd's incremental streaming
-highlighter. If all you need is a missing language, `registerLanguage` keeps it.
+Replacing the slot forfeits brookmd's incremental streaming highlighter. If all you
+need is a missing language, use `registerLanguage`, which keeps it.
 
 ---
 
 ## Register a language with the built-in highlighter
 
-**Since 0.30.0.** Adds a language *inside* the incremental streaming
-highlighter, so it keeps colouring the open fence as it grows.
+**Since 0.30.0.** `registerLanguage` adds a language to the incremental streaming
+highlighter, so the open fence keeps its colours as it grows.
 
 ```ts
 import { registerLanguage } from "brookmd/highlight";
@@ -255,23 +255,22 @@ registerLanguage(["hcl", "tf"], {
 ```
 
 `names` is one name or an array of aliases, lower-cased. Token classes are the
-`t-*` set the bundled theme already colours — `kw`, `str`, `rx`, `num`, `lt`,
-`com`, `fn`, `ty`, `mac`, `dec`, `attr`, `sel`, `tag`, `var`, `pun`, `txt` —
-plus `ws` (whitespace, emitted raw with no span) and `ident`, the pseudo-class
-whose matches are promoted to `kw` when they appear in the `kw` set. `kw`
-without an `ident` pattern does nothing. A pattern must never match the empty
+`t-*` set the bundled theme already colours: `kw`, `str`, `rx`, `num`, `lt`,
+`com`, `fn`, `ty`, `mac`, `dec`, `attr`, `sel`, `tag`, `var`, `pun`, `txt`. There
+are two more: `ws` (whitespace, emitted raw with no span) and `ident`, a
+pseudo-class whose matches are promoted to `kw` when they appear in the `kw` set.
+`kw` without an `ident` pattern does nothing. A pattern must never match the empty
 string (registration throws).
 
 It throws a `TypeError` (naming the offending pattern index) for a non-sticky
-regex or an unknown token class. Registering an existing name **replaces** its
-table — including a built-in one, which is how you retune `yaml` or `json`
-rather than living with the shipped taste.
+regex or an unknown token class. Registering an existing name replaces its table,
+including a built-in one. Use that to retune `yaml` or `json`.
 
-Caveat: while the block is still streaming, a registered language is
-re-tokenized from the top on each patch instead of growing a frozen prefix (the
-frozen-prefix rule needs to know which forms can run past a newline, and a
-caller-supplied table does not say). The size cap bounds that work, and nothing
-about the settled markup differs.
+While the block is still streaming, a registered language is re-tokenized from the
+top on each patch. Built-in languages grow a frozen prefix instead, but that needs to
+know which forms can run past a newline, and a caller-supplied table does not say
+unless it sets `lineSafe: true` (**since 0.31.0**). The size cap bounds the work, and the
+settled markup is the same.
 
 Built in as of 0.30.0: js/javascript/jsx, ts/tsx/typescript, rust/rs,
 py/python, go, bash/sh/shell, json, sql, html/xml, css, java, c, cpp/c++,
@@ -314,9 +313,9 @@ const ENHANCERS = [codeToolbar({ wrap: true, maxHeight: 400, lineNumbers: true, 
 ## A table component from `blockData`
 
 With `blockData: true` a `Table` block's `props.table` is
-`{ headers, rows, aligns }` where every cell is `{ text, html }` — `text` is
-inline-stripped plaintext for sort/filter/CSV/chart, `html` is the display
-markup. No HTML re-parse, no AST walk.
+`{ headers, rows, aligns }`, where every cell is `{ text, html }`. `text` is
+inline-stripped plaintext for sort/filter/CSV/chart. `html` is the display markup.
+You do not re-parse HTML or walk an AST.
 
 ```tsx
 import { toCsv } from "brookmd/enhance";
@@ -356,8 +355,8 @@ every streaming patch.
 ## Interactive task checkboxes
 
 GFM task-list checkboxes are emitted `disabled` (byte-exact GFM). Override the
-`input` **tag** to make them live. That is the element contract — attributes and
-`children`, **no `block` prop** — so map back to the source via the block you
+`input` tag to make them live. That is the element contract (attributes and
+`children`, **no `block` prop**), so map back to the source via the block you
 render it in, using `block.start` / `block.end`. React gets the tick as
 `defaultChecked`, not `checked`.
 
@@ -373,8 +372,8 @@ const COMPONENTS: Components = {
 The props include `disabled`: an override that spreads them needs `disabled={false}`
 after the spread.
 
-With `a11y: true` the core wraps the checkbox and its text in a `<label>`, which
-is what you want for screen readers.
+For screen readers, set `a11y: true`: the core then wraps the checkbox and its text
+in a `<label>`.
 
 ---
 
@@ -402,9 +401,9 @@ const URL_TRANSFORM: UrlTransform = (url, ctx) =>
     : url;
 ```
 
-`urlTransform` works standalone — it does not need a `components` map. The core
-emits `<img src alt [title]>` and nothing else, so `loading`/`decoding`/sizing
-are yours to add.
+`urlTransform` does not need a `components` map. The core emits
+`<img src alt [title]>` and nothing else, so add `loading`/`decoding`/sizing
+yourself.
 
 ---
 
@@ -428,15 +427,15 @@ root's a11y attributes must match on both sides or React reports a hydration
 mismatch.
 
 Focus management (restoring focus after a stream replaces content, "skip to end
-of message") belongs to your app shell — brookmd does not move focus.
+of message") belongs to your app shell. brookmd does not move focus.
 
 ---
 
 ## Persist and reopen a thread instantly
 
-Re-feeding a long thread through the parser on reopen is O(source) and blocks
-the first paint. Persist the rendered snapshot instead: restoring it is pure
-JSON — **no worker, no WASM, no parse**.
+Persist the rendered snapshot. Restoring it is pure JSON: no worker, no WASM, no
+parse. Re-feeding a long thread through the parser on reopen is O(source) and blocks
+the first paint.
 
 ```ts
 import { BrookClient, sourceFingerprint } from "brookmd/client";
@@ -457,9 +456,9 @@ if (snap.sourceHash === sourceFingerprint(sourceText)) {
 - A `done: false` snapshot needs `{ source }` to resume; the first
   `append`/`finalize` transparently restarts the parser from it.
 - `getPersistable()` throws if you constructed the client with
-  `recovery: false` and fed it manual `append`s — pass the source explicitly.
-- `sourceHash` is a staleness check (FNV-1a), deliberately not a security
-  primitive.
+  `recovery: false` and fed it manual `append`s. In that case pass the source
+  explicitly.
+- `sourceHash` is a staleness check (FNV-1a), not a security primitive.
 
 ---
 
@@ -490,7 +489,7 @@ Per-block render churn:
 A committed block that keeps re-rendering means an unstable prop identity
 (`components` / `decorators` / `urlTransform` / `sanitize` / `onBlockError`).
 
-Note that `wasmMemoryBytes` and worker-level counters are shared across the
+`wasmMemoryBytes` and worker-level counters are shared across the
 streams multiplexed onto one worker, so don't sum them across clients.
 
 ---
@@ -501,10 +500,11 @@ streams multiplexed onto one worker, so don't sum them across clients.
 const entries = client.outline();  // [{ level, text, id }, …] — id is the block id
 ```
 
-`text` is plaintext with tags stripped and entities decoded; `id` is the stable
-block id, usable as a scroll target and a React key. With `blockData: true` a
-`Heading` block also carries `{ level, text, id }` where `id` is a GitHub-style
-anchor slug — note `kind.data` for headings is a **union**: an object with
-`blockData` on, a bare `number` (the level) with it off.
+`text` is plaintext with tags stripped and entities decoded. `id` is the stable
+block id, usable as a scroll target and a React key.
+
+With `blockData: true` a `Heading` block also carries `{ level, text, id }`. That
+`id` is a GitHub-style anchor slug. `kind.data` for headings is a union: an object
+with `blockData` on, a bare `number` (the level) with it off.
 
 `client.toPlaintext()` gives the whole document as plain text.

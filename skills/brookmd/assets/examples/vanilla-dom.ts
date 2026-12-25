@@ -46,7 +46,8 @@ export async function renderChat(container: HTMLElement, url: string): Promise<M
   const client = new BrookClient({
     config: chatDefaults,
     // Default true: one transparent re-feed if the worker dies (e.g. a stale
-    // hashed worker URL after a deploy). A second death is terminal.
+    // hashed worker URL after a deploy). A second death before new
+    // text arrives is terminal.
     recovery: true,
     onError: (err) => {
       if (err.fatal) container.classList.add("brook-dead");

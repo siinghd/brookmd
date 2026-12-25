@@ -1,10 +1,15 @@
 # brookmd-react-native
 
-Streaming markdown for React Native. The parser is [brookmd](https://github.com/siinghd/brookmd)'s Rust core, compiled to a native library and reached over JSI (uniffi / [uniffi-bindgen-react-native](https://jhugman.github.io/uniffi-bindgen-react-native/)) — no bridge round-trips, no WebView. Markdown is parsed incrementally as tokens arrive and rendered with real React Native primitives (`Text`, `View`, `ScrollView`, …).
+Streaming markdown for React Native. It parses markdown incrementally as tokens arrive and renders it with React Native primitives (`Text`, `View`, `ScrollView`, …).
 
-> **Status: pre-release (0.1.7).** The JavaScript layer — the streaming shim, the client, and the renderer — is covered by host tests that drive the real parser. The native layer is validated **app-level end-to-end in CI** ([`.github/workflows/rn-e2e.yml`](../../.github/workflows/rn-e2e.yml), green on both platforms): a real RN 0.86 app ([`examples/rn-e2e`](../../examples/rn-e2e)) consumes this package, runs codegen in a real Gradle/CocoaPods release build, links the CMake/JSI module against the Rust library, and streams the wire goldens through the native parser on an x86_64 Android emulator (KVM) and an iOS simulator — asserting byte-identical output. See [End-to-end validation](#end-to-end-validation). What CI cannot cover: behavior on physical devices. Pre-1.0, APIs may still move.
+The parser is [brookmd](https://github.com/siinghd/brookmd)'s Rust core, compiled to a native library. JavaScript reaches it over JSI (uniffi / [uniffi-bindgen-react-native](https://jhugman.github.io/uniffi-bindgen-react-native/)), with no bridge round-trips and no WebView.
 
-New architecture only: React Native **≥ 0.76** with the new architecture (TurboModules) enabled.
+> **Status: pre-release (0.1.x).** Before 1.0, APIs may still change. CI cannot cover behavior on physical devices.
+>
+> - Host tests that drive the real parser cover the JavaScript layer: the streaming shim, the client and the renderer.
+> - CI validates the native layer end to end at app level, and is green on both platforms ([`.github/workflows/rn-e2e.yml`](../../.github/workflows/rn-e2e.yml)). A real RN 0.86 app ([`examples/rn-e2e`](../../examples/rn-e2e)) consumes this package, runs codegen in a real Gradle/CocoaPods release build, and links the CMake/JSI module against the Rust library. It then streams the wire goldens through the native parser on an x86_64 Android emulator (KVM) and an iOS simulator, and asserts byte-identical output. See [End-to-end validation](#end-to-end-validation).
+
+New architecture only: you need React Native **≥ 0.76** with the new architecture (TurboModules) enabled.
 
 ## Install
 
@@ -14,13 +19,15 @@ npm install brookmd-react-native
 cd ios && pod install
 ```
 
-Two [uniffi-bindgen-react-native](https://jhugman.github.io/uniffi-bindgen-react-native/) packages are involved: `@ubjs/core` (the JS runtime the generated bindings import) ships as a regular dependency of this package, and `uniffi-bindgen-react-native` itself (the C++ headers the native build compiles against) is a peer dependency your app must install, version-matched:
+Your app must also install `uniffi-bindgen-react-native`, version-matched. It is a peer dependency that holds the C++ headers the native build compiles against:
 
 ```sh
 npm install uniffi-bindgen-react-native@0.31.0-3
 ```
 
-No Babel or Metro configuration is required beyond React Native's defaults — this is exactly the setup the CI end-to-end app builds with.
+The other [uniffi-bindgen-react-native](https://jhugman.github.io/uniffi-bindgen-react-native/) package, `@ubjs/core`, is the JS runtime the generated bindings import. It is a regular dependency of this package, so it installs automatically.
+
+You need no Babel or Metro configuration beyond React Native's defaults. The CI end-to-end app builds with exactly this setup.
 
 ## Quick start
 
@@ -33,14 +40,14 @@ export function Message({ text }: { text: string }) {
 }
 ```
 
-`<BrookMarkdown>` is light/dark aware (via `useColorScheme`) and renders every block through the built-in component map. Nothing is ever injected as raw HTML.
+`<BrookMarkdown>` follows light/dark mode (via `useColorScheme`) and renders every block through the built-in component map. Nothing is ever injected as raw HTML.
 
 ## Streaming from an LLM
 
-Drive a caller-owned client and feed it deltas as they land:
+Create the client yourself and feed it deltas as they arrive:
 
 ```tsx
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { BrookMarkdown, createBrookClient } from "brookmd-react-native";
 
 function Chat({ stream }: { stream: AsyncIterable<string> }) {
@@ -62,7 +69,7 @@ function Chat({ stream }: { stream: AsyncIterable<string> }) {
 
 ## Configuration
 
-Pass `config` (to `<BrookMarkdown>` when it owns the client, or to `createBrookClient`). Omitted fields use the library defaults.
+Pass `config` to `<BrookMarkdown>` when it owns the client, or to `createBrookClient`. Omitted fields use the library defaults.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -89,7 +96,7 @@ Options marked "since 0.32.0" (a `brookmd` version) need `brookmd-react-native` 
 
 After you upgrade this package, rebuild the app. Do not ship the new version as a JS-only (over-the-air) update: the JS and the native library must come from the same version. JS from 0.1.11 on an older native build (or the reverse) throws when it creates a parser, even when you set no options.
 
-`<BrookMarkdown>` defaults `blockData` to `true` — RN renderers commonly build UI from the structured channel.
+`<BrookMarkdown>` defaults `blockData` to `true` because RN renderers commonly build UI from the structured channel.
 
 ## Theming & overrides
 
@@ -106,7 +113,7 @@ After you upgrade this package, rebuild the app. Do not ship the new version as 
 ```
 
 - `theme` is a shallow merge over the resolved light/dark base (see `resolveTheme` / the `Theme` type).
-- `components` keys are lowercase HTML tags (`a`, `code`, `table`, …) or capitalized block-kind / component-tag names; values are RN components. They merge over the built-ins.
+- `components` keys are lowercase HTML tags (`a`, `code`, `table`, …) or capitalized block-kind / component-tag names. Values are RN components. They merge over the built-ins.
 - For a fully custom primitive set, build the map yourself with `createComponents(primitives, theme)` and pass it as `components`, or bind a fresh component with `makeBrookMarkdown({ primitives, useColorScheme })`.
 
 ## How it works
@@ -124,15 +131,15 @@ BrookClient ──▶ createNativePool ──▶ NativeWorker (in-process)
                                    block store ──▶ <BrookMarkdown> ──▶ htmlToReact ──▶ RN primitives
 ```
 
-The browser build runs each stream's parser in a Web Worker; React Native has no Worker, so `NativeWorker` wraps brookmd's `WorkerCore` (its message/readiness state machine) as a synchronous in-process transport. The `append`/`finalize` calls return the exact JSON wire strings documented in [`crates/brookmd-core/WIRE.md`](../../crates/brookmd-core/WIRE.md) — byte-identical to the WASM boundary — so a native binding decodes the same bytes the JavaScript renderer does.
+The browser build runs each stream's parser in a Web Worker. React Native has no Worker, so `NativeWorker` wraps brookmd's `WorkerCore` (its message/readiness state machine) as a synchronous in-process transport. The `append`/`finalize` calls return the exact JSON wire strings documented in [`crates/brookmd-core/WIRE.md`](../../crates/brookmd-core/WIRE.md). They are byte-identical to the WASM boundary, so a native binding decodes the same bytes the JavaScript renderer does.
 
-The session enables the contract-v1.2.0 **wire delta mode** (WIRE.md §11): a block that keeps growing crosses the JSI boundary as a verified `{keep, append}` splice instead of a full re-send, so total emitted bytes stay O(n) even for one giant streaming list or code fence. brookmd's shared client reconstructs full blocks before anything renders — invisible to your code. Raw `BrookSession` consumers keep byte-identical v1 wire unless they opt in via `BrookConfig`.
+The session enables the contract-v1.2.0 wire delta mode (WIRE.md §11). A block that keeps growing crosses the JSI boundary as a verified `{keep, append}` splice instead of a full re-send, so total emitted bytes stay O(n) even for one giant streaming list or code fence. brookmd's shared client reconstructs full blocks before anything renders, so your code never sees the splices. Raw `BrookSession` consumers keep byte-identical v1 wire unless they opt in via `BrookConfig`.
 
-The renderer is dependency-injected: `createComponents(primitives, theme)` maps every HTML tag the core emits onto an RN primitive, respecting RN's nesting rules (text-bearing tags → `Text`, structural tags → `View`/`ScrollView`, inter-tag whitespace dropped). No tag ever falls through to a raw HTML string.
+The renderer is dependency-injected: `createComponents(primitives, theme)` maps every HTML tag the core emits onto an RN primitive. It respects RN's nesting rules: text-bearing tags become `Text`, structural tags become `View`/`ScrollView`, and inter-tag whitespace is dropped. No tag ever falls through to a raw HTML string.
 
 ## Build from source (native layer)
 
-The bindings under `src/generated` + `cpp/generated` are produced by ubrn from `crates/brookmd-ffi`:
+ubrn generates the bindings under `src/generated` + `cpp/generated` from `crates/brookmd-ffi`:
 
 ```sh
 # Regenerate the TS + C++ bindings (from the built host library):
@@ -144,15 +151,21 @@ npm run build:android   # → android/src/main/jniLibs/<abi>/libbrook_md_ffi.so 
 npm run build:ios       # → ios/BrookMdFfi.xcframework                          (needs macOS + Xcode)
 ```
 
-`scripts/build-android.sh` builds `arm64-v8a`, `armeabi-v7a`, and `x86_64` with cargo-ndk (NDK r28+ for 16 KB page-size support). `scripts/build-ios.sh` builds the device slice plus both simulator arches, lipos the simulator slices, and assembles the XCFramework. Both fail early with an actionable message when the required toolchain is absent.
+`scripts/build-android.sh` builds `arm64-v8a`, `armeabi-v7a`, and `x86_64` with cargo-ndk (NDK r28+ for 16 KB page-size support). `scripts/build-ios.sh` builds the device slice plus both simulator arches, lipos the simulator slices, and assembles the XCFramework. If the required toolchain is absent, both fail early with a message that says what to do.
 
 ## End-to-end validation
 
-[`examples/rn-e2e`](../../examples/rn-e2e) is a minimal RN 0.86 app fixture that consumes this package (and its `brookmd` dependency) as `file:` deps — the realistic consumer path. On mount it streams the wire-golden chunks through the on-device `BrookSession` and asserts every patch is byte-identical to the Rust core's goldens (`examples/rn-e2e/golden.ts`, copied from `crates/brookmd-ffi/tests/wire_golden.rs`), then renders the same content through `<BrookMarkdown>`. On success (or failure) it reports the verdict over an HTTP beacon to the CI host — a deterministic gate that doesn't depend on log capture. `.github/workflows/rn-e2e.yml` runs it as a **must-pass release build on both platforms**: an x86_64 Android emulator (KVM) and an iOS simulator.
+[`examples/rn-e2e`](../../examples/rn-e2e) is a minimal RN 0.86 app fixture. It consumes this package (and its `brookmd` dependency) as `file:` deps, which is the realistic consumer path.
 
-The fixture installs the ubrn runtime the generated bindings import directly (`@ubjs/core@0.31.0-3`, pinned to the `uniffi-bindgen-react-native` version) — the same resolution a registry consumer gets from this package's dependency on it. Its `metro.config.js` wires the monorepo `file:` deps (watchFolders, `nodeModulesPaths`, and a forced single copy of `react`/`react-native`); none of that is needed outside the monorepo.
+1. On mount, the app streams the wire-golden chunks through the on-device `BrookSession`. It asserts that every patch is byte-identical to the Rust core's goldens (`examples/rn-e2e/golden.ts`, copied from `crates/brookmd-ffi/tests/wire_golden.rs`).
+2. It renders the same content through `<BrookMarkdown>`.
+3. It reports success or failure to the CI host over an HTTP beacon, so the result is deterministic and does not depend on log capture.
 
-Run it locally (JS resolution — the highest-value off-device check; no Android SDK / Xcode needed):
+`.github/workflows/rn-e2e.yml` runs it as a **must-pass release build on both platforms**: an x86_64 Android emulator (KVM) and an iOS simulator.
+
+The fixture directly installs the ubrn runtime that the generated bindings import (`@ubjs/core@0.31.0-3`, pinned to the `uniffi-bindgen-react-native` version). A registry consumer gets the same resolution from this package's dependency on it. The fixture's `metro.config.js` wires the monorepo `file:` deps (watchFolders, `nodeModulesPaths`, and a forced single copy of `react`/`react-native`). You need none of that outside the monorepo.
+
+To check JS resolution locally, run the commands below. This is the most useful check without a device, and it needs no Android SDK / Xcode:
 
 ```sh
 # from the repo root: build brookmd's dist (the RN package imports brookmd/*)
@@ -164,15 +177,15 @@ npx tsc --noEmit
 npx react-native bundle --platform android --dev false --entry-file index.js --bundle-output /tmp/brook-e2e.bundle
 ```
 
-A full device run needs the platform toolchains (NDK/emulator or Xcode/simulator); `rn-e2e.yml` is the reference. Build the native library into the package first (`npm run build:android` / `npm run build:ios` in `packages/brookmd-react-native`), then `npm run android` / `npm run ios` from `examples/rn-e2e`.
+A full device run needs the platform toolchains (NDK/emulator or Xcode/simulator); `rn-e2e.yml` is the reference. Build the native library into the package first (`npm run build:android` / `npm run build:ios` in `packages/brookmd-react-native`), then run `npm run android` / `npm run ios` from `examples/rn-e2e`.
 
 ## Public API
 
-- `BrookMarkdown` — the RN component (`content` / `client` / `config` / `components` / `theme` / `colorScheme` / `blockData`).
-- `useBrookMarkdown(client)` — subscribe to a client, get its block list.
-- `createBrookClient(options)` — a `BrookClient` backed by the native parser.
-- `createNativePool({ makeParser? })` / `getDefaultNativePool()` — the native `BrookPool`.
-- `createComponents(primitives, theme)` / `makeBrookMarkdown(deps)` — build a custom renderer.
+- `BrookMarkdown`: the RN component (`content` / `client` / `config` / `components` / `theme` / `colorScheme` / `blockData`).
+- `useBrookMarkdown(client)`: subscribes to a client and returns its block list.
+- `createBrookClient(options)`: returns a `BrookClient` backed by the native parser.
+- `createNativePool({ makeParser? })` / `getDefaultNativePool()`: the native `BrookPool`.
+- `createComponents(primitives, theme)` / `makeBrookMarkdown(deps)`: build a custom renderer.
 - `resolveTheme(scheme, override?)` and the `Theme` type.
 - Re-exports from brookmd: `BrookClient`, `BrookPool`, `htmlToReact`, `safeUrl`, and the `Block` / `Patch` / `ParserConfig` / `Components` types.
 

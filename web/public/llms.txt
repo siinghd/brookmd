@@ -5,8 +5,8 @@
 > closes unfinished constructs speculatively mid-stream, and keeps block
 > identities stable so unchanged blocks never re-reconcile. 100% CommonMark 0.31
 > and GFM, byte-exact (652/652 and 24/24). Zero runtime dependencies. In the browser
-> the parser runs in a pooled Web Worker per stream, so many concurrent LLM
-> streams render without blocking the UI thread.
+> the parser runs in a small pool of Web Workers that concurrent streams share, so many
+> LLM streams render without blocking the UI thread.
 
 Install with `npm i brookmd`. It includes renderers for React, Vue 3, Svelte 4/5,
 Solid, a `<brook-markdown>` Web Component and vanilla DOM, and a worker-free

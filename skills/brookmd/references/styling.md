@@ -1,24 +1,23 @@
 # brookmd — styling
 
-brookmd emits semantic HTML under a `.brook-md` root and **ships no CSS by
-default**. Either bring your own design system, or opt into the bundled theme:
+brookmd emits semantic HTML under a `.brook-md` root and applies no CSS by
+default. Either bring your own design system, or opt into the bundled theme:
 
 ```ts
 import "brookmd/styles.css";
 ```
 
-The theme is scoped to `.brook-md`, zero-runtime, and **does not change the
-rendered HTML** — skip the import and nothing is styled (including the built-in
-highlighter's colours: without CSS, highlighted code renders uncoloured).
+The theme is scoped to `.brook-md`, has no runtime, and does not change the
+rendered HTML. If you skip the import, nothing is styled. That includes the
+built-in highlighter's colours: without CSS, highlighted code renders uncoloured.
 
-Entries labelled **since 0.30.0** are new in that release.
+Entries labelled **since X.Y.Z** need that release or later.
 
 ---
 
 ## 1. CSS variables
 
-Re-theme by overriding a handful of custom properties rather than rewriting
-selectors:
+Re-theme by overriding custom properties; you do not need to rewrite selectors:
 
 ```css
 .brook-md {
@@ -33,7 +32,7 @@ selectors:
 | Surfaces / text | `--brook-fg`, `--brook-fg-muted`, `--brook-fg-faint`, `--brook-border`, `--brook-bg-code`, `--brook-bg-inline`, `--brook-bg-quote`, `--brook-accent` |
 | Alerts | `--brook-alert-note`, `--brook-alert-tip`, `--brook-alert-important`, `--brook-alert-warning`, `--brook-alert-caution` |
 | Syntax tokens | `--brook-t-kw`, `--brook-t-str`, `--brook-t-num`, `--brook-t-com`, `--brook-t-fn`, `--brook-t-ty`, `--brook-t-mac`, `--brook-t-attr`, `--brook-t-tag`, `--brook-t-var`, `--brook-t-pun` |
-| Motion | `--brook-caret` (colour), `--brook-caret-anim`, `--brook-pill-anim` — both animations are set to `none` under `prefers-reduced-motion: reduce` |
+| Motion | `--brook-caret` (colour), `--brook-caret-anim`, `--brook-pill-anim`; both animations are set to `none` under `prefers-reduced-motion: reduce` |
 | Sizing | `--brook-radius`, `--brook-gap` |
 
 **Dark mode** is automatic via `prefers-color-scheme`. An ancestor's theme wins
@@ -53,9 +52,9 @@ app's styles. To get markers in an override's `children`, wrap them in
 
 ## 2. The block-state class contract
 
-These classes are a **stable, documented styling contract** (**since 0.30.0** —
-they were emitted before, but undocumented). React, the DOM renderer, and the
-static server renderer all emit the same names.
+These classes are a stable, documented styling contract (**since 0.30.0**; they
+were emitted before, but undocumented). React, the DOM renderer, and the static
+server renderer all emit the same names.
 
 | Class | Where | Meaning |
 |---|---|---|
@@ -63,7 +62,7 @@ static server renderer all emit the same names.
 | `brook-block` | per-block wrapper | every block on the generic path |
 | `brook-block-<kind>` | per-block wrapper | lowercased kind: `brook-block-paragraph`, `-heading`, `-codeblock`, `-mathblock`, `-mermaid`, `-list`, `-blockquote`, `-alert`, `-table`, `-rule`, `-html`, `-component` |
 | `brook-open` | per-block wrapper | the block is still streaming; its HTML may still change |
-| `brook-speculative` | per-block wrapper | closed speculatively, may yet be revised |
+| `brook-speculative` | per-block wrapper | a later chunk may still revise the block; the parser sets it together with `brook-open` |
 | `brook-streaming` | code / math / mermaid slot | that renderer's own "still open" marker |
 | `brook-deferred` | root | present while `deferTail` is deferring |
 | `brook-bottom-anchor` | sentinel `<div>` | emitted by `stickToBottom` (`scroll-snap-align: end`) |
@@ -83,9 +82,9 @@ one), `code[data-brook-lines]` for line numbers, which only the theme draws, and
 `dialog.brook-link-dialog` for `confirmLinks`. The dialog is a child of `<body>`, not of
 `.brook-md`; the `--brook-*` colors of the message are copied onto it.
 
-An anchor with no `href` gets no default link styling, so without a rule the
-link "pops" blue only when the URL completes. The bundled theme already styles
-it; if you bring your own CSS, copy:
+An anchor with no `href` gets no default link styling, so without a rule the link
+turns blue only when the URL completes. The bundled theme already styles it. If you
+bring your own CSS, copy:
 
 ```css
 .brook-md a[data-brook-pending] {
@@ -116,14 +115,14 @@ div.brook-code-block[.brook-streaming]
 `-body` and `brook-mermaid-block` / `-header` / `-lang` / `-body`, both reusing
 `brook-code-streaming-pill` while open.
 
-**Since 0.30.0 `brookmd/styles.css` styles all of this chrome.** Before that the
-theme left it unstyled, so `import "brookmd/styles.css"` produced a themed
-document with a raw button stack above every fence. If you are on an older
-version, or you skip the theme, style those classes yourself.
+Since 0.30.0 `brookmd/styles.css` styles all of this chrome. Before that,
+`import "brookmd/styles.css"` produced a themed document with a raw button stack
+above every fence. If you are on an older version, or you skip the theme, style
+those classes yourself.
 
 The code body is keyboard-scrollable and labelled (`tabIndex={0}`,
 `role="region"`, `aria-label="<lang> code"`), and the copy button carries
-`aria-label` + `aria-live="polite"` — preserve those if you replace the slot.
+`aria-label` + `aria-live="polite"`. Preserve those if you replace the slot.
 
 ---
 
@@ -140,25 +139,24 @@ caret at the end of the open (streaming) block:
 mountBrookMarkdown(client, el, { className: "brook-caret" });
 ```
 
-It is opt-in so default output is unchanged, and it is pure CSS keyed off
-`brook-open` — no JS, no extra DOM, nothing on the streaming path. The selectors
-are anchored so exactly one element in an open block can match: the trailing
-paragraph or heading, the deepest last list item, the last cell of a streaming
-table, the tail of a blockquote.
+It is opt-in so default output is unchanged. It is pure CSS keyed off `brook-open`:
+no JS, no extra DOM, nothing on the streaming path. The selectors are anchored so
+exactly one element in an open block can match: the trailing paragraph or heading,
+the deepest last list item, the last cell of a streaming table, or the tail of a
+blockquote.
 
-- **Retint** with `--brook-caret` (default `currentColor`).
-- **Retime** with `--brook-caret-anim`; `prefers-reduced-motion: reduce` sets it
-  (and the "streaming" pill's pulse) to `none`.
-- **Switch it off wholesale** with
-  `.brook-md.brook-caret ::after { content: none }`.
-- It is deliberately **not** drawn inside code / math / mermaid fences — those
-  show the "streaming" pill instead.
+- Change its colour with `--brook-caret` (default `currentColor`).
+- Change its timing with `--brook-caret-anim`. `prefers-reduced-motion: reduce` sets
+  it (and the "streaming" pill's pulse) to `none`.
+- Switch it off entirely with `.brook-md.brook-caret ::after { content: none }`.
+- It is not drawn inside code / math / mermaid fences. Those show the "streaming"
+  pill instead.
 
 ---
 
 ## 5. Tailwind and design systems
 
-Two mechanisms, both of which also apply to the **open/streaming** block:
+There are two mechanisms. Both also apply to the open/streaming block:
 
 **Root class.** `className` is appended to `brook-md`, which is always kept:
 
@@ -167,7 +165,7 @@ Two mechanisms, both of which also apply to the **open/streaming** block:
 ```
 
 **Element-path `components`.** Lowercase tag keys receive the element's
-attributes and `children` — no `block` prop. Hoist the map:
+attributes and `children`, with no `block` prop. Hoist the map:
 
 ```tsx
 const COMPONENTS: Components = {
@@ -186,20 +184,20 @@ const COMPONENTS: Components = {
 ```
 
 `class` is renamed to `className` on the React path, so `{...p}` spreads cleanly.
-The DOM renderer has no tag-level path — use a block-kind override there and
-rewrite the `html` it is handed.
+The DOM renderer has no tag-level path. Use a block-kind override there and rewrite
+the `html` it is handed.
 
 > **`@tailwindcss/typography` users: skip `brookmd/styles.css`.** `.brook-md` is
-> a plain `<div>`, so `class="prose brook-md"` works — but the theme's
-> `.brook-md > * { margin: 0 0 var(--brook-gap) }` reset fights `prose`'s own
+> a plain `<div>`, so `class="prose brook-md"` works. But the theme's
+> `.brook-md > * { margin: 0 0 var(--brook-gap) }` reset conflicts with `prose`'s own
 > vertical rhythm. Import the theme or use `prose`, not both. If you skip the
-> theme you must supply the highlighter token colours yourself (see §6).
+> theme, you must supply the highlighter token colours yourself (see §6).
 
-**The identity footgun.** A fresh `components` / `decorators` / `urlTransform` /
+**Keep object identities stable.** A fresh `components` / `decorators` / `urlTransform` /
 `sanitize` object on each render busts the per-block memo, so every committed
 block re-renders on every patch. Define them at module scope, or `useMemo` with
-a stable dependency list. (`onLinkClick` is the exception — it is delegated, so
-a fresh closure costs nothing.)
+a stable dependency list. (`onLinkClick` is the exception: it is delegated, so a
+fresh closure costs nothing.)
 
 ---
 
@@ -217,5 +215,5 @@ them from the `--brook-t-*` variables; without any CSS, code renders uncoloured.
 A language table may also use the pseudo-class `ident`, whose matches are
 promoted to `kw` when the word is in that language's keyword set.
 
-These are also the token classes `registerLanguage` definitions emit — see
+`registerLanguage` definitions emit the same token classes. See
 [recipes.md](recipes.md#register-a-language-with-the-built-in-highlighter).

@@ -13,10 +13,10 @@ Covered releases: **npm `brookmd` 0.31.0** and **crate `brookmd-core` 0.28.0**.
 
 The contract version tracks the *wire shape*, not the library version, and changes
 independently of it. A library release that leaves every shape below
-byte-identical keeps the wire version unchanged. See [Stability policy](#stability-policy) for what a version bump means.
+byte-identical keeps the wire version unchanged. See [Stability policy](#9-stability-policy) for what a version bump means.
 
-All line references in this document point at the source as of the commit that
-introduced it (crate version 0.20.3).
+Source references name a file and a symbol, so they stay valid when lines move.
+Unless another package is named, paths are relative to `crates/brookmd-core`.
 
 ---
 
@@ -28,9 +28,9 @@ consumer parses it once (`JSON.parse`, or any JSON decoder):
 
 | Method | Returns (parsed) | Source |
 | --- | --- | --- |
-| `append(chunk: string)` | a `Patch` object | `src/lib.rs:132-136` |
-| `finalize()` | a `Patch` object | `src/lib.rs:139-143` |
-| `allBlocks()` | a `Block[]` array | `src/lib.rs:155-159` |
+| `append(chunk: string)` | a `Patch` object | `BrookParser::append` in `src/lib.rs` |
+| `finalize()` | a `Patch` object | `BrookParser::finalize` in `src/lib.rs` |
+| `allBlocks()` | a `Block[]` array | `BrookParser::all_blocks` in `src/lib.rs` |
 
 All three serialize through `serde_json::to_string`. The live boundary has no
 binary or `serde_wasm_bindgen` object path. Field order in every
@@ -48,7 +48,7 @@ thin wrapper over it.
 
 `append` and `finalize` both return a `Patch`. Its serialized shape is defined by
 `wire::WirePatch` (`src/wire.rs`), which carries the two fields of the internal
-`Patch` (`src/parser.rs:345-348`); native consumers serialize it with
+`Patch` (`src/parser.rs`); native consumers serialize it with
 `wire::patch_to_json`:
 
 ```json
@@ -70,9 +70,11 @@ Both keys are always present; either array may be empty.
   active region** with this array on each patch; it must not attempt to
   diff or merge into the previous `active` array positionally.
 
-At `finalize`, any remaining active blocks are emitted with `open = false` and
-`speculative = false` (`src/parser.rs:1941-1944`, with `finalizing = true`); a
-consumer treats the final patch's `active` blocks as committed.
+At `finalize`, every remaining block is committed: it arrives in `newly_committed`
+with `open = false` and `speculative = false`, and `active` is empty
+(`commit_all` in `src/parser.rs`). The usual rules therefore need no special case
+for the final patch: append `newly_committed`, then replace the active region with
+the empty array.
 
 ### Re-emit floor (complexity)
 
@@ -81,7 +83,7 @@ part of the contract, not an implementation detail. Its cost is
 `O(size-of-active-block)` per `append`. For a single very large block that stays
 open across many chunks (for example one giant fenced code block streamed in
 small pieces), the total emitted bytes are therefore `O(n²/chunk)` in the block's
-final size. This floor is documented at `src/lib.rs:41-45`. Committed blocks do
+final size. This floor is documented on the `perf` module in `src/lib.rs`. Committed blocks do
 not participate in it (they are emitted exactly once). A consumer that needs to
 bound work should key its render on block `id` + `html` identity so unchanged
 committed blocks are never re-rendered.
@@ -96,7 +98,7 @@ against its previous emit, and total emitted bytes become `O(n)`. The default
 ## 3. The `Block` object
 
 Every element of `newly_committed`, `active`, and the `allBlocks()` array is a
-`Block` (`src/blocks.rs:9-26`). All seven fields are always present:
+`Block` (`src/blocks.rs`). All seven fields are always present:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -105,8 +107,8 @@ Every element of `newly_committed`, `active`, and the `allBlocks()` array is a
 | `start` | `usize` | Byte offset of the block's first byte in the source buffer. |
 | `end` | `usize` | Byte offset just past the block's last byte (or buffer end while open). |
 | `html` | `string` | Sanitized rendered HTML for the block, safe to inject via `innerHTML`. |
-| `open` | `bool` | `true` while the block is still being built; `false` once closed. |
-| `speculative` | `bool` | `true` when `open == false` but the close came from speculation; a later chunk may revise the block. |
+| `open` | `bool` | `true` for every block in `active`; `false` once the block is committed. |
+| `speculative` | `bool` | `true` while a later chunk may still revise the block; `false` once it is committed. Every released parser gives it the same value as `open`. |
 
 `start` and `end` are not line boundaries. A block normally starts at the beginning
 of a line, but it can start in the middle of one, when text follows the closer of a
@@ -132,13 +134,14 @@ sub-object uses the exact bytes from §6):
 ```
 
 `html` is always produced through the safe-allowlist serializer and is XSS-safe
-to render as raw HTML (`src/blocks.rs:16-19`). Raw-HTML pass-through is off by
+to render as raw HTML (`Block::html` in `src/blocks.rs`). Raw-HTML pass-through is off by
 default; see the `setUnsafeHtml` / `setHtmlSanitize` / `setBlockHtml`
 configuration in `src/lib.rs`.
 
-`html` carries **no trailing newline**: the line terminator that follows a
-top-level block belongs to the document, not to the block. To concatenate blocks
-into one document string, follow the rule in §12.
+`html` carries **no trailing newline**, with one exception: an `Html` block that is
+passed through or sanitized as raw HTML ends with `\n` (§12). For every other block,
+the line terminator that follows it belongs to the document, not to the block. To
+concatenate blocks into one document string, follow the rule in §12.
 
 ---
 
@@ -146,9 +149,9 @@ into one document string, follow the rule in §12.
 
 `id` is a `u64` that is **stable and monotonic for the lifetime of one parser
 instance**. Once a block is assigned id *N*, no later re-parse renumbers it
-(`src/blocks.rs:5-7`).
+(`Block` in `src/blocks.rs`).
 
-Assignment rule (`src/parser.rs:1921-1932`): when the parser produces a block, it
+Assignment rule (the `next_id` loop in `src/parser.rs`): when the parser produces a block, it
 reuses the id of a prior **active** block if and only if that prior block has the
 same `start` offset **and** the same `kind` tag (§6). Otherwise it allocates the
 next id from a monotonic counter (`next_id += 1`).
@@ -174,13 +177,15 @@ JavaScript client does this).
 
 A block's lifecycle across patches:
 
-1. It first appears in `active` with `open = true`, `speculative = false` while it
-   is the growing tail.
-2. It may be emitted (in `active`) with `open = false`, `speculative = true` when
-   the parser has speculatively closed it but a later chunk could still revise it.
-3. It moves to `newly_committed` with `open = false`, `speculative = false` when it
-   becomes permanent (`src/parser.rs:1934-1940`). After this it is never emitted
-   again.
+1. While it can still change, it is emitted in `active` with `open = true` and
+   `speculative = true`. This includes a block whose closer has already arrived, such
+   as a code fence after its closing line, until the parser commits it.
+2. It moves to `newly_committed` with `open = false`, `speculative = false` when it
+   becomes permanent. After this it is never emitted again.
+
+A block can skip step 1: one that is complete within a single `append` may appear
+only in `newly_committed`. No released parser emits the two flags with different
+values, so `open` alone tells a consumer whether a block is final.
 
 `newly_committed` entries are immutable. `active` entries are provisional and are
 fully replaced on each patch.
@@ -190,7 +195,7 @@ fully replaced on each patch.
 ## 6. `BlockKind` envelope
 
 `kind` is a tagged object produced by a hand-written serializer
-(`src/blocks.rs:183-259`). It has one of two shapes:
+(`impl Serialize for BlockKind` in `src/blocks.rs`). It has one of two shapes:
 
 ```json
 { "type": "<Tag>" }
@@ -202,24 +207,25 @@ or
 
 The **presence or absence of the `data` key is significant** and part of the
 contract (see §7). The `type` string is the block-kind tag
-(`src/blocks.rs:417-432`).
+(`BlockKind::tag` in `src/blocks.rs`).
 
-The twelve tags and their `data` shapes:
+The twelve tags and their `data` shapes. The last column names the type in
+`src/blocks.rs` that defines the payload:
 
-| `type` | `data` (default, `setBlockData` off) | `data` (`setBlockData` on) | Source |
+| `type` | `data` (default, `setBlockData` off) | `data` (`setBlockData` on) | Payload type |
 | --- | --- | --- | --- |
-| `Paragraph` | *(no `data` key)* | *(unchanged)* | `blocks.rs:214-217` |
-| `Heading` | integer level `1` to `6` | `{ level, text, id }` (**polymorphic**) | `blocks.rs:59,221-224,273-277` |
-| `CodeBlock` | `{ lang, meta? }` (`lang` string or `null`) | `{ lang, meta?, code }` (`code` = decoded source) | `blocks.rs:86,160-172,246-248` |
-| `MathBlock` | *(no `data` key)* | `{ latex }` (decoded LaTeX source) | `blocks.rs:82,253-256,291-293` |
-| `Mermaid` | *(no `data` key)* | *(unchanged)* | `blocks.rs:83,214-217` |
-| `List` | `{ ordered }` | `{ ordered, start?, items? }` | `blocks.rs:98,156-167,231-233` |
-| `Blockquote` | *(no `data` key)* | `{ nested: [{ html }, …] }` | `blocks.rs:108,245-248,355-357` |
-| `Alert` | `{ kind }` (lowercase string) | `{ kind, nested? }` | `blocks.rs:119,169-176,236-240` |
-| `Table` | *(no `data` key)* | `{ headers, rows, aligns }` | `blocks.rs:127,249-252,312-316` |
-| `Rule` | *(no `data` key)* | *(unchanged)* | `blocks.rs:128,214-217` |
-| `Html` | *(no `data` key)* | *(unchanged)* | `blocks.rs:129,214-217` |
-| `Component` | `{ tag, attrs }` | *(unchanged; always present)* | `blocks.rs:134,178-180,241-243` |
+| `Paragraph` | *(no `data` key)* | *(unchanged)* | none |
+| `Heading` | integer level `1` to `6` | `{ level, text, id }` (**polymorphic**) | `HeadingData` |
+| `CodeBlock` | `{ lang, meta? }` (`lang` string or `null`) | `{ lang, meta?, code }` (`code` = decoded source) | `CodeBlockData` |
+| `MathBlock` | *(no `data` key)* | `{ latex }` (decoded LaTeX source) | `MathBlockData` |
+| `Mermaid` | *(no `data` key)* | *(unchanged)* | none |
+| `List` | `{ ordered }` | `{ ordered, start?, items? }`, each item `{ html, start? }` | `ListData`, `ListItemData` |
+| `Blockquote` | *(no `data` key)* | `{ nested: [{ html }, …] }` | `ContainerData` |
+| `Alert` | `{ kind }` (lowercase string) | `{ kind, nested? }` | `AlertData` |
+| `Table` | *(no `data` key)* | `{ headers, rows, aligns }` | `TableData` |
+| `Rule` | *(no `data` key)* | *(unchanged)* | none |
+| `Html` | *(no `data` key)* | *(unchanged)* | none |
+| `Component` | `{ tag, attrs }` | *(unchanged; always present)* | `ComponentData` |
 
 Notes on always-present vs. opt-in `data`:
 
@@ -232,14 +238,14 @@ Notes on always-present vs. opt-in `data`:
 - **Never carry `data`** in any mode: `Paragraph`, `Mermaid`, `Rule`, `Html`.
 
 `Alert.kind` is one of `"note"`, `"tip"`, `"important"`, `"warning"`, `"caution"`
-(`src/blocks.rs:370-411`). It is emitted for renderer dispatch and is consumed by
+(`AlertKind` in `src/blocks.rs`). It is emitted for renderer dispatch and is consumed by
 a user-supplied component, not by the core library.
 
 ---
 
 ## 7. The `blockData` channel (opt-in)
 
-`setBlockData(true)` (`src/lib.rs:238-241`) enriches certain kinds with structured
+`setBlockData(true)` (`BrookParser::set_block_data` in `src/lib.rs`) enriches certain kinds with structured
 `data` so a consumer can drive logic (build a table of contents, sort a table,
 re-render math/code) **from data, without re-parsing `html`**. It is **off by
 default**, and when off the wire is **byte-identical** to a build that never had
@@ -251,7 +257,7 @@ Two facts a consumer must handle:
    integer (the level). With it on, `Heading.data` is an object
    `{ level, text, id }`. A consumer **must branch on the JSON type of
    `Heading.data`** (number vs. object) and never assume one form.
-   (`src/blocks.rs:221-224`.)
+   (`BlockKind::Heading` in `src/blocks.rs`.)
 2. **Absence of the `data` key is meaningful.** For `MathBlock`, `Blockquote`, and
    `Table`, "no `data` key" is exactly how the off-mode is expressed. A consumer
    must treat a missing `data` key as "structured channel not present for this
@@ -259,10 +265,10 @@ Two facts a consumer must handle:
 
 Payload shapes when the channel is on:
 
-- **`HeadingData`** (`src/blocks.rs:273-277`): `{ level: 1–6, text: string, id:
+- **`HeadingData`** (`src/blocks.rs`): `{ level: 1 to 6, text: string, id:
   string }`. `text` is the inline-stripped plaintext; `id` is a GitHub-style
   anchor slug of `text`.
-- **`CodeBlock.data`** (`src/blocks.rs:160-172`): `{ lang: string|null, meta?:
+- **`CodeBlock.data`** (`CodeBlockData` in `src/blocks.rs`): `{ lang: string|null, meta?:
   string, code?: string }`. `lang` is the info string's first word; `meta` is the
   trimmed remainder of the same info string (```` ```ts title="x.ts" ````), raw
   (undecoded) like `lang`. It does not depend on the channel, but is **omitted
@@ -281,19 +287,26 @@ Payload shapes when the channel is on:
   §4.5, and an indented code block has already shed its 4 columns. This
   makes it correct to paste: a copy button emitting the raw slice would carry
   the container's indentation back in.
-- **`MathBlockData`** (`src/blocks.rs:291-293`): `{ latex: string }`, the decoded
+- **`MathBlockData`** (`src/blocks.rs`): `{ latex: string }`, the decoded
   LaTeX source.
-- **`ListData`** (`src/blocks.rs:156-167`): `{ ordered: bool, start?: number,
-  items?: [{ html }, …] }`. `start` is the ordered-list start number; `items`
-  carries each `<li>`'s inner HTML. Both are omitted when empty/off. An item
-  bearing any block child (a loose paragraph, a nested list, a fence, a quote)
-  brackets that child with a newline, so its `html` both starts and ends with
-  `\n` (`"\n<p>a</p>\n"`); a tight single-paragraph item stays bare (`"first"`).
-- **`TableData`** (`src/blocks.rs:312-326`): `{ headers: [{ text, html }, …], rows:
+- **`ListData`** (`src/blocks.rs`): `{ ordered: bool, start?: number,
+  items?: [{ html, start? }, …] }`. The list's `start` is the ordered-list start
+  number, and is `1` for an unordered list. Both `start` and `items` are omitted when
+  the channel is off, and `items` also when it is empty.
+  Each item (`ListItemData`) has the `<li>`'s inner HTML as `html`. Its own `start`,
+  since 1.3.0, is the byte offset of the item's marker in the source, with the same
+  origin as `Block.start`. It is optional: a consumer must accept an item without it.
+  The items of a nested list are not listed separately; they are part of the parent
+  item's `html`.
+  A block child of an item (a loose paragraph, a nested list, a fence, a quote) has a
+  newline before and after it: a loose item is `"\n<p>a</p>\n"`, and a tight item with
+  a nested list is `"a\n<ul>…</ul>\n"`. A tight single-paragraph item stays bare
+  (`"first"`).
+- **`TableData`** (`src/blocks.rs`): `{ headers: [{ text, html }, …], rows:
   [[{ text, html }, …], …], aligns: (string|null)[] }`. Each `aligns` entry is
   `"left"`, `"center"`, `"right"`, or `null`.
 - **`ContainerData`** (blockquote `nested`, and alert `nested`)
-  (`src/blocks.rs:355-365`): `{ nested: [{ html }, …] }`, the pre-rendered HTML of
+  (`src/blocks.rs`): `{ nested: [{ html }, …] }`, the pre-rendered HTML of
   each inner sub-block. The wrapper element itself is not in `nested`.
 
 ---
@@ -348,6 +361,13 @@ Every `kind` example below is byte-exact against the golden regression strings i
 {"type":"List","data":{"ordered":true,"start":1,"items":[{"html":"first"},{"html":"<strong>second</strong>"}]}}
 ```
 
+The last example has no item offsets. With them, as the parser emits
+`"1. first\n2. **second**\n"`:
+
+```json
+{"type":"List","data":{"ordered":true,"start":1,"items":[{"html":"first","start":0},{"html":"<strong>second</strong>","start":9}]}}
+```
+
 **Blockquote (channel on):**
 
 ```json
@@ -384,7 +404,7 @@ Full `Patch` example (illustrative; `kind` bytes are golden-exact):
     {"id":0,"kind":{"type":"Heading","data":1},"start":0,"end":8,"html":"<h1>Title</h1>","open":false,"speculative":false}
   ],
   "active": [
-    {"id":1,"kind":{"type":"Paragraph"},"start":9,"end":21,"html":"<p>streaming</p>","open":true,"speculative":false}
+    {"id":1,"kind":{"type":"Paragraph"},"start":9,"end":18,"html":"<p>streaming</p>","open":true,"speculative":true}
   ]
 }
 ```
@@ -478,8 +498,10 @@ the §2 re-emit floor: an `active` block that was present (same `id`) in the
 **immediately preceding patch's `active` array** may serialize as a **splice**
 against that previous emit instead of carrying its full `html`. Everything else
 is unchanged: `newly_committed` blocks always carry full `html`, `allBlocks()`
-always returns full `html`, and with the mode off (the default) the wire is
-byte-identical to contract v1.1.0.
+always returns full `html`. With the mode off (the default) no `html_delta` appears.
+With all other options off too, the JSON shape is then that of contract v1.1.0,
+except for the `CodeBlock` `meta` field that 1.3.0 added, which is present when a
+fence's info string has text after the language.
 
 ### 11.1 The delta entry
 
@@ -565,9 +587,10 @@ as one string only at an *assembly point*, such as `renderToString`, a static-si
 build step, or a spec harness. This section defines that join, so every assembly
 point produces the same bytes.
 
-**Invariant.** A `Block.html` never ends with a newline. The newline that a
-reference CommonMark/GFM renderer emits after each top-level block is a
-*document* terminator, not part of the block.
+**Invariant.** A `Block.html` never ends with a newline, except that of an `Html`
+block emitted as raw HTML, passed through or sanitized, which ends with one. The
+newline that a reference CommonMark/GFM renderer emits after each other top-level
+block is a *document* terminator, not part of the block.
 
 **Rule.** Assembling blocks in document order:
 
@@ -587,10 +610,10 @@ for block in blocks:
 if out and not out.endswith("\n"): out += "\n"
 ```
 
-**Why `cr()` and not `"\n".join(...)`.** Not every block's HTML is
-newline-free at the end in practice: a raw HTML block (`setUnsafeHtml(true)`,
-or a sanitized type-6/7 block under `setBlockHtml(true)`) serializes its own
-trailing newline as part of its content. An unconditional
+**Why `cr()` and not `"\n".join(...)`.** Because of that exception: a raw HTML
+block (`setUnsafeHtml(true)`, or a sanitized type-6/7 block under
+`setBlockHtml(true)`) serializes its own trailing newline as part of its content.
+A sanitized block can also be empty, for example a comment. An unconditional
 join would double it and diverge from the reference. CommonMark 0.31 examples
 148, 152, 167, 188 and 191 are exactly that case. The conditional test costs
 one byte comparison at a push that already happens.
@@ -613,7 +636,7 @@ wire contract version bump.
 ### A. JavaScript worker transport envelope
 
 The npm `brookmd` package runs the parser in a Web Worker and wraps each patch in
-a transport message (`FromWorker`, `src/types-core.ts:435-457`):
+a transport message (`FromWorker`, `packages/brookmd/src/types-core.ts`):
 
 ```
 { type: "patch", streamId, patch /* the JSON Patch string, forwarded verbatim */,
@@ -629,7 +652,8 @@ parser directly never sees this envelope.
 ### B. JavaScript divergence-swap id conventions
 
 When the JavaScript client reprocesses a diverged prefix, it applies its own id
-policy on top of the parser's ids (`src/client.ts:811-853`): a changed block that
+policy on top of the parser's ids (`BrookClient.mergeStale` in
+`packages/brookmd/src/client.ts`): a changed block that
 positionally replaces an old one **adopts the old position's id** (so a stateful
 override, such as a paginated table or an expanded `<details>`, keeps its DOM/component
 instance across the swap), and a net-new position offsets the raw parser id by an

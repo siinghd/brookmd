@@ -27,8 +27,10 @@ if (client.failed) showReloadPrompt();
 - `recovery` defaults to **true**: the first fatal worker death is repaired invisibly, by
   feeding the buffered document to a new worker. `failed` stays `null` and `onError` does
   **not** fire.
-  A *second* death is terminal: `failed` is set and `onError` fires. Long-lived tabs should
-  prompt a reload.
+  If the new worker also dies before any new text arrives, the failure is terminal: `failed`
+  is set and `onError` fires. Once the document has grown past the point of the last recovery,
+  or `setContent` has changed it, a later death is repaired again. Long-lived tabs should
+  prompt a reload on a terminal failure.
 - Tune or disable the boot deadline with `new BrookPool(factory, cap, { bootTimeoutMs })`
   (`0` disables it) and pass the pool as `new BrookClient({ pool })`.
 - `recovery: false` saves the memory of the buffer on very large documents. In return,
@@ -63,10 +65,12 @@ there is no embedded copy, so there the line is required.
 and spawns a Web Worker on mount.
 **Fix.** Put `'use client'` at the top of the file.
 
-**Cause (b).** A `Response` / `ReadableStream` / `AsyncIterable` was passed as a
-prop from a Server Component. Streams are not serializable.
-**Fix.** Pass a URL or the messages from the server and open the stream in
-client code.
+**Cause (b).** A `Response` was passed as a prop from a Server Component. React cannot
+serialize it. React 19 can pass a `ReadableStream` or an `AsyncIterable`; older versions cannot.
+**Fix.** Pass a URL or the messages from the server and open the stream in client code. This
+works in every version. On React 19 you can also pass `response.body`, or
+`textDeltas(response)` for an LLM event stream, because the body alone has lost its
+`Content-Type`.
 
 You do **not** need `transpilePackages` (not since 0.17.0) or any
 asset/loader config, and the Vite `optimizeDeps` workaround does not apply.
@@ -203,9 +207,9 @@ different flags.
 ## Duplicate React keys, or the document shrinks after an error
 
 **Cause.** After a worker restart, blocks from the old and the new parser were merged under
-the same ids. Fixed: a restart now starts the document clean and warns.
+the same ids. Fixed in 0.25.0: a restart now starts the document clean and warns.
 
-**Fix.** Upgrade. In development you will see "the parser was rebuilt on a new
+**Fix.** Upgrade to 0.25.0 or later. In development you will see "the parser was rebuilt on a new
 worker … document restarted".
 
 ---

@@ -86,7 +86,7 @@ fail if a normal entry reaches it statically. `node web/delivery.smoke.mjs` chec
 these cases in Chromium, in CI too.
 
 A bundler that does not split code (esbuild without `--splitting`) puts that copy in
-the app's one file, about 135 KB gzip more. This is deliberate: such a build has no
+the app's one file, about 138 KB gzip more. This is deliberate: such a build has no
 worker file, so without the copy it would render nothing. Where a page needs the copy
 and its download fails, Chromium does not request it again until a reload.
 

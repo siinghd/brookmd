@@ -1,7 +1,7 @@
 # brookmd — framework bindings & bundler setup
 
 One Rust→WASM core, one framework-neutral DOM renderer, thin bindings on top.
-Entries labelled **since 0.30.0** or **since 0.31.0** are new in that release.
+Entries labelled **since X.Y.Z** need that release or later.
 
 ---
 
@@ -26,10 +26,10 @@ const client = useBrookMarkdownString(text, { streaming });
 ```
 
 `useBrookStream(stream, { config, onError })` owns a client with
-`coalesce: true`, `reattach()`es on mount, `destroy()`s on unmount, and aborts +
+`coalesce: true`. It `reattach()`es on mount, `destroy()`s on unmount, and aborts +
 `reset()`s when the stream identity changes. A single-use stream (a `Response`,
-a `ReadableStream`, an async generator) can only be consumed once; the hook keeps
-the running pipe across React **StrictMode**'s dev-only double mount, so it
+a `ReadableStream`, an async generator) can only be consumed once. The hook keeps
+the running pipe across React StrictMode's dev-only double mount, so the stream
 renders whole. A real unmount tears down one macrotask later.
 
 `useBrookMarkdownString(content, { config, streaming, onError })` drives
@@ -52,7 +52,7 @@ const handle = mountBrookMarkdown(client, container, options);
 // handle: { destroy(), refresh(), openBlockId(): number | null }
 ```
 
-`mountBrookMarkdown` **throws** if `document` is undefined — import it anywhere,
+`mountBrookMarkdown` throws if `document` is undefined. Import it anywhere, but
 call it only in the browser. The mount never destroys the client: you own the
 worker/stream lifecycle.
 
@@ -60,7 +60,7 @@ worker/stream lifecycle.
 
 | Option | Default | Notes |
 |---|---|---|
-| `components` | — | `DomComponents` — block-kind / component-tag keys only, values `(props) => HTMLElement \| string`. **No lowercase tag-level overrides** (React-only). |
+| `components` | — | `DomComponents`: block-kind / component-tag keys only, values `(props) => HTMLElement \| string`. **No lowercase tag-level overrides** (React-only). |
 | `sanitize` | — | Applied to every generic block's HTML, including the open tail. |
 | `virtualize` | `false` | `content-visibility: auto` on closed blocks. |
 | `stickToBottom` | `false` | Emits the snap sentinel; you add `scroll-snap-type`. |
@@ -87,17 +87,17 @@ import { defineBrookMarkdown } from "brookmd/element";
 defineBrookMarkdown(); // or defineBrookMarkdown("my-markdown")
 ```
 
-Idempotent, and a no-op where `customElements` is undefined (so it is
-SSR-import-safe). It renders in **light DOM**, so your markdown CSS reaches the
-content.
+The call is idempotent, and a no-op where `customElements` is undefined (so it is
+SSR-import-safe). The element renders in light DOM, so your
+markdown CSS reaches the content.
 
 **Content priority:** `src` (fetch + stream) > `markdown` attribute > text
-content. The `markdown` attribute is one-shot — it re-parses the whole document
-on change, so never point it at a per-token-growing string.
+content. The `markdown` attribute is one-shot: it re-parses the whole document
+on change. Never point it at a string that grows per token.
 
 **Config attributes are tri-state:** absent = library default; `""` / `"true"` /
-`"1"` = true; `"false"` / `"0"` = false. Tri-state is the only way to turn OFF a
-default-on flag.
+`"1"` = true; `"false"` / `"0"` = false. To turn off a default-on flag, set it to
+`"false"` or `"0"`; there is no other way.
 
 | Attribute group | Attributes |
 |---|---|
@@ -108,7 +108,7 @@ default-on flag.
 | Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks`, `reveal` (**since 0.32.0**) |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
-`drop-html-tags` or `block-data`; drive those with a caller-owned client.
+`drop-html-tags` or `block-data`. Set those on a caller-owned client.
 
 **Properties** (objects and functions cannot be attributes): `client`,
 `components`, `sanitize`, `decorators`, `urlTransform`, `onRenderMetrics`,
@@ -121,7 +121,7 @@ not an LLM event stream: for that, `el.client.pipeFrom(response)`.
 
 In React TSX, `import type {} from "brookmd/element/jsx"` (**since 0.31.0**) types the element.
 
-Angular consumes the same element — add `CUSTOM_ELEMENTS_SCHEMA` and call
+Angular uses the same element. Add `CUSTOM_ELEMENTS_SCHEMA` and call
 `defineBrookMarkdown()` once at bootstrap.
 
 Example: [web-component.html](../assets/examples/web-component.html).
@@ -147,14 +147,14 @@ Component props: `client` or `content` (with `streaming`, `config`, `onError`),
 plus every mount option except `id`, `role`, `ariaLive` and `ariaAtomic`, which
 stay on the wrapper `<div>`. `className` goes to the inner `.brook-md` root.
 
-- `useBrookMarkdown(getOpts)` → `{ container }`; bind it as the `ref` of the
+- `useBrookMarkdown(getOpts)` returns `{ container }`. Bind it as the `ref` of the
   element to fill. `getOpts` must read fields lazily so the watcher sees live
   identities. A change to `client` or any option remounts, except `onLinkClick`
   and `onRenderMetrics`, which may be inline functions.
-- `useBrookMarkdownString(getContent, getOptions?)` → the owned client
+- `useBrookMarkdownString(getContent, getOptions?)` returns the owned client
   (destroyed on unmount). `setContent` runs only in `onMounted` and a
   non-immediate `watch`, so nothing spawns a worker during SSR.
-- `useTailBlockId(client)` → a ref of the open block's id.
+- `useTailBlockId(client)` returns a ref of the open block's id.
 
 ---
 
@@ -173,14 +173,15 @@ stay on the wrapper `<div>`. `className` goes to the inner `.brook-md` root.
 
 For a growing string: `<div use:brookMarkdownString={{ content: text, streaming: busy }}></div>`.
 
-Plain `.ts` actions — no `.svelte` compile step, so `use:` works unchanged in 4
-and 5. `brookMarkdown` owns only the mount; the caller owns the client. It
-takes every mount option and remounts only when `client` or an option actually
-changes identity; `onLinkClick` and `onRenderMetrics` never cause one.
+These are plain `.ts` actions with no `.svelte` compile step, so `use:` works
+unchanged in 4 and 5. `brookMarkdown` owns only the mount; the caller owns the
+client. It takes every mount option. It remounts only when `client` or an option
+changes identity; `onLinkClick` and `onRenderMetrics` never cause a remount.
 
 `brookMarkdownString(node, { content, streaming?, config?, ...mountOptions })`
-OWNS its client (constructed once from `config`, destroyed on teardown) and
-reuses it across remounts so the `setContent` diff baseline survives.
+owns its client, which is constructed once from `config` and destroyed on
+teardown. The client is reused across remounts, so the `setContent` diff baseline
+survives.
 
 `tailBlockId(client)` is a `Readable<number | null>` that changes only when the
 tail id changes.
@@ -225,12 +226,16 @@ await initBrook();
 `brookmd/server` is React-free (the build asserts it imports no React), so it
 works with no `react` installed. `BrookMarkdownStatic` is hookless and RSC-safe.
 
-**SSR invariants.** The `BrookClient` constructor never touches `Worker` — the
-pool is acquired lazily on the first worker-bound operation. Every entrypoint
-cold-imports on a server with `window`/`document`/`navigator`/`Worker` deleted,
-and the controlled-string helpers never feed the parser on the server. `BrookMarkdown`
-does not hydrate `BrookMarkdownStatic`'s markup. To show saved messages in the server's
-HTML, pass the static one as `<BrookMarkdown fallback={…}>` (**since 0.31.0**).
+**SSR invariants.**
+
+- The `BrookClient` constructor never touches `Worker`. The pool is acquired lazily
+  on the first worker-bound operation.
+- Every entrypoint cold-imports on a server with
+  `window`/`document`/`navigator`/`Worker` deleted.
+- The controlled-string helpers never feed the parser on the server.
+- `BrookMarkdown` does not hydrate `BrookMarkdownStatic`'s markup. To show saved
+  messages in the server's HTML, pass the static one as
+  `<BrookMarkdown fallback={…}>` (**since 0.31.0**).
 
 Example: [server-render.ts](../assets/examples/server-render.ts).
 
@@ -260,21 +265,21 @@ Verified on Next 16 with Turbopack (`next build`, `next start`, `next dev`). Two
 1. **`'use client'`.** `<BrookMarkdown>` uses hooks and spawns a Web Worker on
    mount, so it cannot be a Server Component. It is still SSR-safe: on the
    server it renders an empty shell and starts streaming after hydration.
-2. **Open the stream in client code.** A `Response` / `ReadableStream` /
-   `AsyncIterable` is not serializable, so passing one from a Server Component
-   throws *"Only plain objects can be passed to Client Components."* Pass a URL
-   or the messages, and fetch on the client.
+2. **Open the stream in client code.** A `Response` is not serializable, so
+   passing one from a Server Component throws *"Only plain objects can be passed
+   to Client Components."* React 19 can pass a `ReadableStream` or an
+   `AsyncIterable`; older versions cannot. Pass a URL or the messages, and fetch on
+   the client. This works in every version.
 
-**No `transpilePackages`** and no asset/loader config — brookmd has shipped
+You need no `transpilePackages` and no asset/loader config: brookmd has shipped
 compiled ESM since 0.17.0, and Turbopack emits the `.wasm` itself. The Vite
 `optimizeDeps` workaround does not apply.
 
-`brookmd/styles.css` is global CSS: the App Router can import it anywhere; the
+`brookmd/styles.css` is global CSS. The App Router can import it anywhere; the
 Pages Router only allows it from `pages/_app`.
 
-Dev tip: open the app on `localhost` — Next dev blocks cross-origin dev
-resources from other hosts (e.g. `127.0.0.1`) unless you list them in
-`allowedDevOrigins`.
+In dev, open the app on `localhost`. Next dev blocks cross-origin dev resources
+from other hosts (e.g. `127.0.0.1`) unless you list them in `allowedDevOrigins`.
 
 Example: [nextjs-app-router.tsx](../assets/examples/nextjs-app-router.tsx).
 
@@ -301,10 +306,10 @@ there, so they load the embedded copy.
 
 ### React Native
 
-`brookmd` maps `dist/asset-urls.js` → `dist/asset-urls.native.js` under Metro,
-and that shim throws with "use the brookmd-react-native package". Install
-**`brookmd-react-native`** instead: it runs the same Rust core natively over JSI
-rather than a Web Worker (RN ≥ 0.76, new architecture).
+Install `brookmd-react-native`, not `brookmd`. It runs the same Rust core natively
+over JSI, with no Web Worker (RN ≥ 0.76, new architecture). Under Metro, `brookmd`
+maps `dist/asset-urls.js` to `dist/asset-urls.native.js`, and that shim throws with
+"use the brookmd-react-native package".
 
 ---
 
@@ -312,9 +317,9 @@ rather than a Web Worker (RN ≥ 0.76, new architecture).
 
 Checked in Chromium by `web/delivery.smoke.mjs`:
 
-- Same-origin **module worker** → `worker-src 'self'`, and
+- Same-origin module worker: `worker-src 'self'`, and
   `script-src 'self' 'wasm-unsafe-eval'` to instantiate the WASM module.
-- **`worker-src blob:`** only for the embedded worker: another origin,
-  `brookmd/standalone`, or a worker file that cannot load.
-- No worker allowed → `createInProcessPool()` from `brookmd/in-process`.
+- Embedded worker (another origin, `brookmd/standalone`, or a worker file that
+  cannot load): `worker-src blob:`. Only these cases need it.
+- No worker allowed: use `createInProcessPool()` from `brookmd/in-process`.
 - `'unsafe-eval'` is never required.
