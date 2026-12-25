@@ -188,8 +188,129 @@ fn asterisks_that_are_not_emphasis_stay() {
         }
         assert_eq!(open(md), settled(md), "{md:?}");
     }
-    // A bold file name is not a wildcard.
+    // A bold file name is not a wildcard, and neither is a bold path.
     assert_eq!(open("**.env"), "<p><strong>.env</strong></p>");
+    assert_eq!(open("**/api/us"), "<p><strong>/api/us</strong></p>");
+    assert_eq!(open("cron */5 * *, hourly"), "<p>cron */5 * *, hourly</p>");
+}
+
+#[test]
+fn a_bold_path_never_shows_its_asterisks() {
+    for path in ["/api/users", "/etc", "/_next/x", "/.env", "/:id/", "/{id}"] {
+        for mark in ["**", "__", "~~", "***"] {
+            let md = format!("Path {mark}{path}{mark}");
+            for at in 1..=md.len() {
+                let seen = text(&open(&md[..at]));
+                assert!("Path /".starts_with(&seen) || seen.starts_with("Path /"), "{seen:?} for {:?}", &md[..at]);
+                assert!(!seen.contains(mark), "{seen:?} for {:?}", &md[..at]);
+            }
+            assert_stream(&md, Config::default());
+        }
+    }
+}
+
+#[test]
+fn a_quoted_delimiter_is_the_character_itself() {
+    for md in [
+        "say \"*\" is x", "the '*' char means", "use “**” for bold", "a ‘_’ or", "«*» x", "„~~“ x", "say \"***\" x",
+    ] {
+        assert_eq!(open(md), settled(md), "{md:?}");
+        for config in Config::all() {
+            assert_stream(md, config);
+        }
+    }
+    // Quoted text in emphasis is another matter.
+    assert_eq!(open("*\"Dune\" is"), "<p><em>&quot;Dune&quot; is</em></p>");
+    assert_eq!(open("\"*Dune\" is"), "<p>&quot;<em>Dune&quot; is</em></p>");
+}
+
+fn raw(md: &str) -> String {
+    let mut p = Config { sanitize: true, ..Config::default() }.parser();
+    p.append(md);
+    html(&p)
+}
+
+#[test]
+fn emphasis_does_not_reach_out_of_a_raw_element() {
+    for (md, want) in [
+        ("Price<sup>*</sup> is $9 a month", "<p>Price<sup>*</sup> is $9 a month</p>"),
+        ("Price<SUP>*</sup> is", "<p>Price<SUP>*</sup> is</p>"),
+        ("<b>**a</b> x", "<p><b>**a</b> x</p>"),
+        ("**a <b>*</b> x", "<p><strong>a <b>*</b> x</strong></p>"),
+        ("**a <b>*b</b> _c", "<p><strong>a <b>*b</b> <em>c</em></strong></p>"),
+        ("<i>**a <b>x</b> y", "<p><i><strong>a <b>x</b> y</strong></p>"),
+        ("<i>**a <b>x</b></i> y", "<p><i>**a <b>x</b></i> y</p>"),
+        ("<b>x</b> *y", "<p><b>x</b> <em>y</em></p>"),
+        // Nothing shows where this element started, so it may be around the emphasis.
+        ("**a</b> x", "<p>**a</b> x</p>"),
+        // These hold no text.
+        ("**a<br>b", "<p><strong>a<br>b</strong></p>"),
+        ("**a</br>b", "<p><strong>a</br>b</strong></p>"),
+        // Dropped, so there is no element.
+        ("**a</script> x", "<p><strong>a x</strong></p>"),
+        // Emphasis that has its closer is as CommonMark has it.
+        ("<b>*a</b> x*", "<p><b><em>a</b> x</em></p>"),
+    ] {
+        assert_eq!(raw(md), want, "{md:?}");
+    }
+    // An escaped tag is text.
+    assert_eq!(open("<b>**a</b> x"), "<p>&lt;b&gt;<strong>a&lt;/b&gt; x</strong></p>");
+    // The same with tags that pass through, and with an allowlist.
+    let mut p = StreamParser::new().with_unsafe_html(true);
+    p.append("Price<sup>*</sup> is");
+    assert_eq!(html(&p), "<p>Price<sup>*</sup> is</p>");
+    let mut p = StreamParser::new().with_html_sanitize(true, vec!["sup".into()], Vec::new());
+    p.append("<b>**a</b> Price<sup>*</sup> is");
+    assert_eq!(html(&p), "<p>&lt;b&gt;<strong>a&lt;/b&gt; Price<sup>*</sup> is</strong></p>");
+}
+
+#[test]
+fn random_raw_elements_and_shown_emphasis_nest() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for _ in 0..500 {
+        // Each kind of delimiter once, so nothing is paired and all emphasis is a guess.
+        let mut delims = vec!["**", "_", "~~"];
+        let mut open_tags: Vec<&str> = Vec::new();
+        let mut md = "w".to_string();
+        for _ in 0..rng.below(14) + 3 {
+            match rng.below(5) {
+                0 if !delims.is_empty() => {
+                    md.push(' ');
+                    md.push_str(delims.swap_remove(rng.below(delims.len())));
+                }
+                1 => {
+                    open_tags.push(["b", "sup", "i"][rng.below(3)]);
+                    md.push_str(&format!("<{}>", open_tags.last().unwrap()));
+                }
+                2 => {
+                    if let Some(tag) = open_tags.pop() {
+                        md.push_str(&format!("</{tag}>"));
+                    }
+                }
+                3 => md.push(' '),
+                _ => md.push_str("ab"),
+            }
+        }
+        let config = Config { sanitize: true, ..Config::all().nth(rng.below(8)).unwrap() };
+        assert_stream(&md, config);
+        for at in 1..=md.len() {
+            let mut p = config.parser();
+            p.append(&md[..at]);
+            let html = html(&p);
+            let mut stack: Vec<&str> = Vec::new();
+            for tag in html.split('<').skip(1).map(|t| t.split_once('>').unwrap().0) {
+                let Some(name) = tag.strip_prefix('/') else {
+                    stack.push(tag);
+                    continue;
+                };
+                // A raw element that is still open ends with whatever is around it.
+                while stack.last().is_some_and(|t| *t != name && matches!(*t, "b" | "sup" | "i")) {
+                    stack.pop();
+                }
+                assert_eq!(stack.pop(), Some(name), "{html} for {:?}", &md[..at]);
+            }
+        }
+    }
 }
 
 #[test]

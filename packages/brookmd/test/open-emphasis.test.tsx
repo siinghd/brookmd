@@ -8,6 +8,7 @@ import { BrookClient } from "../src/client";
 import { createInProcessPool } from "../src/in-process";
 import { BrookMarkdown } from "../src/react";
 import { mountBrookMarkdown } from "../src/dom";
+import { chatDefaults } from "../src/presets";
 
 // Emphasis that is still being typed is shown as emphasis by the core. These run the
 // real parser behind the real renderers, one character at a time, and look at what a
@@ -62,6 +63,36 @@ for (const blockData of [false, true]) {
     });
   }
 }
+
+// `<sup>` is in the preset's allowlist, and the marker in it is not emphasis.
+wasmTest("a footnote marker in raw HTML stays, and the text after it is plain", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const md = "Price<sup>*</sup> is $9 a month";
+  const config = { ...chatDefaults, blockData: false };
+  const clients = [0, 1].map(() => new BrookClient({ pool: createInProcessPool(), config }));
+  const [reactHost, domHost] = [0, 1].map(() => win.document.createElement("div"));
+  const root = createRoot(reactHost as unknown as Element);
+  await act(async () => root.render(createElement(BrookMarkdown, { client: clients[0] })));
+  const view = mountBrookMarkdown(clients[1]!, domHost as unknown as HTMLElement, { batch: false });
+  let shown = "";
+  for (const ch of md) {
+    shown += ch;
+    await act(async () => {
+      for (const client of clients) client.append(ch);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    if (!shown.includes("</sup>")) continue;
+    for (const host of [reactHost, domHost]) {
+      expect(host!.querySelector("em")).toBeNull();
+      expect(host!.querySelector("sup")?.textContent).toBe("*");
+      expect(host!.textContent?.trim()).toBe(shown.replace(/<.*?>/g, "").trim());
+    }
+  }
+  expect(shown).toBe(md);
+  await act(async () => root.unmount());
+  (view as { destroy(): void }).destroy();
+  for (const client of clients) client.destroy();
+});
 
 async function type(client: BrookClient, seen: () => string, run: (f: () => unknown) => Promise<unknown>) {
   for (const ch of DOC) {

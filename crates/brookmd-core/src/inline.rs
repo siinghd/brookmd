@@ -407,6 +407,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
     let out_floor = out.len();
     let mut pos = 0;
     let mut deli_stack: Vec<Delim> = Vec::new();
+    let mut raw_html = OpenRawHtml::default();
     // Streaming boundary tracking (only populated when `track`).
     let mut candidates: Vec<usize> = Vec::new();
     let mut unstable = usize::MAX;
@@ -583,7 +584,12 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                             pos += 1;
                         }
                         InlineComp::NotComponent => {
+                            let written_at = out.len();
                             if let Some(consumed) = try_inline_html(bytes, pos, opts, &ahead, out) {
+                                // Escaped and dropped tags make no element.
+                                if live && out.as_bytes().get(written_at) == Some(&b'<') {
+                                    raw_html.tag(&bytes[pos..consumed], &mut deli_stack);
+                                }
                                 pos = consumed;
                             } else if open_tail
                                 && (opts.html_sanitize || opts.unsafe_html)
@@ -725,6 +731,10 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 for _ in 0..len {
                     out.push(class as char);
                 }
+                let speculable = live && can_open && opener_reads_as_emphasis(bytes, pos, len);
+                if speculable {
+                    raw_html.openers.push(deli_stack.len());
+                }
                 deli_stack.push(Delim {
                     at: written_at,
                     in_at: pos,
@@ -732,7 +742,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                     len,
                     can_open,
                     can_close,
-                    speculable: live && can_open && opener_reads_as_emphasis(bytes, pos, len),
+                    speculable,
                     undecided: live && pos + len == bytes.len() && len <= 3,
                     // A `_` within a word never opens.
                     may_open: b != b'_' || !prev_char(input, pos).is_some_and(char::is_alphanumeric),
@@ -3491,8 +3501,12 @@ struct Delim {
 /// `/` or come before one (`src/*`, `**/*.js`) or before an extension (`*.ts`). A
 /// bold `**.env**` is far more common than a `**.` wildcard, so that one passes.
 ///
-/// Looks only at the bytes around the run, so the answer does not depend on where a
-/// cached prefix was cut off.
+/// `**/api**` is a route in bold, but `*/5` is a cron field. Between quotation marks
+/// (`"*"`) the run is what the text talks about.
+///
+/// Looks only at the text around the run, so the answer does not depend on where a
+/// cached prefix was cut off: a cut never separates the run from a character before
+/// it that is not whitespace.
 fn opener_reads_as_emphasis(bytes: &[u8], pos: usize, len: usize) -> bool {
     let after_word =
         pos > 0 && (bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'/');
@@ -3500,10 +3514,63 @@ fn opener_reads_as_emphasis(bytes: &[u8], pos: usize, len: usize) -> bool {
     if after_word || !right_len {
         return false;
     }
+    if is_quoted(&bytes[..pos], &bytes[pos + len..]) {
+        return false;
+    }
     match bytes.get(pos + len) {
-        None | Some(b'/' | b',' | b';' | b')' | b']' | b'}' | b'=' | b'|') => false,
+        // `**/*.js` and `**/ `. More text may still make a `**/` at the end a route.
+        Some(b'/') => {
+            len > 1 && !matches!(bytes.get(pos + len + 1), Some(b'*' | b' ' | b'\t' | b'\n' | b'\r'))
+        }
+        None | Some(b',' | b';' | b')' | b']' | b'}' | b'=' | b'|') => false,
         Some(b'.' | b'-' | b':' | b'>' | b'?') => len > 1,
         Some(_) => true,
+    }
+}
+
+/// Does a pair of quotation marks enclose exactly what is between the two slices?
+fn is_quoted(before: &[u8], after: &[u8]) -> bool {
+    const QUOTES: [(&str, &str); 7] =
+        [("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’"), ("„", "“"), ("«", "»"), ("「", "」")];
+    QUOTES.iter().any(|(l, r)| before.ends_with(l.as_bytes()) && after.starts_with(r.as_bytes()))
+}
+
+/// Live tail only: the raw HTML elements that are open at this point of the text, so
+/// that emphasis shown as closed at the end of the text never crosses the end of an
+/// element. In `<sup>*</sup> text` the `*` stays a `*`: closing it after `text` would
+/// give `<sup><em></sup> text</em>`, which a browser repairs by making `text` italic.
+#[derive(Default)]
+struct OpenRawHtml<'a> {
+    /// The name of each open element, and how many delimiter runs came before it.
+    elements: Vec<(&'a [u8], usize)>,
+    /// The indices of the delimiter runs that are still speculable, ascending.
+    openers: Vec<usize>,
+}
+
+impl<'a> OpenRawHtml<'a> {
+    /// Take in a raw tag that was rendered as one. Linear over a whole render: every
+    /// step of the search and of the loop drops something for good.
+    fn tag(&mut self, token: &'a [u8], stack: &mut [Delim]) {
+        let Some((name, close)) = inline_tag_name(token) else { return };
+        let name = &token[name];
+        if VOID_HTML_TAGS.iter().any(|v| v.eq_ignore_ascii_case(name)) {
+            return;
+        }
+        if !close {
+            if !token.ends_with(b"/>") {
+                self.elements.push((name, stack.len()));
+            }
+            return;
+        }
+        // The start tag may be missing because it is in a cached prefix. No opener that
+        // could still pair is, so every run seen here is then inside the element.
+        let start = self.elements.iter().rposition(|(n, _)| n.eq_ignore_ascii_case(name));
+        let runs_before = start.map_or(0, |at| self.elements[at].1);
+        self.elements.truncate(start.unwrap_or(0));
+        while let Some(&at) = self.openers.last().filter(|&&at| at >= runs_before) {
+            stack[at].speculable = false;
+            self.openers.pop();
+        }
     }
 }
 
