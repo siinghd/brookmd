@@ -17,7 +17,7 @@
 
 use crate::cjk;
 use crate::entities::decode_entity;
-use crate::render::{push_tagfiltered, HtmlPolicy, RenderOpts};
+use crate::render::{push_fnref_suffix, push_tagfiltered, HtmlPolicy, RenderOpts};
 use crate::url::{
     escape_attr, escape_html, sanitize_attrs, sanitize_image_url, sanitize_raw_html_attrs,
     sanitize_url,
@@ -2442,6 +2442,7 @@ fn try_footnote_ref(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut Str
         out.push('\u{0}');
         out.push('F');
         out.push('\u{1}');
+        out.push(opts.footnote_occ_sep());
         out.push_str(&n);
         out.push('\u{1}');
         out.push_str(label);
@@ -2459,11 +2460,7 @@ fn try_footnote_ref(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut Str
         // Emit ONLY the occurrence suffix — the `id="fnref-` prefix is already
         // written above (mirrors the placeholder token, which also carries just
         // the suffix).
-        out.push_str(&n);
-        if occurrence != 0 {
-            out.push('-');
-            out.push_str(&(occurrence + 1).to_string());
-        }
+        push_fnref_suffix(&n, occurrence, opts.footnote_occ_sep(), out);
     }
     out.push_str("\">");
     out.push_str(&n);

@@ -149,7 +149,7 @@ test.skipIf(!haveWasm)("config.footnoteIdPrefix: two messages on one page share 
   expect(render("")).toBe(render());
 
   const [one, two] = [render("msg_1"), render("msg_2")];
-  expect(ids(one)).toEqual(["fnref-msg_1-1", "fnref-msg_1-2", "fnref-msg_1-1-2", "fn-msg_1-1", "fn-msg_1-2"]);
+  expect(ids(one)).toEqual(["fnref-msg_1-1", "fnref-msg_1-2", "fnref-msg_1-1_2", "fn-msg_1-1", "fn-msg_1-2"]);
   expect(ids(one).filter((id) => ids(two).includes(id))).toEqual([]);
   // Every footnote link leads to an id in its own message.
   for (const html of [one, two]) {
@@ -157,6 +157,13 @@ test.skipIf(!haveWasm)("config.footnoteIdPrefix: two messages on one page share 
     expect(targets).toHaveLength(6);
     expect(targets.filter((t) => !ids(html).includes(t))).toEqual([]);
   }
+
+  // A numeric id from untyped code is read as text instead of crashing.
+  for (const id of [123, 0]) {
+    expect(render(id as unknown as string)).toBe(render(String(id)));
+    expect(ids(render(id as unknown as string))).toContain(`fn-${id}--1`);
+  }
+  expect(render(null as unknown as string)).toBe(render());
 
   // Nothing but [A-Za-z0-9_-] reaches the attribute.
   expect(render('"><img src=x onerror=alert(1)>')).toBe(render("imgsrcxonerroralert1"));

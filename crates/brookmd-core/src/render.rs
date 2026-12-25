@@ -139,7 +139,7 @@ pub struct RenderOpts {
     /// `[^label]` whose label is numbered emits the `href="#fn-N"` + visible `N`
     /// exactly as normal, but the occurrence-dependent `id="fnref-…"` value is
     /// emitted as an opaque sentinel token carrying both `N` and the raw label
-    /// (`\u{0}F\u{1}{N}\u{1}{label}\u{0}`) and the `footnote_occ` counter is NOT
+    /// (`\u{0}F\u{1}{sep}{N}\u{1}{label}\u{0}`) and the `footnote_occ` counter is NOT
     /// advanced. A later [`resolve_footnote_ids`] pass replaces every token with
     /// the real `fnref-N`/`fnref-N-K` suffix in document order. This lets the
     /// tail caches freeze occurrence-INDEPENDENT html once (the only per-stream
@@ -209,6 +209,13 @@ impl RenderOpts {
     /// first — a label is only ever numbered once, so the order is cosmetic).
     pub(crate) fn footnote_num(&self, label: &str) -> Option<usize> {
         self.footnotes.get(label).or_else(|| self.tail_footnotes.get(label)).copied()
+    }
+
+    /// What goes before the K in the id of the Kth reference to a note, `fnref-N-K`.
+    /// With a prefix it is `_`, or the second reference to note 1 under prefix `m`
+    /// and the first to note 2 under prefix `m-1` would both be `fnref-m-1-2`.
+    pub(crate) fn footnote_occ_sep(&self) -> char {
+        if self.footnote_id_prefix.is_empty() { '-' } else { '_' }
     }
 
     /// Scanner feature flags derived from these render options, so sub-blocks
@@ -1430,7 +1437,8 @@ pub(crate) fn collect_footnote_defs(
 //
 // A footnote ref's only occurrence-dependent slot is `id="fnref-{suffix}"`.
 // In placeholder mode `try_footnote_ref` emits, in place of the suffix, the
-// token `\u{0}F\u{1}{N}\u{1}{label}\u{0}`. A token can't be forged from markdown
+// token `\u{0}F\u{1}{sep}{N}\u{1}{label}\u{0}` (`sep` is
+// [`RenderOpts::footnote_occ_sep`]). A token can't be forged from markdown
 // source because no source NUL reaches rendered HTML: every output path (the
 // escapers, the inline bulk-text run, raw-HTML pass-through) replaces U+0000
 // with U+FFFD per CommonMark §2.3 (pinned by `tests/nul_replacement.rs`,
@@ -1476,6 +1484,16 @@ pub(crate) fn resolve_footnote_ids_overlay(
     });
 }
 
+/// The part of a reference id after `fnref-<prefix>`: `N`, or `N<sep>K` for the Kth
+/// reference to a note (`occurrence` is 0-based).
+pub(crate) fn push_fnref_suffix(n: &str, occurrence: usize, sep: char, out: &mut String) {
+    out.push_str(n);
+    if occurrence != 0 {
+        out.push(sep);
+        out.push_str(&(occurrence + 1).to_string());
+    }
+}
+
 /// Shared token walk for the `resolve_footnote_ids*` variants. `occurrence_of`
 /// returns the 0-based occurrence index for a label and advances its counter.
 fn resolve_footnote_tokens(
@@ -1492,8 +1510,8 @@ fn resolve_footnote_tokens(
             && bytes.get(i + 1) == Some(&FN_TOK_TAG)
             && bytes.get(i + 2) == Some(&FN_TOK_SEP)
         {
-            // Parse `{N}` up to the next SOH.
-            let n_start = i + 3;
+            // Parse `{N}`, after the one-byte `{sep}`, up to the next SOH.
+            let n_start = i + 4;
             let mut j = n_start;
             while j < bytes.len() && bytes[j] != FN_TOK_SEP {
                 j += 1;
@@ -1510,11 +1528,7 @@ fn resolve_footnote_tokens(
                 let occurrence = occurrence_of(label);
                 // The token sits inside `id="fnref-<token>"`, so emit ONLY the
                 // occurrence suffix (`N` or `N-K`), not the `fnref-` prefix.
-                out.push_str(n);
-                if occurrence != 0 {
-                    out.push('-');
-                    out.push_str(&(occurrence + 1).to_string());
-                }
+                push_fnref_suffix(n, occurrence, bytes[i + 3] as char, out);
                 i = k + 1; // skip past the closing NUL
                 continue;
             }
@@ -1559,8 +1573,12 @@ fn utf8_char_len(b: u8) -> usize {
 }
 
 /// A caller's footnote id prefix, made safe to write into an `id` or `href`: only
-/// `[A-Za-z0-9_-]` survives, at most 64 of them. A `-` is added when it does not end
-/// in one, or note 1 of message `m1` and note 11 of message `m` would share an id.
+/// `[A-Za-z0-9_-]` survives, at most 64 of them.
+///
+/// Ids of documents with different results never meet. A prefix ends in `-`, so what
+/// follows the last `-` of an id is the note, and [`RenderOpts::footnote_occ_sep`]
+/// keeps the reference number inside that part. A prefix of digits only gets a second
+/// `-`, because without a prefix `fnref-1-2` is the second reference to note 1.
 pub(crate) fn footnote_id_prefix(raw: &str) -> Rc<str> {
     const MAX_LEN: usize = 64;
     let mut prefix: String = raw
@@ -1568,7 +1586,14 @@ pub(crate) fn footnote_id_prefix(raw: &str) -> Rc<str> {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         .take(MAX_LEN)
         .collect();
-    if !prefix.is_empty() && !prefix.ends_with('-') {
+    if prefix.is_empty() {
+        return prefix.into();
+    }
+    if !prefix.ends_with('-') {
+        prefix.push('-');
+    }
+    let name = &prefix[..prefix.len() - 1];
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
         prefix.push('-');
     }
     prefix.into()
@@ -1576,7 +1601,7 @@ pub(crate) fn footnote_id_prefix(raw: &str) -> Rc<str> {
 
 /// The footnote section, emitted once at finalize, in reference-number order.
 /// `occ` gives the number of references per label so each gets its own backref
-/// (`fnref-N`, `fnref-N-2`, …). Referenced-but-undefined labels render an empty
+/// (`fnref-N`, `fnref-N-2`, …; see [`push_fnref_suffix`]). Referenced-but-undefined labels render an empty
 /// item (dangling — honest).
 pub(crate) fn render_footnote_section(
     nums: &HashMap<String, usize>,
@@ -1613,10 +1638,9 @@ pub(crate) fn render_footnote_section(
         // ordinal so the arrows are distinguishable.
         let count = (*occ.get(label).unwrap_or(&0)).max(1);
         for k in 0..count {
-            let target = if k == 0 { n.clone() } else { format!("{n}-{}", k + 1) };
             out.push_str(" <a href=\"#fnref-");
             out.push_str(prefix);
-            out.push_str(&target);
+            push_fnref_suffix(&n, k, opts.footnote_occ_sep(), &mut out);
             out.push_str("\" class=\"footnote-backref\" aria-label=\"Back to reference ");
             out.push_str(&n);
             if k > 0 {

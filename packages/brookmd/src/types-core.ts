@@ -429,7 +429,10 @@ export interface ParserConfig {
    * the rest of the config it is read once, when the client is created.
    *
    * Only `[A-Za-z0-9_-]` is kept, up to 64 characters, and a `-` is added unless
-   * the prefix ends in one. Default `""` (plain `fn-1` / `fnref-1`).
+   * the prefix ends in one (two after a prefix of digits only: `fn-7--1`). Later
+   * references to the same note end in `_2`, `_3`, … (`fnref-<prefix>-1_2`).
+   * Prefixes that still differ after this share no id. Default `""` (plain `fn-1` /
+   * `fnref-1` / `fnref-1-2`).
    * The native bindings (React Native, Swift, Kotlin, Flutter) do not have it yet.
    */
   footnoteIdPrefix?: string;

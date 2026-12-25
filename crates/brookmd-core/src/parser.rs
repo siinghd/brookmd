@@ -2011,7 +2011,10 @@ impl StreamParser {
     /// keeps the plain `fn-1` / `fnref-1`.
     ///
     /// Only `[A-Za-z0-9_-]` is kept, up to 64 characters, and a `-` is added unless
-    /// the prefix ends in one. Set it before the first append.
+    /// the prefix ends in one (two after a prefix of digits only: `fn-7--1`). Later
+    /// references to the same note end in `_2`, `_3`, … (`fnref-<prefix>-1_2`).
+    /// Prefixes that still differ after this share no id. Set it before the first
+    /// append.
     pub fn with_footnote_id_prefix(mut self, prefix: &str) -> Self {
         self.set_footnote_id_prefix(prefix);
         self

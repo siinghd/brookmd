@@ -181,10 +181,22 @@ fn ids_and_targets(html: &str) -> (Vec<&str>, Vec<&str>) {
     (values(" id=\""), values(" href=\"#"))
 }
 
+/// `EVERYWHERE` as it must look with the normalized prefix `kept`: the plain render
+/// with the prefix in every id and link, and `_K` for the Kth reference to a note.
+fn expect_prefixed(kept: &str) -> String {
+    let mut html = render(EVERYWHERE);
+    if !kept.is_empty() {
+        for (n, k) in (1..=4).flat_map(|n| (2..=9).map(move |k| (n, k))) {
+            html = html.replace(&format!("fnref-{n}-{k}\""), &format!("fnref-{n}_{k}\""));
+        }
+    }
+    html.replace("fn-", &format!("fn-{kept}")).replace("fnref-", &format!("fnref-{kept}"))
+}
+
 #[test]
 fn id_prefix_goes_into_every_id_and_link_and_nowhere_else() {
-    let want = render(EVERYWHERE).replace("fn-", "fn-m1-").replace("fnref-", "fnref-m1-");
-    assert!(want.contains("id=\"fnref-m1-1-3\"") && want.contains("href=\"#fn-m1-4\""), "{want}");
+    let want = expect_prefixed("m1-");
+    assert!(want.contains("id=\"fnref-m1-1_3\"") && want.contains("href=\"#fn-m1-4\""), "{want}");
     for chunk in [1, 2, 7, usize::MAX] {
         assert_eq!(render_prefixed(EVERYWHERE, "m1-", chunk), want, "chunk {chunk}");
         assert_eq!(render_prefixed(EVERYWHERE, "m1", chunk), want, "a missing `-` is added");
@@ -195,12 +207,17 @@ fn id_prefix_goes_into_every_id_and_link_and_nowhere_else() {
 #[test]
 fn documents_with_different_prefixes_share_no_ids() {
     // `m1`/`m11` and `1`/`11` would meet at `m111` without a separator.
-    let many: String = (1..=12).map(|i| format!("[^n{i}] ")).collect();
-    let docs = ["m1-", "m2-", "m11", "1", "11", ""].map(|p| render_prefixed(&many, p, 3));
+    // Each note is referenced three times: `x` and `x-1`, or no prefix and `1`, would
+    // meet at `x-1-2` and `1-2` if the reference number also followed a `-`.
+    let many = (1..=12).map(|i| format!("[^n{i}] ")).collect::<String>().repeat(3);
+    let docs = [
+        "m1-", "m2-", "m11", "1", "11", "", "x", "x-1", "x-1-2", "x-1_2", "x_1", "1-2", "1_2", "-", "--", "-1", "_",
+    ]
+    .map(|p| render_prefixed(&many, p, 3));
     let mut seen = std::collections::HashSet::new();
     for html in &docs {
         let (ids, targets) = ids_and_targets(html);
-        assert_eq!(ids.len(), 24, "{html}");
+        assert_eq!(ids.len(), 48, "{html}");
         for id in &ids {
             assert!(seen.insert(id.to_string()), "id {id} is used twice");
         }
@@ -221,11 +238,11 @@ fn hostile_id_prefixes_cannot_leave_the_attribute() {
         ("m\u{441}\u{1F600}\u{202E}/..?#%22:", "m22-"),
         ("\"<>&", ""),
         ("--", "--"),
+        ("7", "7--"),
+        ("7-", "7--"),
+        ("7-1", "7-1-"),
     ] {
-        let want = render(EVERYWHERE)
-            .replace("fn-", &format!("fn-{kept}"))
-            .replace("fnref-", &format!("fnref-{kept}"));
-        assert_eq!(render_prefixed(EVERYWHERE, raw, 5), want, "prefix {raw:?}");
+        assert_eq!(render_prefixed(EVERYWHERE, raw, 5), expect_prefixed(kept), "prefix {raw:?}");
     }
     let long = render_prefixed("x[^1]", &"ab".repeat(5_000), 1);
     assert!(long.contains(&format!("href=\"#fn-{}-1\"", "ab".repeat(32))), "{long}");

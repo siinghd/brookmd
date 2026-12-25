@@ -17,7 +17,9 @@ export function configureParser(p: BrookParser, c?: ParserConfig): void {
   p.setGfmAlerts(c?.gfmAlerts ?? true);
   p.setGfmTagfilter(c?.gfmTagfilter ?? false);
   p.setGfmFootnotes(c?.gfmFootnotes ?? false);
-  p.setFootnoteIdPrefix(c?.footnoteIdPrefix ?? "");
+  // Message ids are often numbers in untyped code, which the WASM string glue would
+  // turn into an out-of-bounds read.
+  p.setFootnoteIdPrefix(String(c?.footnoteIdPrefix ?? ""));
   p.setGfmMath(c?.gfmMath ?? false);
   p.setDirAuto(c?.dirAuto ?? false);
   p.setLenientLists(c?.lenientLists ?? false);
