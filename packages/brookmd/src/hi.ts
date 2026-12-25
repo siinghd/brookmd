@@ -279,11 +279,12 @@ const yamlPats: Pat[] = [
 ];
 
 // toml. `[table]` / `[[array]]` headers are `sel` and only at the start of a
-// line (`^` under `m` reads bytes BEHIND the cursor, which are always settled);
+// line (`^` under `m` reads bytes BEHIND the cursor, which are always settled, and
+// also matches after \r, U+2028 and U+2029, so the header has to stop there too);
 // `key =` is `attr` through a lookahead of at most three characters.
 const tomlPats: Pat[] = [
   ["com", /#[^\n]*/y],
-  ["sel", /^\[\[?[^\]\n]*\]\]?/my],
+  ["sel", /^\[\[?[^\]\n\r\u2028\u2029]*\]\]?/my],
   ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["str", /'[^'\n]*'/y],
   ["lt", /\b(?:true|false)\b/y],

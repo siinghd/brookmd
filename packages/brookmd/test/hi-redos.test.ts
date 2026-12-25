@@ -98,6 +98,17 @@ test("every supported language scales linearly on a hex run", () => {
   }
 }, 60_000);
 
+// `^` under the `m` flag matches after `\r`, U+2028 and U+2029 too, so a pattern that
+// starts with it and only stops at `\n` is retried on every such "line" (toml was).
+test("every supported language scales linearly on lines that end without a newline", () => {
+  for (const lang of supportedLangs()) {
+    for (const unit of ["a\r", "a\u2028", "[\r", "[\u2028", "[\u2029", "[[\u2028", "+\u2028", "@@\u2028"]) {
+      const ratio = scaling(lang, (n) => unit.repeat(n / unit.length), 12_000);
+      if (ratio >= SCALING_LIMIT) throw new Error(`highlight(${lang}) costs ${ratio.toFixed(1)}x on lines of ${JSON.stringify(unit)}`);
+    }
+  }
+}, 60_000);
+
 test("the scaling check does catch a quadratic table", () => {
   try {
     // The shape 0.30.0 fixed: a suffix class that overlaps the hex digits.
