@@ -21,10 +21,12 @@ export interface BrookMarkdownAttributes {
   "gfm-alerts"?: Flag;
   "gfm-tagfilter"?: Flag;
   "gfm-footnotes"?: Flag;
+  "footnote-id-prefix"?: string;
   "gfm-math"?: Flag;
   "dir-auto"?: Flag;
   "lenient-lists"?: Flag;
   "soft-breaks"?: Flag;
+  "cjk-friendly"?: Flag;
   a11y?: Flag;
   "unsafe-html"?: Flag;
   "block-html"?: Flag;
