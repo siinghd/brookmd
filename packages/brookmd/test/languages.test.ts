@@ -153,6 +153,38 @@ test("each language colours a realistic snippet exactly", () => {
   }
 });
 
+// Constructs the snippets above do not reach, as `[language, code, tokens]`.
+const DETAILS: Array<[lang: string, code: string, tokens: string[]]> = [
+  // `$#` is the last index of an array, not a comment.
+  ["perl", 'for my $i (0..$#{$aref}) { print "x"; }', ["kw for", "kw my", "var $i", "num 0", "var $#", "var $aref", "kw print", 'str "x"']],
+  ["perl", "$#$r; $#{$s->{xs}}; $r->$#*; $#{xs}; 1 # c", ["var $#", "var $r", "var $#", "var $s", "var $r", "var $#*", "var $#{xs}", "num 1", "com # c"]],
+  // A `#` or a quote inside a regex is part of it.
+  ["perl", "my @p = split /#/, $line; my $n = 1;", ["kw my", "var @p", "rx /#/", "var $line", "kw my", "var $n", "num 1"]],
+  ["perl", `next if /it's/; my $a = 'x'; print "y";`, ["kw next", "kw if", "rx /it's/", "kw my", "var $a", "str 'x'", "kw print", 'str "y"']],
+  ["perl", `if (/^\\/a"/i || $s =~ /=#/x) {}`, ["kw if", `rx /^\\/a"/i`, "var $s", "rx /=#/x"]],
+  ["perl", "if ($s =~ m{^/a#b}) { 1 }", ["kw if", "var $s", "rx m{^/a#b}", "num 1"]],
+  ["perl", "$s =~ s{\\d{2}#}{'}gx; tr{a}{b}; m#a'b#; s|'|#|; qr{\n a # it's\n}x; 1", ["var $s", "rx s{\\d{2}#}{'}gx", "rx tr{a}{b}", "rx m#a'b#", "rx s|'|#|", "rx qr{\n a # it's\n}x", "num 1"]],
+  // Division is not a regex.
+  ["perl", "f($w/2, $h/2); $x / $y / $z; $a/$b/$c; $d/60; # m/s", ["fn f", "var $w", "num 2", "var $h", "num 2", "var $x", "var $y", "var $z", "var $a", "var $b", "var $c", "var $d", "num 60", "com # m/s"]],
+  ["perl", `$x // "a/b"; $n /= 2; $m /= 3; "/";`, ["var $x", 'str "a/b"', "var $n", "num 2", "var $m", "num 3", 'str "/"']],
+  // Double-quoted strings may span lines, and `$"` is a variable.
+  ["perl", 'my $sql = "SELECT *\n FROM t"; # c\nprint "ok";', ["kw my", "var $sql", 'str "SELECT *\n FROM t"', "com # c", "kw print", 'str "ok"']],
+  ["perl", `local $" = ', '; print 1;`, ["kw local", 'var $"', "str ', '", "kw print", "num 1"]],
+  ["elixir", '@sql "SELECT *\n FROM t" # c', ["dec @sql", 'str "SELECT *\n FROM t"', "com # c"]],
+  // The second colon of `::` does not start an atom.
+  ["elixir", "<<x::binary, rest::bits>> = {:ok, a: :b}", ["lt :ok", "attr a", "lt :b"]],
+  ["makefile", "OBJ = $(patsubst %.c,%.o,$(wildcard $(SRC)/*.c)) x", ["attr OBJ", "var $(patsubst %.c,%.o,$(wildcard $(SRC)/*.c))"]],
+  ["makefile", "A = $(foreach d,$(D),$(patsubst %,$(d)/%,$(wildcard $(d)/*.c))) ${f ${x}} 1", ["attr A", "var $(foreach d,$(D),$(patsubst %,$(d)/%,$(wildcard $(d)/*.c)))", "var ${f ${x}}", "num 1"]],
+];
+
+test("details the snippets do not reach", () => {
+  for (const [lang, code, want] of DETAILS) {
+    expect({ code, tokens: tokens(highlight(code, lang)) }).toEqual({ code, tokens: want });
+    expect(text(highlight(code, lang))).toBe(code);
+    for (let seed = 1; seed <= 20; seed++) streamAndCheck(lang, code, seed, 4);
+  }
+});
+
 test("hostile text stays text: only our spans, and every character kept", () => {
   const evil = [
     `</code></pre><script>alert(1)</script>`,
@@ -190,7 +222,7 @@ test("streaming settles on the one-shot markup and never revises a frozen byte",
 // The openers and terminators of these tables, which FRAGMENTS does not have.
 const MORE = [
   "--[[", "--[==[", "[[", "]]", "]==]", "=pod", "=cut", "\n=cut\n", "<#", "#>", '@"\n', '\n"@', "@'\r\n", "\n'@", "{-", "-}", "{-#", "#-}",
-  "''", "'''", "''$", "''\\", "<<EOF\n", "<<-EOF\r\n", "\nEOF\n", "  EOF", "\\\\", "~r/", "~S\"\"\"", 'r"(', ')"', "m/", "s/", "?\"",
+  "''", "'''", "''$", "''\\", "<<EOF\n", "<<-EOF\r\n", "\nEOF\n", "  EOF", "\\\\", "~r/", "~S\"\"\"", 'r"(', ')"', "m/", "s/", "?\"", "m{", "s{", "}{", "}", "/x", "/;", "$#", "::", "m#",
   "url(", "$(", "$#", "'a", "'a'", "key:", " :", "=", "!=", "\r\n", "\r", "[a]", "-eq", "Get-X",
 ];
 
@@ -257,7 +289,7 @@ test("hostile input costs linear time in every language", () => {
   // backtrack over. `tail` is what makes that run fail.
   const units = [
     "/*", "{/*", '"\\', "'\\", "`", "'", '"', "--[[", "--[=", "[=", "[==", "[[", "=a\n", "\n=a", "<#", '@"', '@" ', '@"\n', "{-", "{-#",
-    "''", "'''", "''$", "<<a", "<<a\n", "<<-a_", "~r/", "~{", "~a", 'r"(', "m/", "m/\\", "s/", "s/\\", "s/a/", "qr/", "${", "$(", "$((", "$(a(b", "$", "$#",
+    "''", "'''", "''$", "<<a", "<<a\n", "<<-a_", "~r/", "~{", "~a", 'r"(', "m/", "m/\\", "s/", "s/\\", "s/a/", "qr/", "m{", "m{{", "s{", "s{a}", "s{{a}", "s{a}{", "m{\\", "m#", "s#", "s|", "/", "/a", "/\\", "/\\$\\", "/a/ ", "/;", "$#{", "$#$", "::", "$(a", "$($(a)", "$(()", "${a{", "${", "$(", "$((", "$(a(b", "$", "$#",
     "$a::", "a::", "a-", "-a", "a.a-", "1-", "1.1-", "no.", "[a", "[a.", "a.", "a:", "a =", "a ", "\na ", "\na", "`a", "'a", "'\\a", "?", "#{", "url(", "#a", "-", "=", ":", "<!--",
     "<a", "</", "a\n<", "1.", "1e", "1_", "0x", "0xd", "\\\\", "\\", "@", "!", "&", " ", "\t", "\r", "\n",
   ];
@@ -273,8 +305,15 @@ test("hostile input costs linear time in every language", () => {
         }
       }
     }
+    // `^` also matches after these three, which `[^\n]` runs straight past.
+    for (const word of ["a", "a ", "[", "=a", ";", "-", "<<a", "'"]) {
+      for (const eol of ["\r", "\u2028", "\u2029"]) {
+        const ratio = scaling(lang, (n) => (word + eol).repeat(n / (word.length + 1)), size);
+        if (ratio >= SCALING_LIMIT) throw new Error(`highlight(${lang}) costs ${ratio.toFixed(1)}x on lines of ${JSON.stringify(word + eol)}`);
+      }
+    }
     // One long run after a single opener, in place of many openers.
-    for (const [head, run, tail] of [["<<", "a", ""], ["<<", "a", " "], ["", "a", " x"], ["a", " ", "x"], ["", "-", "!"], ["$(", "a", "("], ["\n", "a", "$"], ["0x", "d", "g"], ["--[", "=", "x"], ['@"', " ", "x"]]) {
+    for (const [head, run, tail] of [["<<", "a", ""], ["<<", "a", " "], ["", "a", " x"], ["a", " ", "x"], ["", "-", "!"], ["$(", "a", "("], ["\n", "a", "$"], ["$(", "()", ""], ["$((", "()", ""], ["/", "\\$\\/", ""], ["/", "a", ""], ["s{a}", " ", "x"], ["m{", "{}", ""], ["s{", "{}", "}"], ["0x", "d", "g"], ["--[", "=", "x"], ['@"', " ", "x"]]) {
       const ratio = scaling(lang, (n) => head + run.repeat(n) + tail, size);
       if (ratio >= SCALING_LIMIT) throw new Error(`highlight(${lang}) costs ${ratio.toFixed(1)}x on ${JSON.stringify([head, run, tail])}`);
     }

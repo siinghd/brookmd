@@ -17,10 +17,13 @@
  * - A form with a terminator also matches without it, up to the end of its line
  *   or of the input. A failed scan would be repeated from every later opener.
  *   (Perl's `m/…/` and the `'…'` of ini and vue may fail, but within one line, and
- *   any later opener would have closed them, so at most twice per line.)
+ *   any later opener would have closed them, so at most twice per line. Perl's
+ *   bare `/…/` may fail anywhere, so its length is capped instead.)
  * - The word a lookahead rejects is consumed whole by a later pattern (`attr` and
  *   `ident` take the same characters), or `a.a.a…` is rescanned from every dot.
  * - Only `ws` starts on whitespace, and no lookahead crosses a line break.
+ * - `^` under the `m` flag also matches after `\r`, U+2028 and U+2029, so a
+ *   pattern that can fail after `^` has to stop at those as well as at `\n`.
  *
  * Lookbehind is avoided because older Safari rejects the whole file over it.
  */
@@ -116,12 +119,25 @@ export const perl: LanguageDef = /* @__PURE__ */ table(
     // POD runs from `=word` at a line start to `=cut`. `(?![\s\S])` is the end of
     // the input, which `$` is not under the `m` flag.
     ["com", /^=[A-Za-z][\s\S]*?(?:^=cut\b[^\n]*|(?![\s\S]))/my],
-    // Ahead of the comment, for `$#items`.
-    ["var", /\$#?(?:\{\^?\w+\}|\w+(?:::\w+)*)|\$[&!@/\\,.]|[@%][A-Za-z_]\w*(?:::\w+)*/y],
+    // Ahead of the comment, for `$#items`, `$#$ref`, `$#{$ref}` and `->$#*`. Ahead
+    // of the strings, for `$"` and `$'`.
+    ["var", /\$#?(?:\{\^?\w+\}|\w+(?:::\w+)*)|\$#(?:[-+*]|(?=[{$]))|\$[&!@/\\,."']|[@%][A-Za-z_]\w*(?:::\w+)*/y],
+    // Ahead of the comment, for a `#` in the pattern or as its delimiter.
+    ["rx", /(?:m|qr)([/!|#])(?:(?!\1)[^\\\n]|\\.)*\1[a-z]*|(?:s|tr|y)([/!|#])(?:(?!\2)[^\\\n]|\\.)*\2(?:(?!\2)[^\\\n]|\\.)*\2[a-z]*/y],
+    // In braces, which nest once (`\d{4}`) and may span lines.
+    [
+      "rx",
+      /(?:(?:m|qr)\{(?:[^{}\\]|\\[\s\S]?|\{(?:[^{}\\]|\\[\s\S]?)*\}?)*\}?|(?:s|tr|y)\{(?:[^{}\\]|\\[\s\S]?|\{(?:[^{}\\]|\\[\s\S]?)*\}?)*\}?(?:[ \t]*\{(?:[^{}\\]|\\[\s\S]?|\{(?:[^{}\\]|\\[\s\S]?)*\}?)*\}?)?)[a-z]*/y,
+    ],
+    // A bare `/…/` or a division? A regex starts on a non-blank, has no `; ` inside,
+    // and is followed by something other than an operand.
+    [
+      "rx",
+      /\/(?![\s/]|=\s)(?:[^/\\\n;]|\\.|;(?![ \t])){1,100}\/[cgimnopsx]*(?=[ \t]{0,8}(?:[,;:?)}\]&|#\r\n]|\.\.|(?:and|or|xor|if|unless|while|until|for|foreach)\b|$))/y,
+    ],
     HASH,
-    DQ,
+    DQ_LINES,
     SQ,
-    ["rx", /(?:m|qr)\/(?:[^/\\\n]|\\.)*\/[a-z]*|(?:s|tr|y)\/(?:[^/\\\n]|\\.)*\/(?:[^/\\\n]|\\.)*\/[a-z]*/y],
     NUM,
     ["ident", /[A-Za-z_]\w*(?:::\w+)*/y],
   ],
@@ -191,8 +207,9 @@ export const elixir: LanguageDef = /* @__PURE__ */ table(
       "rx",
       /~[A-Za-z](?:\/(?:[^/\\\n]|\\.?)*\/?|"(?:[^"\\\n]|\\.?)*"?|\{[^}\n]*\}?|\[[^\]\n]*\]?|\([^)\n]*\)?|\|[^|\n]*\|?)[a-z]*/y,
     ],
-    DQ,
+    DQ_LINES,
     SQ,
+    ["pun", /::/y], // `x::binary` holds no atom
     ["lt", /:[A-Za-z_]\w*[?!]?/y],
     // `?"` is a character, not the start of a string.
     ["num", /\?(?:\\[!-~]|[!-[\]-~])/y],
@@ -235,8 +252,9 @@ export const zig: LanguageDef = /* @__PURE__ */ table(
 export const makefile: LanguageDef = /* @__PURE__ */ table(
   [
     HASH,
-    ["var", /\$(?:\((?:[^()\n]|\([^()\n]*\))*\)?|\{[^}\n]*\}?|[\w@<^+*?%$|])/y],
-    ["sel", /^[^\s:=#$][^:=#$\n]*(?=:(?!=))/my],
+    // Calls nest: `$(patsubst %,$(d)/%,$(wildcard $(SRC)/*.c))`. Four levels deep.
+    ["var", /\$(?:\((?:[^()\n]|\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\)?)*\)?)*\)?)*\)?|\{(?:[^{}\n]|\{[^{}\n]*\}?)*\}?|[\w@<^+*?%$|])/y],
+    ["sel", /^[^\s:=#$][^:=#$\n\r\u2028\u2029]*(?=:(?!=))/my],
     ["attr", /[A-Za-z_][\w.-]*(?=[ \t]*[:+?!]{0,3}=)/y],
     DQ,
     SQ,
