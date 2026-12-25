@@ -305,6 +305,8 @@ const MATH_LINES: &[&str] = &[
     "\\] so *that* holds", "costs $5 and $x$", "$20 each", "**$5** or *$y$*", "\\$5 and $a\\$$", "`$$` as in",
     "`a", "b` c", "- item $$", "- $x", "  $$", "  more", "> quote $$", "> $$", "> E", "```", "~~~", "# Head $x$",
     "| $a | b$ |\n|---|---|", "---", "", "", "$$ - dash", "$$ # hash", "$$ (1)", "$$\\tag{2}", "word",
+    "Rated $$ on the map.", "Rated $$.", "$HOME=/bin is *set*", "$5 per **seat** and `so` on", "pay $7 [a](/) or c_d_e",
+    "$2n + 1$th $3 \\times 3$x",
 ];
 
 fn math_doc(rng: &mut Rng) -> String {

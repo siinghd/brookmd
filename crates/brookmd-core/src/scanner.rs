@@ -515,7 +515,7 @@ fn scan_blockquote(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBl
             let inner_blank = inner.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
             let closes_dollars = para_open && ctx.math && line_starts_with_dollars(inner, 0) && {
                 dollars.advance(bytes, pos);
-                dollars.open
+                dollars.waits_for_closer()
             };
             if inner_blank || (would_start_other_block(inner, 0, ctx) && !closes_dollars) {
                 para_open = false;
@@ -1213,23 +1213,23 @@ pub(crate) fn would_start_other_block(bytes: &[u8], start: usize, ctx: ScanCtx<'
 /// ordinary paragraphs pay nothing.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OpenDollars {
-    /// Line start up to which `open` accounts for the text.
+    /// Line start up to which `state` accounts for the text.
     upto: usize,
-    open: bool,
+    state: Dollars,
     /// Open code fence inside a list item (see [`Self::closes_in_item`]).
     fence: Option<(u8, usize)>,
 }
 
 impl OpenDollars {
     pub(crate) fn new(start: usize) -> Self {
-        Self { upto: start, open: false, fence: None }
+        Self { upto: start, state: Dollars::Closed, fence: None }
     }
 
     /// Advance over the lines before the line start `pos`, all paragraph text.
     pub(crate) fn advance(&mut self, bytes: &[u8], pos: usize) {
         while self.upto < pos {
             let next = line_end(bytes, self.upto);
-            self.open = dollars_open_after(&bytes[self.upto..next], self.open);
+            self.state = dollars_after(&bytes[self.upto..next], self.state);
             self.upto = next;
         }
     }
@@ -1241,7 +1241,11 @@ impl OpenDollars {
             return false;
         }
         self.advance(bytes, pos);
-        self.open
+        self.waits_for_closer()
+    }
+
+    pub(crate) fn waits_for_closer(&self) -> bool {
+        matches!(self.state, Dollars::Open { math: true, empty: false })
     }
 
     /// [`Self::closes_at`] for an under-indented line below a list item. The text
@@ -1268,14 +1272,23 @@ impl OpenDollars {
                 || is_blank_line(text, 0)
                 || would_start_other_block(text, 0, no_math)
             {
-                self.open = false;
+                self.state = Dollars::Closed;
             }
             if self.fence.is_none() {
-                self.open = dollars_open_after(line, self.open);
+                self.state = dollars_after(line, self.state);
             }
         }
-        self.open
+        self.waits_for_closer()
     }
+}
+
+/// Inline `$$` state at a line start of paragraph text.
+#[derive(Clone, Copy, Debug)]
+enum Dollars {
+    Closed,
+    /// `math`: the opener reads as math and not as a stray `$$` in prose.
+    /// `empty`: nothing but whitespace has followed it.
+    Open { math: bool, empty: bool },
 }
 
 fn line_starts_with_dollars(bytes: &[u8], start: usize) -> bool {
@@ -1283,22 +1296,31 @@ fn line_starts_with_dollars(bytes: &[u8], start: usize) -> bool {
     indent <= 3 && body.starts_with(b"$$")
 }
 
-/// Whether an inline `$$` is open after `line`, given whether one was open before.
-/// Follows the inline parser: a backslash escapes the next byte, a code span
-/// hides its content, any run of two or more `$` opens, and the next such run
-/// closes. Code spans are matched within the line only, because later lines may
-/// not have arrived yet.
-fn dollars_open_after(line: &[u8], mut open: bool) -> bool {
+/// The inline `$$` state after `line`, given the state before it. Follows the
+/// inline parser: a backslash escapes the next byte, a code span hides its
+/// content, any run of two or more `$` opens, and the next such run closes. Code
+/// spans are matched within the line only, because later lines may not have
+/// arrived yet.
+fn dollars_after(line: &[u8], mut state: Dollars) -> Dollars {
     let run_at = |i: usize| line[i..].iter().take_while(|&&b| b == b'$').count();
+    if let Dollars::Open { empty, .. } = &mut state {
+        // In a quote the line still carries its `>` markers.
+        *empty &= line.iter().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'>'));
+    }
     let mut i = 0;
     while i < line.len() {
+        let open = matches!(state, Dollars::Open { .. });
         match line[i] {
             b'$' => {
                 let run = run_at(i);
                 // A closer takes two `$`; an opener's extra `$`s are content.
                 i += if open { run.min(2) } else { run };
-                if run >= 2 {
-                    open = !open;
+                if open && run >= 2 {
+                    state = Dollars::Closed;
+                } else if run >= 2 {
+                    let rest = &line[i..];
+                    let empty = is_blank_line(rest, 0);
+                    state = Dollars::Open { math: empty || reads_as_display_math(rest), empty };
                 }
             }
             b'\\' if !open => i += 2,
@@ -1309,7 +1331,15 @@ fn dollars_open_after(line: &[u8], mut open: bool) -> bool {
             _ => i += 1,
         }
     }
-    open
+    state
+}
+
+/// Does the text after an unclosed `$$` on its line read as math? A `$$` in prose
+/// (`Rated $$ on the map.`) must not claim the opener of a real block below it, or
+/// that block's closer would open a new one and swallow the rest of the document.
+fn reads_as_display_math(rest: &[u8]) -> bool {
+    rest.iter().any(|b| crate::inline::TEX_SIGNS.contains(b))
+        || (rest.iter().any(u8::is_ascii_alphabetic) && !crate::inline::has_word(rest))
 }
 
 /// An allowlisted component open tag at the line start interrupts a paragraph,

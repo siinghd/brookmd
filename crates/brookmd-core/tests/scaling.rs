@@ -400,6 +400,42 @@ fn component_one_line(target: usize) -> String {
     format!("<Chart>{}", repeat_to("data point with **bold** and `code` in it ", target))
 }
 
+/// Prose inside a component that keeps naming its close tag. Each one looks like the
+/// end of the block for a moment, and must not cost a reparse of the whole body.
+fn component_midline_close(target: usize) -> String {
+    format!("<Chart>\n{}", repeat_to("a </Chart> b\n", target))
+}
+
+fn component_midline_close_one_line(target: usize) -> String {
+    format!("<Chart>\n{}", repeat_to("a </Chart> b ", target))
+}
+
+fn component_midline_close_spaced(target: usize) -> String {
+    format!("<Chart>\n{}", repeat_to("use </Chart> then\n\nmore words here\n\n", target))
+}
+
+/// Stacked open tags on one line must not nest a block each.
+fn component_stacked_opens(target: usize) -> String {
+    repeat_to("<Chart>", target)
+}
+
+/// One long line behind an open price or shell variable, which no `$` ever settles.
+fn price_line(target: usize) -> String {
+    format!("$5 {}", repeat_to("per seat ", target))
+}
+
+fn price_mid_line(target: usize) -> String {
+    format!("It is $5 for a, $6 for b, {}", repeat_to("per *seat* ", target))
+}
+
+fn price_word(target: usize) -> String {
+    format!("$5{}", repeat_to("a", target))
+}
+
+fn shell_line(target: usize) -> String {
+    format!("$PATH={}", repeat_to("/usr/bin and ", target))
+}
+
 /// A quoted close tag on the opening line must not keep the cache from arming.
 fn component_quoted_close(target: usize) -> String {
     format!("<Chart>end with `</Chart>` please\n{}", component_block_open(target).split_off(8))
@@ -1359,6 +1395,76 @@ fn shapes() -> Vec<Shape> {
             rendered: Linear,
         },
         Shape {
+            name: "component_midline_close",
+            gen: component_midline_close,
+            opts: chart_tag,
+            chunk: 4,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_midline_close_one_line",
+            gen: component_midline_close_one_line,
+            opts: chart_tag,
+            chunk: 4,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_midline_close_spaced",
+            gen: component_midline_close_spaced,
+            opts: chart_tag,
+            chunk: 4,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "price_line",
+            gen: price_line,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "price_mid_line",
+            gen: price_mid_line,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "price_word",
+            gen: price_word,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "shell_line",
+            gen: shell_line,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
             name: "component_quoted_close",
             gen: component_quoted_close,
             opts: chart_tag,
@@ -2303,6 +2409,22 @@ fn wrapper_body_prefix_is_wall_linear() {
         r.vs_control,
         limits.vs_control,
     );
+}
+
+/// A line of nothing but open tags. One append: each stacked tag used to nest a
+/// block that parsed the rest of the line again.
+#[test]
+fn stacked_component_opens_are_linear() {
+    let opts = Opts { component_tags: &["Chart"], ..Opts::default() };
+    let work = |n: usize| {
+        let md = component_stacked_opens(n);
+        measure(&md, md.len(), opts).rendered as f64
+    };
+    let ratio = work(64 * 1024) / work(4 * 1024);
+    assert!(ratio < linear_limit(16.0), "{ratio:.1}x work for 16x input");
+    let md = component_stacked_opens(16 * 1024);
+    let per_byte = measure(&md, md.len(), opts).rendered as f64 / md.len() as f64;
+    assert!(per_byte < 4.0, "the line is parsed {per_byte:.1} times over");
 }
 
 /// A run of link openers whose destination or title never closes. Each opener

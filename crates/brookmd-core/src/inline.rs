@@ -48,6 +48,17 @@ pub fn render_inline_boundary(input: &str, opts: &RenderOpts, out: &mut String) 
     render_inline_core(input, opts, out, Pass::Track)
 }
 
+/// [`render_inline_boundary`] for text that starts with an open `$` known to be
+/// literal for now. The cut may lie past that `$`, so it only holds until the
+/// `$` is settled otherwise.
+pub(crate) fn render_inline_boundary_past_dollar(
+    input: &str,
+    opts: &RenderOpts,
+    out: &mut String,
+) -> usize {
+    render_inline_core(input, opts, out, Pass::TrackPastDollar)
+}
+
 /// A paragraph's leading spaces or tabs are not content (CommonMark §4.8: the
 /// raw content is the lines "with initial and final spaces or tabs removed"),
 /// so every paragraph-flavored render skips them. The CONTINUATION lines' own
@@ -332,12 +343,15 @@ enum Pass {
     Plain,
     /// Render and compute the settled cut.
     Track,
+    /// [`Pass::Track`] for text that starts with a literal `$` (see
+    /// [`literal_open_dollar`]), which does not hold the cut back.
+    TrackPastDollar,
     /// Render a prefix that is already settled: never speculate.
     Settled,
 }
 
 fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pass) -> usize {
-    let track = pass == Pass::Track;
+    let track = matches!(pass, Pass::Track | Pass::TrackPastDollar);
     let open_tail = opts.open_tail && pass != Pass::Settled;
     // Deterministic complexity probe (feature `perf_counters` only; compiled out
     // of every real build). Every byte entering the inline renderer is counted —
@@ -646,7 +660,8 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                         pos = end;
                     }
                     literal => {
-                        if literal == DollarMath::Undecided && track && pos < unstable {
+                        let assumed = pass == Pass::TrackPastDollar && pos == 0;
+                        if literal == DollarMath::Undecided && !assumed && track && pos < unstable {
                             unstable = pos; // a later `$` could form inline math
                         }
                         out.push('$');
@@ -1212,8 +1227,9 @@ enum DollarMath {
 ///     pandoc rule), so in `$5 and $10` nothing closes;
 ///   - content that starts with a digit and contains whitespace, closed by a `$`
 ///     that runs into a letter, is a price followed by the start of real math
-///     (`$5** and *$x$`). The whitespace condition keeps `the $3$D space` and
-///     `the $2$nd item` as math.
+///     (`$5** and *$x$`), unless it reads as a formula itself. That and the
+///     whitespace condition keep `$3 \times 3$x grid`, `the $2n + 1$th item` and
+///     `the $3$D space` as math.
 fn closes_single_dollar(bytes: &[u8], content_start: usize, closer: usize) -> bool {
     let content = &bytes[content_start..closer];
     let is_ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
@@ -1224,9 +1240,24 @@ fn closes_single_dollar(bytes: &[u8], content_start: usize, closer: usize) -> bo
         Some(b) if b.is_ascii_digit() => false,
         Some(b) if b.is_ascii_alphabetic() => {
             !(content[0].is_ascii_digit() && content.iter().any(|b| is_ws(b)))
+                || is_digit_led_formula(content)
         }
         _ => true,
     }
+}
+
+/// Is the text between a digit-led `$` and the next one a formula, and not a price
+/// and some prose? `=` and `_` prove nothing here: `$5 and _$x$_` is prose.
+fn is_digit_led_formula(content: &[u8]) -> bool {
+    content.contains(&b'^')
+        || content.windows(2).any(|w| w[0] == b'\\' && w[1].is_ascii_alphabetic())
+        || (!has_word(content)
+            && content.last().is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b')' | b']')))
+}
+
+/// Two letters in a row: prose, or a TeX command (which has a sign of its own).
+pub(crate) fn has_word(text: &[u8]) -> bool {
+    text.windows(2).any(|w| w.iter().all(u8::is_ascii_alphabetic))
 }
 
 /// Should the unclosed body of a single `$` be shown as math while it is still
@@ -1234,21 +1265,48 @@ fn closes_single_dollar(bytes: &[u8], content_start: usize, closer: usize) -> bo
 /// guessing wrong flashes prose as a formula until the block settles, so guess
 /// math only for a body that looks like TeX. Never consulted for finished text.
 pub(crate) fn open_dollar_looks_like_tex(body: &[u8]) -> bool {
-    // A shell-style name, `$HOME` or `${HOME}`. While the name still reaches the
-    // end of the text it could become one, so it does not count as math yet.
-    let name = body.strip_prefix(b"{").unwrap_or(body);
-    if name.first().map_or(true, u8::is_ascii_uppercase) {
-        let is_name = |b: &&u8| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'_');
-        let len = name.iter().take_while(is_name).count();
-        if len >= 3 || len == name.len() {
+    // While a shell-style name still reaches the end of the text it could become
+    // a longer one, so it does not count as math yet.
+    if let Some((len, at_end)) = shell_name(body) {
+        if len >= 3 || at_end {
             return false;
         }
     }
     if body.iter().any(|b| TEX_SIGNS.contains(b)) {
         return true;
     }
-    !body.first().is_some_and(u8::is_ascii_digit)
-        && !body.windows(2).any(|w| w.iter().all(u8::is_ascii_alphabetic))
+    !body.first().is_some_and(u8::is_ascii_digit) && !has_word(body)
+}
+
+/// Length of the shell-style name (`$HOME`, `${HOME}`) that `body` starts with or
+/// could still start with, and whether it reaches the end of `body`.
+fn shell_name(body: &[u8]) -> Option<(usize, bool)> {
+    let name = body.strip_prefix(b"{").unwrap_or(body);
+    if !name.first().map_or(true, u8::is_ascii_uppercase) {
+        return None;
+    }
+    let is_name = |b: &&u8| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'_');
+    let len = name.iter().take_while(is_name).count();
+    Some((len, len == name.len()))
+}
+
+/// What can still change an open `$` that [`open_dollar_looks_like_tex`] rejects.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum LiteralDollar {
+    /// Only another `$`.
+    UntilDollar,
+    /// Another `$`, or one of [`TEX_SIGNS`].
+    UntilTexSign,
+}
+
+/// Is the single `$` before the unclosed `body` literal, and sure to stay so while
+/// plain text is added? `None` if it is math, or could turn into it at any byte.
+pub(crate) fn literal_open_dollar(body: &[u8]) -> Option<LiteralDollar> {
+    if shell_name(body).is_some_and(|(len, _)| len >= 3) {
+        return Some(LiteralDollar::UntilDollar);
+    }
+    let stays = body.first().is_some_and(u8::is_ascii_digit) || has_word(body);
+    (stays && !body.iter().any(|b| TEX_SIGNS.contains(b))).then_some(LiteralDollar::UntilTexSign)
 }
 
 /// Bytes that mark an unclosed `$` body as TeX wherever they appear.

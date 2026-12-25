@@ -341,6 +341,61 @@ fn a_digit_led_span_may_run_into_a_letter() {
 }
 
 #[test]
+fn a_digit_led_formula_may_run_into_a_letter() {
+    assert_eq!(
+        check("A $3 \\times 3$x grid and $2n + 1$th item\n"),
+        format!("<p>A {}x grid and {}th item</p>", inline("3 \\times 3"), inline("2n + 1"))
+    );
+    assert_eq!(
+        check("$2 \\times 3$D and $2 x^2$s and $3 (n + 1)$th\n"),
+        format!("<p>{}D and {}s and {}th</p>", inline("2 \\times 3"), inline("2 x^2"), inline("3 (n + 1)"))
+    );
+    // Prices before real math, with nothing in between that makes a formula.
+    let x = inline("x");
+    assert_eq!(check("$5 ($x$ units)\n"), format!("<p>$5 ({x} units)</p>"));
+    assert_eq!(check("$5 and _$x$_\n"), format!("<p>$5 and <em>{x}</em></p>"));
+    assert_eq!(check("**$5** / *$x$*\n"), format!("<p><strong>$5</strong> / <em>{x}</em></p>"));
+}
+
+/// Text behind a price streams through a provisional prefix that must give way as
+/// soon as something settles the `$` otherwise.
+#[test]
+fn text_behind_a_price_streams_like_one_shot() {
+    let long = "per **seat** and [a](b) *or* `so` for www.a.org and me@b.org";
+    for lead in ["$5 ", "It is $5 ", "a *b* $5.99, ", "$HOME=", "Set ${HOME} ", "$foo ", "$5", "- $5 ", "# $5 "] {
+        for tail in [
+            "", " x = 3 so on", " and $x$ too", "$ too", " \\$ too", " $6 for more *of* it",
+            "\nmore *of* it $y$", "\n\nNext", "\n---\nq", " [^1] and [^1]\n\n[^1]: note", " <b>x</b> a^b",
+        ] {
+            let md = format!("{lead}{long}{tail}");
+            for footnotes in [false, true] {
+                if tail.contains("[^1]") && !footnotes {
+                    continue; // a link definition then, which reaches back when it arrives
+                }
+                let parser = || {
+                    StreamParser::new()
+                        .with_gfm_math(true)
+                        .with_gfm_autolinks(true)
+                        .with_gfm_footnotes(footnotes)
+                };
+                let mut live = parser();
+                for at in 0..md.len() {
+                    live.append(&md[at..at + 1]);
+                    let mut once = parser();
+                    once.append(&md[..=at]);
+                    assert_eq!(collect(&live), collect(&once), "open view at {:?}", &md[..=at]);
+                }
+                live.finalize();
+                let mut once = parser();
+                once.append(&md);
+                once.finalize();
+                assert_eq!(collect(&live), collect(&once), "settled: {md:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn escaped_dollars_inside_math() {
     assert_eq!(check("$\\$5$ fee\n"), format!("<p>{} fee</p>", inline("\\$5")));
     // Only the `$` right after the backslash is escaped; the next one closes.
@@ -455,6 +510,17 @@ fn dollars_that_open_nothing_leave_a_following_block_alone() {
         ("Use $$y$$ as in", &*format!("Use {} as in", display("y"))),
     ] {
         assert_eq!(check(&format!("{lead}\n$$\nx\n$$\n")), format!("<p>{html}</p>{block}"));
+    }
+    // A `$$` in prose: a price range or a rating.
+    for lead in ["Rated $$ on the map.", "Rated $$.", "Cheap ($$)", "Rated $$ (4.5/5)", "Runs $ to $$$ here.", "Rated $$"] {
+        assert_eq!(
+            check(&format!("{lead}\n$$\nx\n$$\nThen text.\n\n# H\n")),
+            format!("<p>{lead}</p>{block}<p>Then text.</p><h1>H</h1>")
+        );
+        let html = check(&format!("- {lead}\n$$\nx\n$$\n\nAfter\n"));
+        assert_eq!(html, format!("<ul>\n<li>{lead}</li>\n</ul>{block}<p>After</p>"));
+        let html = check(&format!("> {lead}\n> $$\n> x\n> $$\n\nAfter\n"));
+        assert_eq!(html, format!("<blockquote>\n<p>{lead}</p>\n{block}\n</blockquote><p>After</p>"));
     }
     // A fence or an earlier paragraph of the same item does not leave one open.
     let html = check("- a\n  ```\n  $$\n  ```\n$$\nx\n$$\n");

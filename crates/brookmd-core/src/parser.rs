@@ -71,7 +71,8 @@ fn first_line_alert_undecided(stripped: &[u8]) -> bool {
     })
 }
 use crate::inline::{
-    open_dollar_looks_like_tex, open_tag_streaming_quote, render_inline, render_inline_boundary, render_inline_para,
+    literal_open_dollar, open_dollar_looks_like_tex, open_tag_streaming_quote, render_inline,
+    render_inline_boundary, render_inline_boundary_past_dollar, render_inline_para, LiteralDollar,
     render_inline_para_boundary, render_inline_para_settled, render_inline_settled,
     TEX_SIGNS,
 };
@@ -668,6 +669,61 @@ struct ParagraphCache {
     /// Whether an inline `$$` is still open at the start of the line holding `cut`
     /// (see [`OpenDollars`]); decides if a later `$$` line ends the paragraph.
     dollars: OpenDollars,
+    /// Text settled past a literal `$` that holds `cut` back.
+    past_dollar: Option<PastDollar>,
+}
+
+/// A second, provisional settled prefix for a paragraph whose `cut` is stuck on an
+/// open `$` that reads as a price or a shell variable (`$5 per seat…`).
+///
+/// A later `$` could still make math of everything after that `$`, so `cut` cannot
+/// pass it. But while the text stays on one line and nothing in it can change the
+/// verdict (see [`literal_open_dollar`]), it renders as if the `$` were settled, and
+/// only the short tail needs rendering again. When such a byte does arrive this is
+/// thrown away and rendering resumes from `cut`.
+struct PastDollar {
+    /// Absolute offset up to which the text is rendered into `inner`.
+    cut: usize,
+    /// Rendered inline HTML from the paragraph's own `cut` (the `$`) to `cut`.
+    inner: String,
+    /// Absolute offset up to which the text is known not to change the verdict.
+    scanned: usize,
+    until: LiteralDollar,
+}
+
+impl PastDollar {
+    /// Arm at the `$` at `dollar`, with the paragraph text running to the buffer
+    /// end. `None` unless that `$` is literal for now and some text after it is
+    /// already settled.
+    fn build(buffer: &str, dollar: usize, opts: &RenderOpts) -> Option<Self> {
+        let text = &buffer[dollar..];
+        let body = text.as_bytes().strip_prefix(b"$")?;
+        if !opts.gfm_math || matches!(body.first()?, b'$' | b' ' | b'\t') {
+            return None;
+        }
+        let until = literal_open_dollar(body)?;
+        if Self::changes_verdict(body, until, opts.gfm_footnotes) {
+            return None;
+        }
+        let rel = render_inline_boundary_past_dollar(text, opts, &mut String::new());
+        if rel <= 1 {
+            return None;
+        }
+        let mut inner = String::new();
+        render_inline_settled(&text[..rel], opts, &mut inner);
+        Some(Self { cut: dollar + rel, inner, scanned: buffer.len(), until })
+    }
+
+    /// Could `added` make the `$` anything but literal, or end the line? With
+    /// footnotes on it also stops at a `^`, so a reference never gets in here and
+    /// its numbering stays with the paragraph.
+    fn changes_verdict(added: &[u8], until: LiteralDollar, footnotes: bool) -> bool {
+        added.iter().any(|b| {
+            matches!(b, b'$' | b'\n' | b'\r')
+                || (until == LiteralDollar::UntilTexSign && TEX_SIGNS.contains(b))
+                || (footnotes && *b == b'^')
+        })
+    }
 }
 
 /// Incremental render state for an open paragraph that is one speculative,
@@ -3662,7 +3718,24 @@ impl StreamParser {
         // path produces.
         let mut suspended = false;
         let mut block_end = len;
-        match paragraph_end(bytes, cache.start, cache.cut, &mut cache.dollars, ctx) {
+        if let Some(past) = &mut cache.past_dollar {
+            if PastDollar::changes_verdict(&bytes[past.scanned..], past.until, self.gfm_footnotes) {
+                if cache.cut == cache.start {
+                    return None; // nothing else is settled
+                }
+                cache.past_dollar = None;
+            } else {
+                past.scanned = len;
+            }
+        }
+        // Behind a literal `$` the paragraph runs on in the same line, so it can't
+        // have ended.
+        let para_end = if cache.past_dollar.is_some() {
+            ParaEnd::No
+        } else {
+            paragraph_end(bytes, cache.start, cache.cut, &mut cache.dollars, ctx)
+        };
+        match para_end {
             ParaEnd::No => {}
             ParaEnd::OpenBlank(s) => {
                 suspended = true;
@@ -3696,10 +3769,18 @@ impl StreamParser {
         // closed emphasis / code spans / inline links, but not an unpaired opener
         // or unclosed construct. `boundary_rel` is relative to the active slice.
         let mut active = String::new();
+        let from = cache.past_dollar.as_ref().map_or(cache.cut, |past| past.cut);
         let boundary_rel =
-            render_inline_para_boundary(&self.buffer[cache.cut..content_end], &opts, &mut active);
-        let new_cut = cache.cut + boundary_rel;
-        if new_cut > cache.cut {
+            render_inline_para_boundary(&self.buffer[from..content_end], &opts, &mut active);
+        let new_cut = from + boundary_rel;
+        if let Some(past) = &mut cache.past_dollar {
+            if new_cut > past.cut {
+                render_inline_para_settled(&self.buffer[past.cut..new_cut], &opts, &mut past.inner);
+                past.cut = new_cut;
+                active.clear();
+                render_inline_para(&self.buffer[past.cut..content_end], &opts, &mut active);
+            }
+        } else if new_cut > cache.cut {
             // Commit [cut..new_cut] by rendering that segment on its own — a clean
             // boundary guarantees it equals its slice of the full render — then
             // re-render the now-shorter active tail. Resolve the just-committed
@@ -3711,6 +3792,14 @@ impl StreamParser {
             cache.cut = new_cut;
             active.clear();
             render_inline_para(&self.buffer[cache.cut..content_end], &opts, &mut active);
+        }
+        // The next append can start further on if a literal `$` holds the cut back.
+        if cache.past_dollar.is_none() && content_end == len && bytes.get(cache.cut) == Some(&b'$') {
+            cache.past_dollar = PastDollar::build(&self.buffer, cache.cut, &opts);
+            if let Some(past) = &cache.past_dollar {
+                active.clear();
+                render_inline_para(&self.buffer[past.cut..content_end], &opts, &mut active);
+            }
         }
         // Resolve the speculative active tail per-append from a discarded
         // OVERLAY seeded lazily from the frozen-prefix occurrence map (does NOT
@@ -3727,13 +3816,20 @@ impl StreamParser {
         // 2× via an intermediate `inner` String). Matches `render_paragraph`'s
         // `<p…>` opener and trailing trim.
         let mut html = String::with_capacity(
-            cache.committed_inner.len() + active.len() + opts.dir().len() + 8,
+            cache.committed_inner.len()
+                + cache.past_dollar.as_ref().map_or(0, |past| past.inner.len())
+                + active.len()
+                + opts.dir().len()
+                + 8,
         );
         html.push_str("<p");
         html.push_str(opts.dir());
         html.push('>');
         let body_start = html.len();
         html.push_str(&cache.committed_inner);
+        if let Some(past) = &cache.past_dollar {
+            html.push_str(&past.inner);
+        }
         html.push_str(&active);
         while html.len() > body_start
             && matches!(
@@ -7432,7 +7528,16 @@ fn alnum_run_stays_open(bytes: &[u8], from: usize, to: usize) -> bool {
 fn build_alnum_tail_cache(buffer: &str, start: usize, id: u64) -> Option<AlnumTailCache> {
     let bytes = buffer.as_bytes();
     let len = bytes.len();
-    if start >= len || !alnum_run_stays_open(bytes, start, len) {
+    // A literal `$` in front (`$5aaa…`) changes nothing: only another `$` or a TeX
+    // sign could make math of it, and neither is alphanumeric.
+    let run = match bytes.get(start) {
+        Some(b'$') => {
+            literal_open_dollar(&bytes[start + 1..])?;
+            start + 1
+        }
+        _ => start,
+    };
+    if run >= len || !alnum_run_stays_open(bytes, run, len) {
         return None;
     }
     let mut body = String::with_capacity(len - start);
@@ -7592,8 +7697,10 @@ fn build_paragraph_cache(
     }
     let mut tmp = String::new();
     let cut = start + render_inline_para_boundary(&buffer[start..content_end], opts, &mut tmp);
+    let mut past_dollar = None;
     if cut <= start {
-        return None;
+        // A paragraph that opens with a price has nothing settled before its `$`.
+        past_dollar = Some(PastDollar::build(buffer, start, opts)?);
     }
     // Render the settled prefix with placeholder tokens (when footnotes on), then
     // resolve them into `committed_inner` from the committed occurrence baseline,
@@ -7611,6 +7718,7 @@ fn build_paragraph_cache(
         fn_occ,
         fn_nums: RegionFnNums::new(start, fn_next),
         dollars: OpenDollars::new(start),
+        past_dollar,
     })
 }
 
