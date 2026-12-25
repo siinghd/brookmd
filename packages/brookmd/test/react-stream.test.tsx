@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, spyOn } from "bun:test";
+import { test, expect, afterEach, beforeAll, spyOn } from "bun:test";
 import { GlobalWindow } from "happy-dom";
 import { createElement, act } from "react";
 import type { FromWorker, ToWorker, WorkerLike } from "../src/types";
@@ -68,6 +68,12 @@ function latestStream(): { worker: FakeWorker; streamId: number } {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// An unmount destroys its client one macrotask later. Let that run inside the test that
+// caused it, or it lands in the call log of the next one.
+afterEach(async () => {
+  await tick();
+});
 
 async function mount(node: ReturnType<typeof createElement>) {
   const { createRoot } = await import("react-dom/client");

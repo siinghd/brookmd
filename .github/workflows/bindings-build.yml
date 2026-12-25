@@ -4,7 +4,7 @@ name: bindings-build
 # `crates/brookmd-ffi`. The `ffi-test` job also closes a gap: the FFI crate's own
 # `cargo test` / `clippy` run nowhere else today. `kotlin` and `swift` regenerate
 # the committed bindings (drift check) and run the wire-golden smoke tests on the
-# host — the JVM on ubuntu, the macOS slice on macos-14. Device targets are not
+# host — the JVM on ubuntu, the macOS slice on macos-15. Device targets are not
 # validated here.
 on:
   pull_request:
@@ -84,7 +84,7 @@ jobs:
 
   swift:
     name: swift (drift + XCFramework + swift test)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

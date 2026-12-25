@@ -69,7 +69,7 @@ jobs:
   # XCFramework the podspec vendors — identical recipe to rn-build.yml's `ios` job.
   ios:
     name: ios (XCFramework)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

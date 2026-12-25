@@ -100,7 +100,7 @@ jobs:
 
   ios-simulator:
     name: ios (simulator XCTest goldens)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -123,7 +123,7 @@ jobs:
           xcodebuild -list
           xcodebuild test \
             -scheme BrookMd \
-            -destination 'platform=iOS Simulator,name=iPhone 15,OS=latest' \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
             -resultBundlePath TestResults.xcresult
 
       - name: Upload xcresult bundle

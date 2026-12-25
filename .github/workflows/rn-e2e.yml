@@ -177,9 +177,7 @@ jobs:
 
   ios-app:
     name: ios (app e2e on simulator)
-    # RN 0.86's pods require Xcode >= 16.1; macos-14 ships 15.4. macos-15 ships
-    # Xcode 16.0–16.4 (default 16.4). (device-validate.yml stays on macos-14: its
-    # bare SPM package has no such requirement.)
+    # RN 0.86's pods require Xcode >= 16.1. macos-15 ships 16.0–16.4 (default 16.4).
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -228,7 +226,7 @@ jobs:
         run: node scripts/build.mjs
 
       # Assemble the XCFramework the podspec vendors (device + fat simulator slices).
-      # The simulator slice (arm64 sim, for the M1 macos-14 runner) is what the app
+      # The simulator slice (arm64 sim, for the Apple silicon macos-15 runner) is what the app
       # links against.
       - name: Build XCFramework (device + simulator)
         working-directory: packages/brookmd-react-native

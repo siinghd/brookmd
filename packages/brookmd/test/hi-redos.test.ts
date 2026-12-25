@@ -110,13 +110,14 @@ test("every supported language scales linearly on lines that end without a newli
 }, 60_000);
 
 test("the scaling check does catch a quadratic table", () => {
+  // At the full size: on short input the fixed costs hide most of the difference.
   try {
     // The shape 0.30.0 fixed: a suffix class that overlaps the hex digits.
     registerLanguage("quadratic", { pats: [["num", /\b0x[\da-fA-F_]+[lLfFdDuU]*\b/y], ["ident", /\w+/y]] });
-    expect(scaling("quadratic", hexRun, 8_000)).toBeGreaterThan(SCALING_LIMIT * 2);
+    expect(scaling("quadratic", hexRun)).toBeGreaterThan(SCALING_LIMIT * 2);
     // The shape c1f8f1b fixed: a failed scan repeated from every opener.
     registerLanguage("rescan", { pats: [["com", /\/\*[\s\S]*?\*\//y], ["pun", /[/*{]/y]] });
-    expect(scaling("rescan", (n) => "{/*".repeat(n / 3), 8_000)).toBeGreaterThan(SCALING_LIMIT * 2);
+    expect(scaling("rescan", (n) => "{/*".repeat(n / 3))).toBeGreaterThan(SCALING_LIMIT * 2);
   } finally {
     __resetLanguages();
   }
