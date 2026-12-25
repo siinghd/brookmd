@@ -67,6 +67,38 @@ const MARKDOWN = [
   "end\n",
 ].join("\n\n");
 
+/** The rows of the numbers against where each line of the code really is. */
+const misplacedNumbers = (pre) =>
+  pre.evaluate((el) => {
+    const code = el.querySelector("code");
+    const top = code.getBoundingClientRect().top;
+    const numbers = code.getAttribute("data-brook-lines").split("\n");
+    const drawn = parseFloat(getComputedStyle(code, "::before").height);
+    // Not the computed line height: rows are rounded down to 1/64px, which adds up.
+    const rowHeight = drawn / (numbers.length - 1);
+    const wrong = [];
+    const range = document.createRange();
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    let line = 1;
+    let atStart = true;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (let i = 0; i < node.length; i++) {
+        if (node.data[i] === "\n") {
+          line++;
+          atStart = true;
+        } else if (atStart) {
+          atStart = false;
+          range.setStart(node, i);
+          range.setEnd(node, i + 1);
+          const row = Math.floor((range.getBoundingClientRect().top - top + 4) / rowHeight);
+          if (numbers[row] !== String(line)) wrong.push(`line ${line} is on row ${row}, which says "${numbers[row]}"`);
+        }
+      }
+    }
+    if (Math.abs(drawn - code.getBoundingClientRect().height) > 1) wrong.push(`numbers ${drawn}px, code ${code.getBoundingClientRect().height}px`);
+    return wrong;
+  });
+
 const browser = await launchChromium();
 try {
   for (const renderer of ["DOM", "React"]) {
@@ -144,37 +176,7 @@ try {
     };
     assert.deepEqual(await selectAndCopy(), [CODE.trimEnd(), CODE.trimEnd()]);
 
-    /** The rows of the numbers against where each line of the code really is. */
-    const misplaced = () =>
-      pre.evaluate((el) => {
-        const code = el.querySelector("code");
-        const style = getComputedStyle(code);
-        const rowHeight = parseFloat(style.lineHeight);
-        const top = code.getBoundingClientRect().top;
-        const numbers = code.getAttribute("data-brook-lines").split("\n");
-        const wrong = [];
-        const range = document.createRange();
-        const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
-        let line = 1;
-        let atStart = true;
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          for (let i = 0; i < node.length; i++) {
-            if (node.data[i] === "\n") {
-              line++;
-              atStart = true;
-            } else if (atStart) {
-              atStart = false;
-              range.setStart(node, i);
-              range.setEnd(node, i + 1);
-              const row = Math.floor((range.getBoundingClientRect().top - top + 4) / rowHeight);
-              if (numbers[row] !== String(line)) wrong.push(`line ${line} is on row ${row}, which says "${numbers[row]}"`);
-            }
-          }
-        }
-        const drawn = parseFloat(getComputedStyle(code, "::before").height);
-        if (Math.abs(drawn - code.getBoundingClientRect().height) > 1) wrong.push(`numbers ${drawn}px, code ${code.getBoundingClientRect().height}px`);
-        return wrong;
-      });
+    const misplaced = () => misplacedNumbers(pre);
     assert.deepEqual(await misplaced(), []);
     const size = () => pre.evaluate((el) => ({ height: el.clientHeight, full: el.scrollHeight, width: el.clientWidth, wide: el.scrollWidth }));
     const limited = await size();
@@ -187,7 +189,8 @@ try {
     assert.ok(wrapped.full > limited.full);
     assert.deepEqual(await misplaced(), []);
     await page.evaluate(() => (document.body.style.width = "420px"));
-    await page.evaluate(() => window.__frame());
+    // The numbers follow one frame after the code.
+    await page.evaluate(() => window.__frame().then(window.__frame));
     assert.deepEqual(await misplaced(), [], "after a resize");
     assert.deepEqual(await selectAndCopy(), [CODE.trimEnd(), CODE.trimEnd()]);
     await wrap.click();
@@ -258,6 +261,129 @@ try {
     ok("stopping restores the page");
     assert.deepEqual(errors, []);
     await context.close();
+  }
+  // Layouts that need a page of their own, with the DOM renderer.
+  {
+    const page = await browser.newPage();
+    const ok = (what) => console.log(`ok  - layout: ${what}`);
+    const open = async (code, options, css = "") => {
+      await page.goto(app.origin);
+      if (css) await page.addStyleTag({ content: css });
+      await page.evaluate(
+        async ({ markdown, options }) => {
+          // An observer that causes its own next report is only told to the window.
+          window.__errors = [];
+          addEventListener("error", (e) => window.__errors.push(e.message));
+          const [{ BrookClient }, { mountBrookMarkdown }, { codeToolbar, confirmLinks, enhance }] = await Promise.all([
+            import("/client.js"),
+            import("/dom.js"),
+            import("/enhance.js"),
+          ]);
+          const client = (window.__client = new BrookClient());
+          const host = document.body.appendChild(document.createElement("div"));
+          const links = confirmLinks();
+          mountBrookMarkdown(client, host, { onLinkClick: links.onLinkClick });
+          window.__stop = enhance(host, [codeToolbar(options), links.middleClick]);
+          client.append(markdown);
+        },
+        { markdown: "```ts\n" + code + "```\n\nend", options },
+      );
+      await page.locator(".brook-code-toolbar").waitFor();
+      await settle();
+    };
+    const settle = () => page.waitForTimeout(150);
+    const noErrors = async () => assert.deepEqual(await page.evaluate(() => window.__errors), []);
+    const pre = page.locator("pre");
+    const startWrapped = { lineNumbers: true, wrap: true, wrapped: true };
+
+    // Ordinary code: only lines that just fit without the numbers show the difference.
+    const prose = Array.from({ length: 60 }, (_, i) => "const word = 1; ".repeat(3 + (i % 5)) + "x".repeat(i % 16)).join("\n") + "\n";
+    await open(prose, startWrapped);
+    assert.deepEqual(await misplacedNumbers(pre), []);
+    ok("numbers are right from the start when code starts out wrapped");
+    await page.evaluate(() => (document.querySelector(".brook-md").style.fontSize = "22px"));
+    await settle();
+    assert.deepEqual(await misplacedNumbers(pre), []);
+    await page.evaluate(() => (document.querySelector(".brook-md").style.fontSize = "12px"));
+    await settle();
+    assert.deepEqual(await misplacedNumbers(pre), []);
+    await noErrors();
+    ok("numbers follow the text size");
+    await open(prose, startWrapped, ".brook-md pre > code { line-height: 2.4 !important }");
+    assert.deepEqual(await misplacedNumbers(pre), []);
+    ok("numbers in widely spaced rows");
+
+    await open("a\n".repeat(8), { maxHeight: 200 });
+    const expand = page.getByRole("button", { name: "Expand" });
+    assert.equal(await expand.count(), 0);
+    await page.evaluate(() => (document.querySelector(".brook-md").style.fontSize = "24px"));
+    await settle();
+    assert.equal(await expand.count(), 1, "larger text went over the limit");
+    await noErrors();
+    ok("Expand follows the text size");
+
+    const labels = { copy: "Kopieren", download: "Herunterladen", wrap: "Zeilenumbruch", expand: "Ausklappen" };
+    for (const width of [220, 320, 360]) {
+      await open("a\n".repeat(20), { wrap: true, maxHeight: 100, labels }, `body { width: ${width}px !important }`);
+      const unreachable = await page.locator(".brook-code-toolbar button").evaluateAll((buttons) =>
+        buttons
+          .filter((el) => {
+            const { left, right, top, bottom } = el.getBoundingClientRect();
+            return [left + 1, right - 1].some((x) => document.elementFromPoint(x, (top + bottom) / 2) !== el);
+          })
+          .map((el) => el.textContent),
+      );
+      assert.deepEqual(unreachable, [], `in ${width}px`);
+      const lang = await page.locator(".brook-code-lang").evaluate((el) => [el.clientWidth, el.scrollWidth]);
+      assert.ok(lang[0] > 0 && lang[0] >= lang[1], `language cut off in ${width}px: ${lang}`);
+    }
+    ok("every button can be reached in a narrow message");
+
+    await open(LINES.join("\n").concat("\n").repeat(60), { ...startWrapped, wrapped: false });
+    const until = () => page.waitForFunction(() => {
+      const code = document.querySelector("pre > code");
+      return Math.abs(parseFloat(getComputedStyle(code, "::before").height) - code.getBoundingClientRect().height) <= 1;
+    });
+    const finishedInTheClick = await page.getByRole("button", { name: "Wrap" }).evaluate((el) => {
+      const code = document.querySelector("pre > code");
+      const before = code.getAttribute("data-brook-lines");
+      el.click();
+      return code.getAttribute("data-brook-lines") !== before;
+    });
+    assert.equal(finishedInTheClick, false, "2400 lines were counted in one go");
+    await until();
+    assert.deepEqual(await misplacedNumbers(pre), []);
+    ok("very long code is counted over several frames");
+
+    // The list is still open, so the next item renders the first one anew.
+    await open("a\n", {});
+    await page.evaluate((href) => window.__client.append(`\n\n- a [docs](${href}) and [docs](${href}) more`), `${other.origin}/docs`);
+    const second = page.getByRole("link", { name: "docs" }).nth(1);
+    await second.click();
+    const dialog = page.locator("dialog[open]");
+    await dialog.waitFor();
+    const replaced = await second.evaluate(async (link) => {
+      window.__client.append("\n- **b**\n\n- c");
+      for (let i = 0; i < 60 && link.isConnected; i++) await new Promise((r) => setTimeout(r, 16));
+      return !link.isConnected;
+    });
+    assert.ok(replaced, "the link was not rendered anew, so this checks nothing");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await second.evaluate((el) => el === document.activeElement));
+    ok("the focus goes back to a link that was rendered anew");
+
+    await second.click();
+    const [opened] = await Promise.all([page.context().waitForEvent("page"), dialog.getByRole("link").click({ button: "middle" })]);
+    await opened.close();
+    await dialog.waitFor({ state: "detached" });
+    ok("a middle click on the dialog's link closes it too");
+    await second.click();
+    await dialog.waitFor();
+    await page.evaluate(() => window.__stop());
+    assert.equal(await dialog.count(), 0);
+    ok("stopping closes the dialog");
+    await page.close();
   }
 } finally {
   await browser.close();

@@ -81,6 +81,8 @@ async function downloads(options: CodeToolbarOptions, html: string) {
   try {
     root.innerHTML = html;
     const stop = enhance(root, [codeToolbar(options)]);
+    // Many blocks may not fit in the first frame's budget.
+    while (bars().length < root.querySelectorAll("pre").length) await frames();
     for (const b of root.querySelectorAll("button")) if (b.textContent === "Download") b.click();
     stop();
     return files;
@@ -165,6 +167,16 @@ test("codeToolbar: line numbers count lines and stay out of the text", () => {
   expect(codes.map((c) => c.getAttribute("data-brook-lines"))).toEqual(["1\n2\n3\n", "1\n2\n", "1\n", null]);
   expect(codes[0].textContent).toBe("a\n\nc\n");
   expect(codes[0].childElementCount).toBe(0);
+});
+
+test("codeToolbar: code that starts out wrapped has its numbers before it is measured", () => {
+  stub(g, "ResizeObserver", class {
+    observe() {}
+    disconnect() {}
+  });
+  root.innerHTML = fence("a\nb\n");
+  enhance(root, [codeToolbar({ lineNumbers: true, wrapped: true })]);
+  expect(root.querySelector("code")!.getAttribute("data-brook-lines")).toBe("1\n2\n");
 });
 
 test("codeToolbar: wrap and expand toggle, with labels of your own", () => {
@@ -348,4 +360,55 @@ test("confirmLinks: middleClick covers the middle button only, until stopped", (
   dialog()!.remove();
   stop();
   expect(press(inner, 1)).toBe(false);
+});
+
+test("confirmLinks: an `allow` that throws does not let the link through", () => {
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  const allow = () => {
+    throw new Error("boom");
+  };
+  expect(click("https://x.example/", { allow })).toBe(true);
+  expect(text("url")).toBe("https://x.example/");
+  expect(logged).toHaveBeenCalledTimes(1);
+  logged.mockRestore();
+});
+
+test("confirmLinks: `close`, or stopping `middleClick`, closes the dialog", async () => {
+  const links = confirmLinks();
+  root.innerHTML = `<a href="https://x.example/">x</a>`;
+  const element = root.querySelector("a")!;
+  const ask = () => {
+    links.onLinkClick(new (win as any).MouseEvent("click", { cancelable: true }), { href: element.href, element });
+    expect(dialog()!.open).toBe(true);
+  };
+  links.close();
+  ask();
+  links.close();
+  await frames();
+  expect(dialog()).toBeNull();
+
+  const elsewhere = document.createElement("div");
+  document.body.append(elsewhere);
+  const stopElsewhere = enhance(elsewhere, [links.middleClick]);
+  const stop = enhance(root, [links.middleClick]);
+  ask();
+  stopElsewhere();
+  expect(dialog()!.open).toBe(true);
+  // An unmount may take the message away first.
+  root.remove();
+  stop();
+  await frames();
+  expect(dialog()).toBeNull();
+});
+
+test("confirmLinks: the focus goes to the link that took the place of the first", async () => {
+  const links = confirmLinks();
+  const html = `<a href="https://x.example/">1</a><a href="https://x.example/">2</a>`;
+  root.innerHTML = html;
+  const element = root.querySelectorAll("a")[1];
+  links.onLinkClick(new (win as any).MouseEvent("click", { cancelable: true }), { href: element.href, element });
+  root.innerHTML = html;
+  links.close();
+  await frames();
+  expect(document.activeElement).toBe(root.querySelectorAll("a")[1]);
 });
