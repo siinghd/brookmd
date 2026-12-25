@@ -260,9 +260,8 @@ try {
       for (let i = 0; i < 5; i++) await frame();
       client.append("Body [link **bold**](https://example.com) text");
       await until(() => host.querySelector("a strong"));
-      const name = [...CSS.highlights].find(([n, h]) => n.endsWith("-4") && [...document.adoptedStyleSheets[0].cssRules].some((r) => r.selectorText.includes(n)))[0];
       const all = [...document.adoptedStyleSheets[0].cssRules].filter((r) => r.selectorText.endsWith("-4)")).map((r) => r.style.color);
-      const got = { name, all, link: getComputedStyle(host.querySelector("a")).color, body: getComputedStyle(host.querySelector("p")).color };
+      const got = { all, link: getComputedStyle(host.querySelector("a")).color, body: getComputedStyle(host.querySelector("p")).color };
       handle.destroy();
       client.destroy();
       host.remove();
@@ -298,6 +297,13 @@ try {
     const whole = await page.evaluate((a) => window.oneShot(a), { renderer, markdown: DOC });
     assert.equal(whole.ranges, 0, `${renderer}: a finished document was animated`);
     console.log(`ok  - ${renderer}: a finished document does not animate`);
+
+    // Character by character, so that the guessed link is on screen before it turns
+    // back into brackets and moves the text after them.
+    const guess = "w000z w001z [w002z][ref] w003z [w004z w005z][ref] w006z\n\n[ref]: https://example.com";
+    const moved = await page.evaluate((a) => window.stream(a), { renderer, mode: "default", markdown: guess, chunk: 1 });
+    assert.deepEqual(moved.problems, [], `${renderer}: text faded again when a guessed link was taken back`);
+    console.log(`ok  - ${renderer}: a guessed link that is taken back does not fade again`);
 
     const preload = 400;
     const resumed = await page.evaluate((a) => window.stream(a), { renderer, mode: "default", markdown: DOC, chunk: 11, preload });

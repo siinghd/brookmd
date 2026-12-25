@@ -158,6 +158,7 @@ const SAMPLES: Required<Omit<MountOptions, "__fullRebuild">> = {
   streamingHighlight: "eager",
   batch: false,
   morphOpenBlocks: true,
+  reveal: true,
   decorators: [],
   urlTransform: (url) => url,
   onLinkClick: () => {},
