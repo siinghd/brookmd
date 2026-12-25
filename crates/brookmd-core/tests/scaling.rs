@@ -384,6 +384,17 @@ fn component_block_open(target: usize) -> String {
     s // close tag never arrives
 }
 
+/// The same with the body starting right after the open tag (`<think>So the…`)
+/// and never reaching a newline: the block must stream before its first line ends.
+fn component_one_line(target: usize) -> String {
+    format!("<Chart>{}", repeat_to("data point with **bold** and `code` in it ", target))
+}
+
+/// A quoted close tag on the opening line must not keep the cache from arming.
+fn component_quoted_close(target: usize) -> String {
+    format!("<Chart>end with `</Chart>` please\n{}", component_block_open(target).split_off(8))
+}
+
 /// component-open-blank-line: the blank-line twin of `component_block_open`.
 /// That shape's body is one unbroken run of single lines, so it never ends an
 /// append on a blank line and its `scanned` sits at a constant 249 bytes —
@@ -1307,6 +1318,26 @@ fn shapes() -> Vec<Shape> {
         // uncached-open-block-kinds: FIXED — the five member shapes are pinned
         // linear here; the two first-line-incomplete container flavors remain
         // known-quadratic below.
+        Shape {
+            name: "component_one_line",
+            gen: component_one_line,
+            opts: chart_tag,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_quoted_close",
+            gen: component_quoted_close,
+            opts: chart_tag,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
         Shape {
             name: "component_block_open",
             gen: component_block_open,

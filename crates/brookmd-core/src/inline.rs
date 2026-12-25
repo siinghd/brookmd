@@ -2194,7 +2194,7 @@ pub(crate) fn matching_backtick_close(bytes: &[u8], from: usize, run: usize) -> 
 }
 
 /// Is `bytes[i..]` exactly `</name>`?
-fn is_inline_close_tag(bytes: &[u8], i: usize, name: &[u8]) -> bool {
+pub(crate) fn is_inline_close_tag(bytes: &[u8], i: usize, name: &[u8]) -> bool {
     bytes.get(i) == Some(&b'<')
         && bytes.get(i + 1) == Some(&b'/')
         && bytes.len() >= i + 2 + name.len() + 1
@@ -2204,7 +2204,7 @@ fn is_inline_close_tag(bytes: &[u8], i: usize, name: &[u8]) -> bool {
 
 /// Is `bytes[i..]` a same-`name` non-self-closing open tag `<name …>`? Returns
 /// the offset just past its `>` (so the close-finder can count nesting depth).
-fn inline_open_same(bytes: &[u8], i: usize, name: &[u8]) -> Option<usize> {
+pub(crate) fn inline_open_same(bytes: &[u8], i: usize, name: &[u8]) -> Option<usize> {
     if bytes.get(i) != Some(&b'<') || bytes.get(i + 1) == Some(&b'/') {
         return None;
     }
@@ -2244,7 +2244,7 @@ fn inline_open_same(bytes: &[u8], i: usize, name: &[u8]) -> Option<usize> {
 /// skips inline code spans (a `</name>` inside backticks is content). Returns
 /// the byte offset of the `<` of the matching close, or `None` if it has not
 /// arrived yet (the component is then incomplete).
-fn find_inline_close(bytes: &[u8], from: usize, name: &[u8]) -> Option<usize> {
+pub(crate) fn find_inline_close(bytes: &[u8], from: usize, name: &[u8]) -> Option<usize> {
     let mut i = from;
     let mut depth = 1usize;
     while i < bytes.len() {

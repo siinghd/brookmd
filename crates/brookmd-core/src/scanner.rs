@@ -120,7 +120,7 @@ pub fn scan(input: &str, ctx: ScanCtx<'_>) -> Vec<RawBlock> {
         // so a `<Thinking>` in the allowlist becomes a markdown container rather
         // than a raw type-7 HTML block.
         if !ctx.component_tags.is_empty() {
-            if let Some(b) = scan_component_block(bytes, pos, ctx.component_tags) {
+            if let Some(b) = scan_component_block(bytes, pos, ctx) {
                 pos = b.range.end;
                 blocks.push(b);
                 continue;
@@ -1161,7 +1161,7 @@ pub(crate) fn would_start_other_block(bytes: &[u8], start: usize, ctx: ScanCtx<'
         || (ctx.math && scan_math_block(bytes, start).is_some())
         || scan_hr(bytes, start).is_some()
         || scan_html_block_interrupting(bytes, start)
-        || line_starts_component(bytes, start, ctx.component_tags)
+        || line_starts_component(bytes, start, ctx)
         || line_starts_with_marker(bytes, start, b'>')
         || marker_can_interrupt_paragraph(bytes, start)
 }
@@ -1278,13 +1278,13 @@ fn dollars_open_after(line: &[u8], mut open: bool) -> bool {
 /// An allowlisted component open tag at the line start interrupts a paragraph,
 /// so `text` followed by `<Thinking>` splits cleanly into a paragraph and a
 /// component (rather than the tag being absorbed as paragraph text).
-fn line_starts_component(bytes: &[u8], start: usize, tags: &[Box<str>]) -> bool {
-    if tags.is_empty() {
+fn line_starts_component(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> bool {
+    if ctx.component_tags.is_empty() {
         return false;
     }
     let line = line_slice(bytes, start);
     let (indent, body) = strip_indent(line, 3);
-    indent <= 3 && component_open_tag(body, tags).is_some()
+    indent <= 3 && component_block_open(body, ctx).is_some()
 }
 
 /// True iff the line at `start` is a bare INLINE-component open tag (an
@@ -1296,7 +1296,8 @@ fn line_starts_inline_component(bytes: &[u8], start: usize, tags: &[Box<str>]) -
     }
     let line = line_slice(bytes, start);
     let (indent, body) = strip_indent(line, 3);
-    indent <= 3 && component_open_tag(body, tags).is_some()
+    indent <= 3
+        && component_open_tag(body, tags).is_some_and(|(_, _, end)| is_blank_line(&body[end..], 0))
 }
 
 /// HTML blocks of types 1-6 can interrupt a paragraph; type 7 cannot.
@@ -1555,7 +1556,8 @@ fn scan_html_block(bytes: &[u8], start: usize) -> Option<RawBlock> {
 /// allowlisted component open tag, return `(name, self_closing, end_in_body)`
 /// where `end_in_body` is just past the tag's `>`. `None` if it isn't an
 /// allowlisted open tag whose `>` is on this line (v1: single-line open tags).
-pub(crate) fn component_open_tag<'a>(body: &'a [u8], tags: &[Box<str>]) -> Option<(&'a [u8], bool, usize)> {
+/// Says nothing about what follows the `>`; see [`component_block_open`].
+fn component_open_tag<'a>(body: &'a [u8], tags: &[Box<str>]) -> Option<(&'a [u8], bool, usize)> {
     if body.first() != Some(&b'<') {
         return None;
     }
@@ -1582,14 +1584,6 @@ pub(crate) fn component_open_tag<'a>(body: &'a [u8], tags: &[Box<str>]) -> Optio
         } else if c == b'"' || c == b'\'' {
             in_quote = c;
         } else if c == b'>' {
-            // A BLOCK component open tag must be the whole line (only trailing
-            // whitespace after `>`). Otherwise this is an INLINE occurrence
-            // (e.g. `<tik>AAPL</tik> is up.`) that must not open a block
-            // container and swallow the following blocks — the data-loss bug.
-            // Inline occurrences are handled by the inline tokenizer instead.
-            if !body[i + 1..].iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r')) {
-                return None;
-            }
             // Self-closing iff the last non-space byte before `>` is `/`.
             let mut k = i;
             while k > name_start && matches!(body[k - 1], b' ' | b'\t') {
@@ -1603,89 +1597,162 @@ pub(crate) fn component_open_tag<'a>(body: &'a [u8], tags: &[Box<str>]) -> Optio
     None
 }
 
-/// True iff `body` (indent stripped) is exactly a `</name>` close tag followed by
-/// only whitespace — the content-aware "close line" (a `</name>` embedded in
-/// other text or a code span is not a clean close line, so it stays content).
-pub(crate) fn is_clean_close_tag(body: &[u8], name: &[u8]) -> bool {
-    let mut i = 0;
-    if !body.starts_with(b"</") {
-        return false;
+/// The open tag of a component BLOCK (see [`component_block_open`]).
+pub(crate) struct ComponentOpen<'a> {
+    pub(crate) name: &'a [u8],
+    pub(crate) self_closing: bool,
+    /// Offset just past the tag's `>`.
+    end: usize,
+    /// The matching close tag is on the same line.
+    closed: bool,
+}
+
+/// Does `body` (a line with its indent stripped) open a component BLOCK?
+///
+/// The tag may be followed by text (`<think>The user wants…`), but only when the
+/// component then spans the rest of the line: either its close tag is not on this
+/// line, or nothing comes after it (`<think>brief</think>`). Text after the close
+/// (`<tik>AAPL</tik> is up.`) means the tag is used inline in a sentence, and
+/// opening a block there would swallow the blocks that follow. A name that is
+/// also an inline component keeps its inline reading unless it stands alone.
+pub(crate) fn component_block_open<'a>(body: &'a [u8], ctx: ScanCtx<'_>) -> Option<ComponentOpen<'a>> {
+    let (name, self_closing, end) = component_open_tag(body, ctx.component_tags)?;
+    let rest = &body[end..];
+    let mut open = ComponentOpen { name, self_closing, end, closed: false };
+    if is_blank_line(rest, 0) {
+        return Some(open);
     }
-    i += 2;
-    if body.len() < i + name.len() || &body[i..i + name.len()] != name {
-        return false;
+    if self_closing || ctx.inline_component_tags.iter().any(|t| t.as_bytes() == name) {
+        return None;
     }
-    i += name.len();
-    if body.get(i) != Some(&b'>') {
-        return false;
+    if let Some(close) = crate::inline::find_inline_close(rest, 0, name) {
+        if !is_blank_line(&rest[close + close_tag_len(name)..], 0) {
+            return None;
+        }
+        open.closed = true;
     }
-    i += 1;
-    body[i..].iter().all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    Some(open)
+}
+
+/// Length of `</name>`.
+pub(crate) fn close_tag_len(name: &[u8]) -> usize {
+    name.len() + 3
+}
+
+/// Line-by-line search for the close tag of an open component block. The one
+/// definition of where such a block ends, shared by the scanner and the streaming
+/// component cache.
+#[derive(Clone, Copy)]
+pub(crate) struct ComponentLines {
+    /// Same-tag nesting depth; the block ends when it reaches 0.
+    depth: usize,
+    /// Inside a ``` / ~~~ fence, where tags are content.
+    in_fence: bool,
+}
+
+impl ComponentLines {
+    pub(crate) fn new() -> Self {
+        Self { depth: 1, in_fence: false }
+    }
+
+    /// Classify one line of the body. Returns the `(start, end)` of the close tag
+    /// within `line` if it ends the block.
+    ///
+    /// `</name>` counts as a close at the end of a line, alone on it or after text
+    /// (`…so the answer is 4.</think>`). Anywhere else, in a code span, or paired
+    /// with an open tag on the same line, it is content.
+    pub(crate) fn step(&mut self, line: &[u8], name: &[u8], ctx: ScanCtx<'_>) -> Option<(usize, usize)> {
+        use crate::inline::{backtick_run_len, inline_open_same, is_inline_close_tag, matching_backtick_close};
+        let (_, body) = strip_indent(line, 3);
+        let base = line.len() - body.len();
+        if body.starts_with(b"```") || body.starts_with(b"~~~") {
+            self.in_fence = !self.in_fence;
+            return None;
+        }
+        if self.in_fence || body.first() == Some(&b' ') {
+            return None; // code, or a 4+ space indent that a tag cannot sit behind
+        }
+        // Open tags on this line that wait for a close, and whether the first of
+        // them starts the line and so opens a nested block if none arrives.
+        let mut pending = 0usize;
+        let mut nested_block = false;
+        let mut i = 0;
+        while i < body.len() {
+            match body[i] {
+                b'`' => {
+                    let run = backtick_run_len(body, i);
+                    i = matching_backtick_close(body, i + run, run).unwrap_or(i + run);
+                }
+                b'<' if is_inline_close_tag(body, i, name) => {
+                    let end = i + close_tag_len(name);
+                    if pending > 0 {
+                        pending -= 1;
+                    } else if is_blank_line(&body[end..], 0) {
+                        self.depth -= 1;
+                        if self.depth == 0 {
+                            return Some((base + i, base + end));
+                        }
+                    }
+                    i = end;
+                }
+                b'<' => match inline_open_same(body, i, name) {
+                    Some(end) => {
+                        if pending == 0 {
+                            nested_block = i == 0 && component_block_open(body, ctx).is_some();
+                        }
+                        pending += 1;
+                        i = end;
+                    }
+                    None => i += 1,
+                },
+                _ => i += 1,
+            }
+        }
+        if pending > 0 && nested_block {
+            self.depth += 1;
+        }
+        None
+    }
 }
 
 /// Component container (`<Tag …>…</Tag>`) for an allowlisted `Tag`. The body is
-/// markdown (rendered recursively). Scans line-by-line for the matching close,
-/// tracking same-tag nesting depth and skipping code fences (so a `</Tag>` line
-/// inside a ``` block does not close). Blank-line tolerant. Self-closing
-/// `<Tag/>` is a terminated empty container.
-fn scan_component_block(bytes: &[u8], start: usize, tags: &[Box<str>]) -> Option<RawBlock> {
+/// markdown (rendered recursively). Scans line-by-line for the matching close
+/// (see [`ComponentLines`]). Blank-line tolerant. Self-closing `<Tag/>` is a
+/// terminated empty container.
+fn scan_component_block(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<RawBlock> {
     let line = line_slice(bytes, start);
     let (indent, body) = strip_indent(line, 3);
     if indent > 3 {
         return None;
     }
-    let (name, self_closing, _end) = component_open_tag(body, tags)?;
-    let tag = String::from_utf8_lossy(name).into_owned();
-    if self_closing {
-        return Some(RawBlock {
-            kind: RawBlockKind::ComponentBlock { tag, terminated: true },
-            range: start..line_end(bytes, start),
-        });
-    }
-    let mut depth = 1usize;
+    let open = component_block_open(body, ctx)?;
+    let name = open.name;
     let mut pos = line_end(bytes, start);
-    let mut terminated = false;
-    let mut in_fence = false;
-    while pos < bytes.len() {
-        let l = line_slice(bytes, pos);
-        let (_ind, lb) = strip_indent(l, 3);
-        // A code fence delimiter line toggles fence state; inside a fence, tag
-        // lines are content (a `</Tag>` in a code block must not close).
-        if lb.starts_with(b"```") || lb.starts_with(b"~~~") {
-            in_fence = !in_fence;
-        } else if !in_fence {
-            if is_clean_close_tag(lb, name) {
-                depth -= 1;
-                if depth == 0 {
-                    pos = line_end(bytes, pos);
-                    terminated = true;
-                    break;
-                }
-            } else if let Some((n2, sc2, _)) = component_open_tag(lb, tags) {
-                if n2 == name && !sc2 {
-                    depth += 1; // same-tag nesting
-                }
-            }
-        }
-        pos = line_end(bytes, pos);
+    let mut terminated = open.self_closing || open.closed;
+    let mut lines = ComponentLines::new();
+    if !terminated {
+        // Text after the open tag is the body's first line.
+        lines.step(&body[open.end..], name, ctx);
     }
+    while !terminated && pos < bytes.len() {
+        let next = line_end(bytes, pos);
+        terminated = lines.step(&bytes[pos..next], name, ctx).is_some();
+        pos = next;
+    }
+    let tag = String::from_utf8_lossy(name).into_owned();
     Some(RawBlock { kind: RawBlockKind::ComponentBlock { tag, terminated }, range: start..pos })
 }
 
 /// Byte range of a component block's inner (markdown) content within its own
 /// slice: from just past the open tag's `>` to the start of the matching close
-/// line (or the slice end if not terminated). Shares the scanner's line/indent
-/// and clean-close helpers so render and scan agree on the boundary. Returns
-/// `(open_end, inner_end)`.
+/// tag (or the slice end if not terminated). The scanner ends a terminated block
+/// right after its close tag, so that tag is simply the last one in the slice.
+/// Returns `(open_end, inner_end)`.
 pub(crate) fn component_inner_range(slice: &str, tag: &str, terminated: bool) -> (usize, usize) {
-    let bytes = slice.as_bytes();
-    let line = line_slice(bytes, 0);
-    let (_indent, body) = strip_indent(line, 3);
-    let indent_len = line.len() - body.len();
     // First unquoted `>` ends the open tag.
     let mut open_end = slice.len();
     let mut in_quote = 0u8;
-    for (i, &c) in body.iter().enumerate() {
+    for (i, &c) in line_slice(slice.as_bytes(), 0).iter().enumerate() {
         if in_quote != 0 {
             if c == in_quote {
                 in_quote = 0;
@@ -1693,26 +1760,12 @@ pub(crate) fn component_inner_range(slice: &str, tag: &str, terminated: bool) ->
         } else if c == b'"' || c == b'\'' {
             in_quote = c;
         } else if c == b'>' {
-            open_end = indent_len + i + 1;
+            open_end = i + 1;
             break;
         }
     }
-    if !terminated {
-        return (open_end, slice.len().max(open_end));
-    }
-    // The matching close is the last clean `</tag>` line in the slice (any
-    // earlier close-looking line is nested or inside a fence and precedes it).
-    let mut inner_end = slice.len();
-    let mut pos = 0;
-    while pos < bytes.len() {
-        let l = line_slice(bytes, pos);
-        let (_i, lb) = strip_indent(l, 3);
-        if is_clean_close_tag(lb, tag.as_bytes()) {
-            inner_end = pos;
-        }
-        pos = line_end(bytes, pos);
-    }
-    (open_end.min(inner_end), inner_end)
+    let close = if terminated { slice[open_end..].rfind(&format!("</{tag}>")) } else { None };
+    (open_end, close.map_or(slice.len(), |at| open_end + at))
 }
 
 fn line_contains_type1_close(line: &[u8]) -> bool {
