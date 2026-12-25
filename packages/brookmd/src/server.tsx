@@ -14,7 +14,7 @@ import type { Block, ParserConfig } from "./types";
  *
  * ```ts
  * import { initBrook, renderToString } from "brookmd/server";
- * await initBrook();                       // once, at startup
+ * await initBrook();                       // in each server entry; repeats are free
  * const html = renderToString(markdown);  // sync, no worker
  * ```
  *
@@ -45,10 +45,59 @@ export function initBrookSync(wasm: BufferSource | WebAssembly.Module): void {
 
 let initPromise: Promise<void> | null = null;
 
-/** Initialize the sync core once. In Node it reads the package's co-located
- *  `.wasm` off disk (Node's `fetch` can't load `file://`); on the web it fetches
- *  the bundler-resolved asset URL. Pass `{ wasm }` to supply bytes yourself
- *  (edge runtimes). Safe to call repeatedly / concurrently. */
+/** Neither a page nor a web worker, so there is no page origin to fetch from. */
+function isServerRuntime(): boolean {
+  return typeof window === "undefined" && !("WorkerGlobalScope" in globalThis);
+}
+
+/** The package's `.wasm` read off disk, or null when it is not reachable there
+ *  and some other source has to be used. */
+async function readColocatedWasm(): Promise<BufferSource | null> {
+  try {
+    // A server bundler rewrites this expression, and what comes back varies: a
+    // site-relative URL-like object with no `protocol`, a throw, or a `file:` URL
+    // for an asset it never put there. So read only the string form, and treat
+    // any failure as "not on disk".
+    const href = String(new URL("./wasm/brook_md_core_bg.wasm", import.meta.url));
+    if (!href.startsWith("file:")) return null;
+    // Node's fetch can't load file://. The literal `node:` specifier is
+    // externalized by bundlers, so node:fs never reaches a web bundle (and this
+    // line is file:-only, never reached in browsers).
+    // @ts-ignore — no @types/node in this package; node:fs/promises is a builtin.
+    const { readFile } = await import("node:fs/promises");
+    return await readFile(new URL(href));
+  } catch (err) {
+    if (isServerRuntime()) return null;
+    throw err;
+  }
+}
+
+/** Initialize from the copy of the `.wasm` embedded in the package as base64. A
+ *  dynamic import, so its bytes are only ever loaded by a server that needs them. */
+async function initFromEmbedded(): Promise<void> {
+  try {
+    // @ts-ignore — written into dist/wasm by scripts/build.mjs; absent from src.
+    const mod = (await import("./wasm/brook_md_core_inline.js")) as { default: string };
+    initBrookSync(Uint8Array.from(atob(mod.default), (ch) => ch.charCodeAt(0)));
+  } catch (cause) {
+    // Some edge runtimes refuse to compile WASM from bytes at all.
+    throw new Error(
+      "brookmd/server: could not initialize the embedded WASM on this runtime " +
+        `(${cause instanceof Error ? cause.message : String(cause)}). ` +
+        "Import the .wasm the way your platform documents and pass it: `initBrook({ wasm })`.",
+      { cause },
+    );
+  }
+}
+
+/** Initialize the sync core. In Node it reads the package's co-located `.wasm`
+ *  off disk; in a server bundle, where that file is not reachable, it uses a copy
+ *  embedded in the package; on the web it fetches the bundler-resolved asset URL.
+ *  Pass `{ wasm }` to supply bytes or a compiled module yourself (edge runtimes).
+ *
+ *  Idempotent, and free after the first call, so await it in every server entry
+ *  that renders. Readiness belongs to this module, and a framework may bundle a
+ *  startup file and a page separately, each with its own copy of it. */
 export function initBrook(opts?: { wasm?: BufferSource | WebAssembly.Module }): Promise<void> {
   if (ready) return Promise.resolve();
   if (opts?.wasm) {
@@ -57,16 +106,15 @@ export function initBrook(opts?: { wasm?: BufferSource | WebAssembly.Module }): 
   }
   if (!initPromise) {
     initPromise = (async () => {
-      const wasmUrl = new URL("./wasm/brook_md_core_bg.wasm", import.meta.url);
-      if (wasmUrl.protocol === "file:") {
-        // Node: read the bytes (Node's fetch can't load file://). The literal
-        // `node:` specifier is externalized by bundlers, so node:fs never reaches
-        // a web bundle (this branch is also file:-only, never true in browsers).
-        // @ts-ignore — no @types/node in this package; node:fs/promises is a builtin.
-        const { readFile } = await import("node:fs/promises");
-        initBrookSync(await readFile(wasmUrl));
+      const bytes = await readColocatedWasm();
+      if (bytes) {
+        initBrookSync(bytes);
+      } else if (isServerRuntime()) {
+        await initFromEmbedded();
       } else {
-        await initWasmAsync({ module_or_path: wasmUrl });
+        // The literal must stay inside `new URL(…, import.meta.url)`: that is the
+        // pattern bundlers recognize to emit the asset.
+        await initWasmAsync({ module_or_path: new URL("./wasm/brook_md_core_bg.wasm", import.meta.url) });
         ready = true;
       }
     })().catch((err) => {
@@ -96,7 +144,8 @@ function makeParser(config?: ParserConfig): BrookParser {
 function requireReady(): void {
   if (!ready) {
     throw new Error(
-      "brookmd/server: WASM not initialized. Call `await initBrook()` (or `initBrookSync(bytes)`) once before rendering.",
+      "brookmd/server: WASM not initialized. Call `await initBrook()` (or `initBrookSync(bytes)`) before rendering, " +
+        "in this same server entry: a framework that bundles entries separately gives each its own copy of brookmd/server.",
     );
   }
 }

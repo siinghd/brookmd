@@ -525,7 +525,7 @@ SSR, React Server Components, or a build step:
 ```ts
 import { initBrook, renderToString } from "brookmd/server";
 
-await initBrook();                                       // once at startup (loads the WASM)
+await initBrook();                                       // in each server entry (loads the WASM; repeats are free)
 const html = renderToString("# Hello\n\n**world**");   // sync HTML string, no worker
 ```
 
@@ -553,9 +553,12 @@ export default function Doc({ md }: { md: string }) {
 ```
 
 - **`initBrook()`** — async, idempotent. In Node it reads the package's `.wasm` off
-  disk (Node's `fetch` can't load `file://`); on the web it fetches the
-  bundler-resolved asset. On edge runtimes pass bytes yourself:
-  `initBrookSync(wasmBytes)`.
+  disk (Node's `fetch` can't load `file://`); in a bundled server, where that file
+  is out of reach, it uses a copy embedded in the package; on the web it fetches
+  the bundler-resolved asset. Await it in **each** server entry that renders: a
+  framework may bundle a startup file and a page separately, and each then has its
+  own copy of the module. On edge runtimes pass the module or bytes yourself:
+  `initBrook({ wasm })`.
 - **`renderToString(md, { config })`** — synchronous HTML string, **zero React
   dependency** (imports cleanly with no `react` installed).
 - **`parseToBlocks(md, { config })`** — the block array, for custom rendering.

@@ -203,7 +203,7 @@ Also: `mountSolid`, `setupTailBlockId`, `createTailBlockId`,
 
 ```ts
 import { initBrook, renderToString } from "brookmd/server";
-await initBrook();                    // once at startup
+await initBrook();                    // in each server entry; repeats are free
 const html = renderToString(markdown); // sync, no worker
 ```
 

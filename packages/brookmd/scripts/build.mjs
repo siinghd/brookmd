@@ -82,6 +82,15 @@ await build({
 cpSync(path.join(srcDir, "wasm"), path.join(distDir, "wasm"), { recursive: true });
 cpSync(path.join(srcDir, "styles.css"), path.join(distDir, "styles.css"));
 
+// The same .wasm as a base64 module, for runtimes that can reach it neither on
+// disk nor by URL (initBrook in a bundled server). Only ever imported dynamically.
+const wasmB64 = readFileSync(path.join(distDir, "wasm/brook_md_core_bg.wasm")).toString("base64");
+writeFileSync(path.join(distDir, "wasm/brook_md_core_inline.js"), `export default "${wasmB64}";\n`);
+writeFileSync(
+  path.join(distDir, "wasm/brook_md_core_inline.d.ts"),
+  "/** The bytes of brook_md_core_bg.wasm, base64-encoded. */\ndeclare const wasm: string;\nexport default wasm;\n",
+);
+
 // --------------------------------------------------------------------------
 // 4. emit .d.ts for every entry (incl .tsx) with tsc --emitDeclarationOnly.
 //    Reuse the project tsconfig, flip emit on, silence style-only lints so a
@@ -251,6 +260,7 @@ function scanTree(dir, visit) {
   }
 }
 const specRe = /(?:\bfrom\s*|\bimport\s*\(?\s*)(["'])(\.\.?\/[^"']+)\1/g;
+const staticInlineRe = /\bfrom\s*["'][^"']*brook_md_core_inline\.js["']|\bimport\s*["'][^"']*brook_md_core_inline\.js["']/;
 const templateImportRe = /\bimport\s*\(\s*`[^`]*\.\.?\//; // relative path inside a template literal
 scanTree(distDir, (file, code) => {
   let m;
@@ -260,6 +270,8 @@ scanTree(distDir, (file, code) => {
     assert(KNOWN_EXT.test(last),
       `extensionless relative specifier ${JSON.stringify(spec)} in ${path.relative(distDir, file)}`);
   }
+  assert(!staticInlineRe.test(code),
+    `${path.relative(distDir, file)} statically imports the embedded WASM (must stay a dynamic import)`);
   assert(!templateImportRe.test(code),
     `unfixable relative template-literal dynamic import in ${path.relative(distDir, file)} (add an explicit ./x.js literal)`);
 });

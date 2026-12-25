@@ -286,8 +286,10 @@ import { BrookMarkdownStatic } from "brookmd/server/react";
 ```
 
 - `initBrook(opts?)` — async, idempotent. Node reads the co-located `.wasm` off
-  disk; the web path fetches the bundler-resolved asset. `initBrook({ wasm })`
-  supplies bytes yourself. A failed init is not cached, so it can be retried.
+  disk; a bundled server that cannot reach it uses an embedded copy; the web path
+  fetches the bundler-resolved asset. `initBrook({ wasm })` supplies bytes or a
+  compiled module yourself. Await it in each server entry that renders. A failed
+  init is not cached, so it can be retried.
 - `initBrookSync(bytes)` — for edge runtimes with no filesystem.
 - `renderToString(md, { config })` — synchronous HTML string, zero React.
 - `parseToBlocks(md, { config })` — the block array.
