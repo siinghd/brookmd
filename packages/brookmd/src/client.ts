@@ -187,13 +187,15 @@ export function applyPatch(store: BlockStore, patch: Patch): void {
   for (let i = 0; i < store.committedOrder.length; i++) {
     const b = store.committed.get(store.committedOrder[i]);
     if (b === undefined) {
-      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-        warnOnce(
-          "orphan-committed",
-          `brookmd: committed block ${store.committedOrder[i]} is missing from the store and was dropped. ` +
-            `This is a bug in brookmd — please report it.`,
-        );
-      }
+      try {
+        if (process.env.NODE_ENV !== "production") {
+          warnOnce(
+            "orphan-committed",
+            `brookmd: committed block ${store.committedOrder[i]} is missing from the store and was dropped. ` +
+              `This is a bug in brookmd — please report it.`,
+          );
+        }
+      } catch {} // no `process`: see warn.ts
       continue;
     }
     next[w++] = b;
@@ -201,9 +203,11 @@ export function applyPatch(store: BlockStore, patch: Patch): void {
   for (let i = 0; i < store.active.length; i++) {
     const b = store.active[i];
     if (b === undefined) {
-      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-        warnOnce("orphan-active", `brookmd: active block at index ${i} is undefined and was dropped.`);
-      }
+      try {
+        if (process.env.NODE_ENV !== "production") {
+          warnOnce("orphan-active", `brookmd: active block at index ${i} is undefined and was dropped.`);
+        }
+      } catch {} // no `process`: see warn.ts
       continue;
     }
     next[w++] = b;
@@ -979,15 +983,17 @@ export class BrookClient {
     if (this.failedError === null) return;
     this.pendingRebind = false;
     if (this.store.snapshot.length === 0 && !this.staleSnapshot) return;
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-      warnOnce(
-        "rebind-reset",
-        "brookmd: the parser was rebuilt on a new worker after a fatal failure, so the " +
-          "document restarted. Blocks rendered before the failure were dropped because the " +
-          "fresh parser renumbers from zero. Enable `recovery` (the default) to re-feed and " +
-          "heal invisibly instead.",
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        warnOnce(
+          "rebind-reset",
+          "brookmd: the parser was rebuilt on a new worker after a fatal failure, so the " +
+            "document restarted. Blocks rendered before the failure were dropped because the " +
+            "fresh parser renumbers from zero. Enable `recovery` (the default) to re-feed and " +
+            "heal invisibly instead.",
+        );
+      }
+    } catch {} // no `process`: see warn.ts
     this.resetParser();
   }
 
@@ -1531,23 +1537,24 @@ export class BrookClient {
     }
     // Latch BEFORE re-feeding: the append at the bottom re-enters append().
     this.retireHydration();
-    if (
-      typeof process !== "undefined" &&
-      process.env.NODE_ENV !== "production" &&
-      (source.length !== this.hydratedLength || sourceFingerprint(source) !== this.hydratedHash)
-    ) {
-      // The stored source is not the one these blocks came from. Not fatal: the
-      // re-parse below is authoritative, and mergeStale swaps the changed blocks
-      // in (trimming to the new length on the terminal patch), so the document
-      // self-heals to the source. Say so anyway — the caller's persistence has
-      // drifted, and next time it should re-stream instead of hydrating.
-      warnOnce(
-        "hydrate-stale",
-        "brookmd: the source passed to hydrate() does not match the snapshot's fingerprint, so " +
-          "the resume re-parse will replace the hydrated blocks. Compare `snapshot.sourceHash` " +
-          "with `sourceFingerprint(source)` before hydrating and re-stream when they differ.",
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        const stale = source.length !== this.hydratedLength || sourceFingerprint(source) !== this.hydratedHash;
+        // The stored source is not the one these blocks came from. Not fatal: the
+        // re-parse below is authoritative, and mergeStale swaps the changed blocks
+        // in (trimming to the new length on the terminal patch), so the document
+        // self-heals to the source. Say so anyway — the caller's persistence has
+        // drifted, and next time it should re-stream instead of hydrating.
+        if (stale) {
+          warnOnce(
+            "hydrate-stale",
+            "brookmd: the source passed to hydrate() does not match the snapshot's fingerprint, so " +
+              "the resume re-parse will replace the hydrated blocks. Compare `snapshot.sourceHash` " +
+              "with `sourceFingerprint(source)` before hydrating and re-stream when they differ.",
+          );
+        }
+      }
+    } catch {} // no `process`: see warn.ts
     // Keep the hydrated view on screen across the rebuild, exactly as a
     // setContent divergence swap does — this IS that swap, with the "old"
     // document restored from JSON instead of parsed.
@@ -1821,9 +1828,11 @@ export class BrookClient {
       view[i] = { ...nb, id: this.idNamespace + nb.id };
     }
     if (dropped) {
-      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-        warnOnce("merge-hole", "brookmd: the stale-merge produced an empty position — compacting.");
-      }
+      try {
+        if (process.env.NODE_ENV !== "production") {
+          warnOnce("merge-hole", "brookmd: the stale-merge produced an empty position — compacting.");
+        }
+      } catch {} // no `process`: see warn.ts
       // Compacted indices no longer line up with `base`, so the caller must not
       // cache this view as a per-index decision table for the next merge.
       this.mergeDropped = true;

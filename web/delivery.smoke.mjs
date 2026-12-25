@@ -12,9 +12,9 @@
  *
  *     node web/delivery.smoke.mjs
  */
-import { createServer as createVite } from "vite";
+import { build as buildVite, createServer as createVite } from "vite";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -108,6 +108,7 @@ const fails = (r, ...patterns) => {
   for (const p of patterns) assert.match(r.errors[0].message, p);
 };
 
+const DEV_WARNING = /Response given to `textDeltas` has already been read/;
 const scratch = mkdtempSync(path.join(tmpdir(), "brook-delivery-"));
 let vite;
 const CASES = {
@@ -222,6 +223,11 @@ const CASES = {
       path.join(scratch, "main.js"),
       `import { BrookClient } from "brookmd/client";
 import { mountBrookMarkdown } from "brookmd/dom";
+import { textDeltas } from "brookmd/stream";
+// Any of the ordinary dev warnings: reading a Response twice.
+const used = new Response("x");
+await used.text();
+textDeltas(used);
 window.errors = [];
 const client = new BrookClient({ onError: (e) => errors.push(e) });
 mountBrookMarkdown(client, document.querySelector("#host"));
@@ -231,11 +237,39 @@ client.finalize();
     );
     vite = await createVite({ root: scratch, configFile: false, logLevel: "error", server: { host: "127.0.0.1", port: 0 } });
     await vite.listen();
-    const url = vite.resolvedUrls.local[0];
-    const r = await load({ body: "", url });
+    const r = await load({ body: "", url: vite.resolvedUrls.local[0] });
     renders(r);
     assert.ok(r.warnings.some((w) => w.includes('optimizeDeps: { exclude: ["brookmd"] }')), "no Vite hint in the console");
+    assert.ok(r.warnings.some((w) => DEV_WARNING.test(w)), "no ordinary dev warning in the console");
     assert.ok(existsSync(path.join(scratch, "node_modules/.vite/deps/brookmd_client.js")), "Vite did not pre-bundle brookmd");
+  },
+  "Vite dev, with brookmd excluded from pre-bundling": async () => {
+    await vite.close();
+    vite = await createVite({
+      root: scratch,
+      configFile: false,
+      logLevel: "error",
+      optimizeDeps: { exclude: ["brookmd"] },
+      server: { host: "127.0.0.1", port: 0 },
+    });
+    await vite.listen();
+    const r = await load({ body: "", url: vite.resolvedUrls.local[0] });
+    renders(r);
+    assert.ok(r.warnings.some((w) => DEV_WARNING.test(w)), "no ordinary dev warning in the console");
+    assert.equal(r.warnings.length, 1, r.warnings.join("\n"));
+  },
+  "Vite production build carries no dev warning": async () => {
+    process.env.NODE_ENV = "production"; // the dev server above left "development" there
+    await buildVite({ root: scratch, configFile: false, logLevel: "error", build: { target: "es2022" } });
+    const assets = path.join(scratch, "dist/assets");
+    const js = readdirSync(assets).filter((f) => f.endsWith(".js"));
+    assert.ok(js.length > 0);
+    for (const f of js) {
+      const text = readFileSync(path.join(assets, f), "utf8");
+      // And one message from each of the other modules in this bundle that warn.
+      const messages = [DEV_WARNING, /is missing from the store/, /the worker file did not start/, /skipped a stream event/];
+      for (const m of messages) assert.ok(!m.test(text), `${f} contains ${m}`);
+    }
   },
 };
 

@@ -153,9 +153,9 @@ test("terminate() while the fallback is loading stops it", async () => {
 });
 
 test("the Vite hint is printed on a page with no `process`, and only where Vite pre-bundled", async () => {
-  // Vite's dev output keeps `typeof process` and substitutes NODE_ENV; a page has
-  // no `process`. The hint comes from where the module is served, so run it there.
-  const out = await build({
+  // Vite's dev output substitutes NODE_ENV, and a page has no `process`. The hint
+  // comes from where the module is served, so run it there.
+  const bundle = (nodeEnv?: string) => build({
     stdin: {
       contents: `import { startFallbackWorker } from "./worker-fallback";
 globalThis.Worker = class { addEventListener() {} };
@@ -169,7 +169,8 @@ console.log("started");`,
     bundle: true,
     write: false,
     format: "esm",
-    define: { "process.env.NODE_ENV": '"development"' },
+    platform: "neutral", // else esbuild defines NODE_ENV by itself
+    define: nodeEnv ? { "process.env.NODE_ENV": JSON.stringify(nodeEnv) } : {},
     plugins: [
       {
         name: "embedded",
@@ -183,7 +184,8 @@ console.log("started");`,
     ],
   });
   const dir = mkdtempSync(join(tmpdir(), "brook-vite-hint-"));
-  const run = async (sub: string) => {
+  const run = async (sub: string, nodeEnv?: string) => {
+    const out = await bundle(nodeEnv);
     mkdirSync(join(dir, sub), { recursive: true });
     const file = join(dir, sub, "worker-fallback.mjs");
     writeFileSync(file, out.outputFiles[0].text);
@@ -193,7 +195,12 @@ console.log("started");`,
     return stdout;
   };
   try {
-    expect(await run("node_modules/.vite/deps")).toContain('optimizeDeps: { exclude: ["brookmd"] }');
+    expect(await run("node_modules/.vite/deps", "development")).toContain('optimizeDeps: { exclude: ["brookmd"] }');
+    const elsewhere = await run("assets", "development");
+    expect(elsewhere).toContain("the worker file did not start (404)");
+    expect(elsewhere).not.toContain("Vite");
+    expect(await run("assets", "production")).toBe("started\n");
+    // Not bundled at all: `process` is missing, which must not throw.
     expect(await run("assets")).toBe("started\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });

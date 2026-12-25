@@ -58,18 +58,20 @@ export function createMounter(container: HTMLElement): Mounter {
 // An object or function written inline in a template is a new one per render, and
 // each one rebuilds the whole document. That looks like slowness, not like a bug.
 function warnUnstable(changed: (keyof MountOptions)[], prev: MountOptions, next: MountOptions): void {
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    for (const key of changed) {
-      const [a, b] = [prev[key], next[key]];
-      if (!a || !b || typeof a !== typeof b || (typeof b !== "object" && typeof b !== "function")) continue;
-      warnOnce(
-        `unstable-mount-option-${key}`,
-        `brookmd: the \`${key}\` option changed identity, so the whole document was rendered again. ` +
-          `If you write it inline, move it out of the template (or memoize it) so that it stays the ` +
-          `same object between updates.`,
-      );
+  try {
+    if (process.env.NODE_ENV !== "production") {
+      for (const key of changed) {
+        const [a, b] = [prev[key], next[key]];
+        if (!a || !b || typeof a !== typeof b || (typeof b !== "object" && typeof b !== "function")) continue;
+        warnOnce(
+          `unstable-mount-option-${key}`,
+          `brookmd: the \`${key}\` option changed identity, so the whole document was rendered again. ` +
+            `If you write it inline, move it out of the template (or memoize it) so that it stays the ` +
+            `same object between updates.`,
+        );
+      }
     }
-  }
+  } catch {} // no `process`: see warn.ts
 }
 
 /** Where a string-driven binding reports errors, as on the React components. */

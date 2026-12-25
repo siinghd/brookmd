@@ -342,13 +342,15 @@ const EMPTY_KEYS: string[] = [];
 // drop that one position instead of throwing out of the map callback (which
 // would unmount the document).
 function skipBadBlock(index: number): null {
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    warnOnce(
-      "bad-block",
-      `brookmd: snapshot position ${index} has no block kind and was skipped. ` +
-        `This indicates a corrupted block store — please report it.`,
-    );
-  }
+  try {
+    if (process.env.NODE_ENV !== "production") {
+      warnOnce(
+        "bad-block",
+        `brookmd: snapshot position ${index} has no block kind and was skipped. ` +
+          `This indicates a corrupted block store — please report it.`,
+      );
+    }
+  } catch {} // no `process`: see warn.ts
   return null;
 }
 
@@ -373,21 +375,19 @@ function useUnstablePropWarning(name: string, value: unknown): void {
     // to read — is a different member path that esbuild/Vite/Next all leave
     // alone, so the branch survived AND evaluated to "dev" in production
     // browser builds, printing a dev warning to real users. See src/warn.ts.
-    if (
-      prevDefined &&
-      nextDefined &&
-      !warnedUnstable.has(name) &&
-      typeof process !== "undefined" &&
-      process.env.NODE_ENV !== "production"
-    ) {
-      warnedUnstable.add(name);
-      // eslint-disable-next-line no-console
-      console.warn(
-        `<BrookMarkdown>: the \`${name}\` prop changed identity between renders. ` +
-          `Hoist it to module scope or wrap it in useMemo — a fresh identity each ` +
-          `render busts the per-block memo and re-parses every block on every patch.`,
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        if (prevDefined && nextDefined && !warnedUnstable.has(name)) {
+          warnedUnstable.add(name);
+          // eslint-disable-next-line no-console
+          console.warn(
+            `<BrookMarkdown>: the \`${name}\` prop changed identity between renders. ` +
+              `Hoist it to module scope or wrap it in useMemo — a fresh identity each ` +
+              `render busts the per-block memo and re-parses every block on every patch.`,
+          );
+        }
+      }
+    } catch {} // no `process`: see warn.ts
   }
 }
 
@@ -551,26 +551,28 @@ function BrookMarkdownFromClient({
 // symptom is an error page rendered as markdown, or nothing at all. Reports the
 // status and never the URL, which can carry credentials.
 function warnUnusableResponse(stream: object): void {
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    // An untyped caller can pass a string or `false`. `in` would throw here,
-    // inside an effect, and unmount the app; pipeFrom rejects it to `onError`.
-    if (typeof stream !== "object" || !("body" in stream)) return;
-    const { ok, status, bodyUsed } = stream as Response;
-    if (ok === false) {
-      warnOnce(
-        `stream-status-${status}`,
-        `brookmd: the \`stream\` Response has status ${status}, so its body is an error, not the ` +
-          `answer, and may be rendered as markdown. Check \`response.ok\` before passing it.`,
-      );
+  try {
+    if (process.env.NODE_ENV !== "production") {
+      // An untyped caller can pass a string or `false`. `in` would throw here,
+      // inside an effect, and unmount the app; pipeFrom rejects it to `onError`.
+      if (typeof stream !== "object" || !("body" in stream)) return;
+      const { ok, status, bodyUsed } = stream as Response;
+      if (ok === false) {
+        warnOnce(
+          `stream-status-${status}`,
+          `brookmd: the \`stream\` Response has status ${status}, so its body is an error, not the ` +
+            `answer, and may be rendered as markdown. Check \`response.ok\` before passing it.`,
+        );
+      }
+      if (bodyUsed) {
+        warnOnce(
+          "stream-body-used",
+          "brookmd: the body of the `stream` Response has already been read, so there is nothing " +
+            "left to render. Pass a Response nothing else consumes, or `response.clone()`.",
+        );
+      }
     }
-    if (bodyUsed) {
-      warnOnce(
-        "stream-body-used",
-        "brookmd: the body of the `stream` Response has already been read, so there is nothing " +
-          "left to render. Pass a Response nothing else consumes, or `response.clone()`.",
-      );
-    }
-  }
+  } catch {} // no `process`: see warn.ts
 }
 
 // The same `stream` can be piped again after a null. A re-iterable source then
@@ -803,13 +805,15 @@ function markdownText(node: unknown): string {
   if (node == null || typeof node === "boolean") return "";
   if (typeof node === "number" || typeof node === "bigint") return String(node);
   if (Array.isArray(node)) return node.map(markdownText).join("");
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    warnOnce(
-      "content-not-text",
-      "<BrookMarkdown>: `content` / `children` must be markdown text (strings and numbers). An " +
-        "element or object was ignored; render custom elements through `components` instead.",
-    );
-  }
+  try {
+    if (process.env.NODE_ENV !== "production") {
+      warnOnce(
+        "content-not-text",
+        "<BrookMarkdown>: `content` / `children` must be markdown text (strings and numbers). An " +
+          "element or object was ignored; render custom elements through `components` instead.",
+      );
+    }
+  } catch {} // no `process`: see warn.ts
   return "";
 }
 
@@ -828,18 +832,20 @@ function BrookMarkdownFromContent(props: BrookMarkdownProps) {
   // "Done" is never inferred, so finished text without `streaming={false}` keeps
   // its last block open. Nothing on screen explains that; say it in dev.
   useEffect(() => {
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-      if (streaming !== undefined || text === "") return;
-      const timer = setTimeout(() => {
-        warnOnce(
-          "content-never-finalized",
-          "<BrookMarkdown>: `content` has not changed for 5 seconds and `streaming` is not set, so " +
-            "the last block is still open (a code block there gets no Copy button). Pass " +
-            "`streaming={false}` for finished text, or `streaming={isStreaming}` while it grows.",
-        );
-      }, IDLE_WARNING_MS);
-      return () => clearTimeout(timer);
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        if (streaming !== undefined || text === "") return;
+        const timer = setTimeout(() => {
+          warnOnce(
+            "content-never-finalized",
+            "<BrookMarkdown>: `content` has not changed for 5 seconds and `streaming` is not set, so " +
+              "the last block is still open (a code block there gets no Copy button). Pass " +
+              "`streaming={false}` for finished text, or `streaming={isStreaming}` while it grows.",
+          );
+        }, IDLE_WARNING_MS);
+        return () => clearTimeout(timer);
+      }
+    } catch {} // no `process`: see warn.ts
   }, [text, streaming]);
 
   // Emptying `content` before its first block arrives is still a clear: the
@@ -1732,14 +1738,17 @@ class BlockBoundary extends Component<BlockBoundaryProps, BlockBoundaryState> {
     // HTML excerpt are what identify the culprit — but the explanation of WHY it
     // usually happens is dev-only prose, and the gate has to sit here (not inside
     // a helper) or bundlers cannot fold the string away. See src/warn.ts.
-    const hint =
-      typeof process !== "undefined" && process.env.NODE_ENV !== "production"
-        ? ` This is almost always a \`components\` override throwing. If it is registered ` +
+    let hint = "";
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        hint =
+          ` This is almost always a \`components\` override throwing. If it is registered ` +
           `for a block-kind or component-tag key, note that the SAME key is also dispatched ` +
           `for a matching element nested inside a block's HTML — that call gets attributes + ` +
           `children only, with no \`block\` prop. Guard with ` +
-          `\`if (!block) return <>{children}</>\`.`
-        : "";
+          `\`if (!block) return <>{children}</>\`.`;
+      }
+    } catch {} // no `process`: see warn.ts
     // eslint-disable-next-line no-console
     console.error(
       `brookmd: block ${info.blockId} (${info.kind}) failed to render and was skipped.${hint}`,

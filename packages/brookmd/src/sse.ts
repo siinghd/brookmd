@@ -333,15 +333,17 @@ class EventDecoder {
     this.provider ??= provider;
     if (provider !== null && provider === this.provider) return this.read(provider, json as Json);
     this.unknown = true;
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-      // The type only: the payload can hold a conversation.
-      warnOnce(
-        "stream-unknown-event",
-        `brookmd: skipped a stream event of type ${JSON.stringify(type.slice(0, 40) || "message")}` +
-          `${json === undefined ? ", which is not JSON" : ""}. Pass a \`format\` function to ` +
-          "`textDeltas` from brookmd/stream to read it.",
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        // The type only: the payload can hold a conversation.
+        warnOnce(
+          "stream-unknown-event",
+          `brookmd: skipped a stream event of type ${JSON.stringify(type.slice(0, 40) || "message")}` +
+            `${json === undefined ? ", which is not JSON" : ""}. Pass a \`format\` function to ` +
+            "`textDeltas` from brookmd/stream to read it.",
+        );
+      }
+    } catch {} // no `process`: see warn.ts
     return "";
   }
 
@@ -364,16 +366,18 @@ export function singleUse(
   let over = false;
 
   function warnReused(): void {
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-      warnOnce(
-        "stream-text-reused",
-        over
-          ? "brookmd: this text stream has already been read or closed, so there is nothing left in it. " +
-              "It can be read once, like its response. Keep the text, or read a `response.clone()`."
-          : "brookmd: two readers share one text stream, so each gets only a part of the text. " +
-              "Give each its own, from `response.clone()`.",
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        warnOnce(
+          "stream-text-reused",
+          over
+            ? "brookmd: this text stream has already been read or closed, so there is nothing left in it. " +
+                "It can be read once, like its response. Keep the text, or read a `response.clone()`."
+            : "brookmd: two readers share one text stream, so each gets only a part of the text. " +
+                "Give each its own, from `response.clone()`.",
+        );
+      }
+    } catch {} // no `process`: see warn.ts
   }
 
   return {

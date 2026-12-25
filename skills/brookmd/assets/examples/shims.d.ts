@@ -4,9 +4,8 @@
  * — copy the example, install the real package, and delete the shim.
  */
 
-// brookmd's dev-only warnings read `process.env.NODE_ENV` behind a
-// `typeof process !== "undefined"` guard. This project typechecks against the
-// package SOURCE (see tsconfig `paths`) with no `@types/node`, so declare it.
+// brookmd's dev-only warnings read `process.env.NODE_ENV`. This project typechecks
+// against the package SOURCE (see tsconfig `paths`) with no `@types/node`, so declare it.
 declare const process: { env: { NODE_ENV?: string } };
 
 // Side-effect CSS imports (`import "brookmd/styles.css"`) are a bundler concern;

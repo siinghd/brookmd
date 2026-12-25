@@ -126,6 +126,8 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   text was shown, and `disabled` (see "Changed").
 - **React: a single-use `stream` is read once under StrictMode**, and one that comes back
   after `null` does not duplicate its text.
+- **Development warnings print in Vite's dev server.** They were silent on a page that has
+  no `process`. Production builds still carry none of them.
 - **React: `content` under StrictMode** no longer logs a duplicate key when the page's worker
   is already running.
 - **Solid: an option written inline no longer remounts the document on every token.** In

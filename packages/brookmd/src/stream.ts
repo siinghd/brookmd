@@ -35,15 +35,17 @@ const smoothed = new WeakMap<AsyncIterable<string>, AsyncIterable<string>>();
 export function textDeltas(source: Response | ReadableStream<Uint8Array>, options?: TextDeltasOptions): AsyncIterable<string> {
   let deltas = decoded.get(source);
   if (deltas === undefined) {
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-      if ("bodyUsed" in source && source.bodyUsed) {
-        warnOnce(
-          "text-deltas-body-used",
-          "brookmd: the Response given to `textDeltas` has already been read, so there is no text " +
-            "left in it. Pass a Response nothing else consumes, or `response.clone()`.",
-        );
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        if ("bodyUsed" in source && source.bodyUsed) {
+          warnOnce(
+            "text-deltas-body-used",
+            "brookmd: the Response given to `textDeltas` has already been read, so there is no text " +
+              "left in it. Pass a Response nothing else consumes, or `response.clone()`.",
+          );
+        }
       }
-    }
+    } catch {} // no `process`: see warn.ts
     deltas = decodeTextDeltas(source, options);
     decoded.set(source, deltas);
   }

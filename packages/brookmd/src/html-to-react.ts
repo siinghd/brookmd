@@ -413,19 +413,19 @@ function resolveTagType(tag: string, components: Components): ComponentType<any>
   // charCode compare skips the Set probe for essentially all real markup.
   const c = tag.charCodeAt(0);
   if (c >= 65 && c <= 90 && BLOCK_KIND_KEYS.has(tag)) {
-    if (
-      components[tag] !== undefined &&
-      typeof process !== "undefined" &&
-      process.env.NODE_ENV !== "production"
-    ) {
-      warnOnce(
-        "kind-key-as-tag:" + tag,
-        `brookmd: raw <${tag}> in the rendered HTML collides with the block-kind ` +
-          `override key "${tag}". A block-kind override receives \`BlockComponentProps\` ` +
-          `(with \`block\`), which an inline element cannot supply, so the raw tag is ` +
-          `rendered as a plain element instead. Rename the raw tag or the override key.`,
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        if (components[tag] !== undefined) {
+          warnOnce(
+            "kind-key-as-tag:" + tag,
+            `brookmd: raw <${tag}> in the rendered HTML collides with the block-kind ` +
+              `override key "${tag}". A block-kind override receives \`BlockComponentProps\` ` +
+              `(with \`block\`), which an inline element cannot supply, so the raw tag is ` +
+              `rendered as a plain element instead. Rename the raw tag or the override key.`,
+          );
+        }
+      }
+    } catch {} // no `process`: see warn.ts
     return tag;
   }
   return components[tag] ?? tag;

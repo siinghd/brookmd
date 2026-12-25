@@ -40,12 +40,15 @@ export function Enhance({ with: enhancers, children }: EnhanceProps) {
       return;
     }
     if (prev && ++changesInARow.current === 3) {
-      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production")
-        warnOnce(
-          "enhance-unstable-with",
-          "brookmd: <Enhance with={…}> got new enhancers on several renders in a row, so all math and " +
-            "diagrams inside are redone each time. Create the enhancers once, outside the component.",
-        );
+      try {
+        if (process.env.NODE_ENV !== "production") {
+          warnOnce(
+            "enhance-unstable-with",
+            "brookmd: <Enhance with={…}> got new enhancers on several renders in a row, so all math and " +
+              "diagrams inside are redone each time. Create the enhancers once, outside the component.",
+          );
+        }
+      } catch {} // no `process`: see warn.ts
     }
     prev?.stop();
     active.current = { list: enhancers, stop: enhance(host.current!, enhancers) };

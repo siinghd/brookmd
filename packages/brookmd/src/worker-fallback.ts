@@ -28,13 +28,15 @@ function workerBlob(): Promise<Blob> {
  *  `cause` is why the packaged worker file did not start; null if it never tried. */
 export async function startFallbackWorker(cause: string | null): Promise<WorkerLike> {
   if (typeof Worker === "undefined") {
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-      warnOnce(
-        "in-process",
-        "brookmd: there is no Web Worker here, so markdown is parsed on this thread. That is fine in tests; " +
-          "import createInProcessPool from brookmd/in-process to ask for it explicitly.",
-      );
-    }
+    try {
+      if (process.env.NODE_ENV !== "production") {
+        warnOnce(
+          "in-process",
+          "brookmd: there is no Web Worker here, so markdown is parsed on this thread. That is fine in tests; " +
+            "import createInProcessPool from brookmd/in-process to ask for it explicitly.",
+        );
+      }
+    } catch {} // no `process`: see warn.ts
     const { createInProcessWorker } = await import("./in-process-worker");
     return createInProcessWorker();
   }
@@ -50,17 +52,17 @@ export async function startFallbackWorker(cause: string | null): Promise<WorkerL
   // Only once the script has run or failed: revoking earlier can cancel the load.
   worker.addEventListener("message", release, { once: true });
   worker.addEventListener("error", release, { once: true });
-  // Vite pre-bundles only in dev, and leaves `typeof process` in place on a page
-  // that has no `process`. So the hint is its own proof of dev; the usual gate
-  // alone would hide it from exactly the people it is for.
-  const hint = viteHint();
-  if (cause !== null && (hint !== "" || (typeof process !== "undefined" && process.env.NODE_ENV !== "production"))) {
-    warnOnce(
-      "worker-fallback",
-      `brookmd: the worker file did not start (${cause || "it could not be loaded"}), so the copy embedded in ` +
-        `the package is used. Output is the same; the page downloads about 130 KB more.${hint}`,
-    );
-  }
+  try {
+    if (process.env.NODE_ENV !== "production") {
+      if (cause !== null) {
+        warnOnce(
+          "worker-fallback",
+          `brookmd: the worker file did not start (${cause || "it could not be loaded"}), so the copy embedded in ` +
+            `the package is used. Output is the same; the page downloads about 130 KB more.${viteHint()}`,
+        );
+      }
+    }
+  } catch {} // no `process`: see warn.ts
   return worker as unknown as WorkerLike;
 }
 
