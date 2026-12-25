@@ -110,6 +110,13 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 
 ### Fixed
 
+- **Bold and italic text no longer shows its asterisks while it is being typed.**
+  `this is **bol` streamed as those very characters until the closing `**` arrived,
+  although the README said otherwise. `*`, `_`, `**`, `__`, `***` and `~~` in the text
+  being typed are now shown as if already closed, and a delimiter at the very end is
+  hidden until the next character decides it. If the emphasis never closes, the
+  delimiters appear when the next block, item or cell starts. Finalized HTML is
+  unchanged. See [Streaming emphasis](README.md#streaming-emphasis).
 - **A finished answer replaced by a streaming one no longer stays on screen.** With
   `content`, `useBrookMarkdownString` or `setContent`, a regenerated answer appeared only
   once its first block closed, and the end of the old answer stayed below it until the

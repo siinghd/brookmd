@@ -457,19 +457,19 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 <!-- sizes:start (scripts/size.mjs --write) -->
 | | gzip | brotli |
 |---|---|---|
-| `brookmd` | 25.7 kB | 23.0 kB |
-| `brookmd/client` | 7.7 kB | 7.0 kB |
-| `brookmd/react` | 25.3 kB | 22.6 kB |
+| `brookmd` | 25.8 kB | 23.1 kB |
+| `brookmd/client` | 7.8 kB | 7.0 kB |
+| `brookmd/react` | 25.3 kB | 22.7 kB |
 | `brookmd/stream` | 4.1 kB | 3.8 kB |
 | `brookmd/stream/react` | 1.4 kB | 1.3 kB |
-| `brookmd/server` | 4.1 kB | 3.7 kB |
+| `brookmd/server` | 4.1 kB | 3.8 kB |
 | `brookmd/server/react` | 11.5 kB | 10.2 kB |
 | `brookmd/dom` | 16.9 kB | 15.1 kB |
 | `brookmd/element` | 24.3 kB | 21.7 kB |
-| `brookmd/vue` | 23.5 kB | 21.1 kB |
+| `brookmd/vue` | 23.6 kB | 21.2 kB |
 | `brookmd/svelte` | 23.0 kB | 20.6 kB |
-| `brookmd/solid` | 23.4 kB | 21.0 kB |
-| `brookmd/standalone` | 165.0 kB | 140.2 kB |
+| `brookmd/solid` | 23.5 kB | 21.1 kB |
+| `brookmd/standalone` | 167.2 kB | 141.7 kB |
 | `brookmd/in-process` | 5.4 kB | 4.9 kB |
 | `brookmd/highlight` | 4.9 kB | 4.2 kB |
 | `brookmd/languages` | 7.0 kB | 6.2 kB |
@@ -480,9 +480,9 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 | `brookmd/enhance/react` | 1.7 kB | 1.5 kB |
 | `brookmd/styles.css` | 7.8 kB | 6.7 kB |
 | worker file | 3.6 kB | 3.3 kB |
-| WASM parser | 101.0 kB | 85.2 kB |
+| WASM parser | 102.8 kB | 86.8 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
-| embedded copy, only if the worker file cannot start | 134.8 kB | 113.8 kB |
+| embedded copy, only if the worker file cannot start | 137.0 kB | 115.2 kB |
 <!-- sizes:end -->
 
 ## Framework bindings
@@ -783,10 +783,30 @@ it's what makes the output byte-identical to a reference CommonMark/GFM renderer
 | Re-parse on each token | No — only the active tail | Yes, full string |
 | Where parse runs | Web Worker (off main thread) | Main thread |
 | Block identity across chunks | Stable monotonic IDs | New keys on every render |
-| Mid-stream unclosed `` ``` `` / `*` / `**` | Speculatively closed in render, replaced cleanly | Often renders raw or breaks |
+| Mid-stream unclosed `` ``` `` / `` ` `` / `*` / `**` / `~~` | Shown as if already closed ([details](#streaming-emphasis)) | Often renders raw or breaks |
 | Half-streamed link `[label](https://…` | Label-only inert anchor (`data-brook-pending`), URL never leaks | Raw brackets + partial URL flash |
 | Heavy renderers (syntax, math, mermaid) | Deferred until block close | Re-run per chunk |
 | XSS sanitization | Allowlist in Rust + URL scheme check | Downstream sanitizer pass on the JS thread |
+
+### Streaming emphasis
+
+`this is **bol` renders as `this is <strong>bol</strong>`, and the asterisks never show
+while the text streams. The same goes for `*`, `_`, `__`, `***` and `~~`, in every place
+that holds inline text: paragraphs, headings, list items, quotes, alerts, component
+bodies, the table cell being typed and the label of a link being typed. A run of one to
+three delimiters at the very end of the text stays hidden until the next character
+decides what it is, so half of a closing `**` does not flash either.
+
+- Only the text still being typed is guessed at. If the emphasis has not closed when the
+  next block, list item or table cell starts, or when the stream ends, the delimiters
+  appear, as CommonMark says.
+- Asterisks that are probably something else are shown as they are: after a letter, digit
+  or slash (`5*3`, `2**10`, `src/*`), in wildcards such as `*.ts` and `**/*.js`, before a
+  space, escaped, a single `~`, and runs of four or more.
+- If the same kind of emphasis is opened twice with no closer, only the later one is
+  guessed at.
+- A line that so far holds only `*`, `***`, `___` or `- *` is a list or a rule until
+  more text arrives.
 
 ### Streaming links
 

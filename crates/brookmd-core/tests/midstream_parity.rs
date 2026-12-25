@@ -1156,7 +1156,7 @@ fn mod3_tail_cache_parity_and_drops() {
         // Fast path engaged, never drops (every later `*` is a mod-3-blocked
         // single closer followed by a space).
         "a**bc* c* c* c* c* ",
-        "a**bc* c* c* c* c*",   // trailing `*` at EOF (pending, literal)
+        "a**bc* c* c* c* c*",   // trailing `*` at EOF (pending, hidden)
         "a**bc* c* c",          // trailing inert byte
         "a**b",                 // just the opener + one byte
         "a**world giant word",  // words + spaces, no closers
@@ -1193,7 +1193,7 @@ fn mod3_tail_cache_parity_and_drops() {
 #[test]
 fn mod3_tail_cache_pending_star_phases_across_chunk_boundary() {
     // The pending-suffix path: a `*` landing on a chunk boundary must be held
-    // (rendered literally in the open view), NOT force a drop — otherwise the
+    // (and hidden in the open view), NOT force a drop — otherwise the
     // soup's 3-byte period vs. large chunks would re-quadratic. Drive all three
     // phases of "c* " (`c`, `*`, ` `) across an explicit 2-chunk boundary.
     let one = |md: &str| {
@@ -1203,7 +1203,7 @@ fn mod3_tail_cache_pending_star_phases_across_chunk_boundary() {
     };
     let mut p = make_mod3();
     p.append("a**bc*"); // trailing `*` pending (single, at edge)
-    assert_eq!(collect(&p), one("a**bc*"), "trailing `*` held pending, literal");
+    assert_eq!(collect(&p), one("a**bc*"), "trailing `*` held pending, hidden");
     p.append(" "); // the space settles the pending `*` as a closer
     assert_eq!(collect(&p), one("a**bc* "), "space settles the pending `*`");
     p.append("c"); // more body
