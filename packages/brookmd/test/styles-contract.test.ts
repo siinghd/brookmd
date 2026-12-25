@@ -170,3 +170,17 @@ test("every custom property the theme uses is defined for light and dark", () =>
     expect([name, forced.slice(0, forced.indexOf("}")).includes(`${name}:`)]).toEqual([name, true]);
   }
 });
+
+test("list markers are restated so a `list-style: none` reset cannot remove them", () => {
+  /** Declarations of the rule whose selector is exactly `sel`. */
+  const rule = (sel: string): string => {
+    const at = cssCode.indexOf(`${sel} {`);
+    expect([sel, at > -1]).toEqual([sel, true]);
+    return cssCode.slice(at, cssCode.indexOf("}", at));
+  };
+  expect(rule(".brook-md ul:where(:not([type]))")).toContain("list-style-type: disc");
+  expect(rule(".brook-md :where(ul, ol) ul:where(:not([type]))")).toContain("list-style-type: circle");
+  expect(rule(".brook-md ol:where(:not([type]))")).toContain("list-style-type: decimal");
+  // A task item shows its checkbox, not a bullet beside a checkbox.
+  expect(rule('.brook-md ul > li:has(> input[type="checkbox"]:first-child)')).toContain("list-style-type: none");
+});

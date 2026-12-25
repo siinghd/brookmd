@@ -169,6 +169,18 @@
 
 /* ---- lists ----------------------------------------------------------------- */
 .brook-md ul, .brook-md ol { padding-left: 2em; }
+/* Restate the browser's default markers: common CSS resets (utility-framework
+   preflights included) set `list-style: none` on every list, which would leave
+   bullets and numbers missing. `:where()` keeps each rule at the weight of a
+   plain `.brook-md ul`, so an app stylesheet loaded later still wins, and
+   `:not([type])` leaves a raw `<ol type="a">` to its own attribute. */
+.brook-md ul:where(:not([type])) { list-style-type: disc; }
+.brook-md :where(ul, ol) ul:where(:not([type])) { list-style-type: circle; }
+.brook-md :where(ul, ol) :where(ul, ol) ul:where(:not([type])) { list-style-type: square; }
+.brook-md ol:where(:not([type])) { list-style-type: decimal; }
+/* A task item's checkbox IS its marker. Own rule: `:has()` is not universal,
+   and an engine without it should lose only this. */
+.brook-md ul > li:has(> input[type="checkbox"]:first-child) { list-style-type: none; }
 .brook-md li { margin: 0.25em 0; }
 .brook-md li > ul, .brook-md li > ol { margin: 0.25em 0; }
 .brook-md li::marker { color: var(--brook-fg-faint); }
