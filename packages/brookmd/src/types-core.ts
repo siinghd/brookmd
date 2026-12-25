@@ -57,7 +57,7 @@ export interface Decorator {
  * Rewrite a URL as a block renders — e.g. to proxy images or add UTM params.
  * Applied O(1) per URL. `attr` is `"href"`, `"poster"`, or `"src"`, which also
  * stands for the other attributes a browser fetches by itself: each `srcset`
- * candidate, `background`, and `ping`. Returning `""` drops that candidate, and
+ * candidate, `background`, `ping` and `attributionsrc`. Returning `""` drops that candidate, and
  * the attribute once no candidate is left. The renderer
  * re-sanitizes the OUTPUT (`safeUrl(urlTransform(safeUrl(value)))`), so a buggy
  * or hostile transform can never emit a `javascript:` / `data:text/html` URL

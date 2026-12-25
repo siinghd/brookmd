@@ -1923,7 +1923,7 @@ option's doc comment lists what that requires.
 #### More languages: `brookmd/languages`
 
 Ready-made tables, all `lineSafe`. Importing registers nothing, and a bundler keeps
-only the ones you use (all of them are about 3.3 KB gzipped).
+only the ones you use (all of them add about 3.5 kB gzipped to the highlighter).
 
 ```ts
 import { registerAllLanguages } from "brookmd/languages";
@@ -2377,8 +2377,10 @@ brookmd ships **zero runtime dependencies** — `dependencies` and
 `optionalDependencies` in `package.json` are both empty. The parsing core is Rust
 compiled to WebAssembly, reproducibly buildable from `crates/brookmd-core/` via
 `bun run build:wasm`. The package publishes **compiled, non-minified ESM**
-(`dist/*.js` + `.d.ts`), with one exception: `dist/standalone.js`, the single file that
-`unpkg` and `jsdelivr` serve, is bundled and minified. No raw `.ts`/`.tsx` source ships.
+(`dist/*.js` + `.d.ts`), with two generated exceptions: `dist/standalone.js`, the single
+file that `unpkg` and `jsdelivr` serve, is bundled and minified, and `dist/embedded.js`
+holds the worker as minified text, loaded only when the worker file cannot start. No raw
+`.ts`/`.tsx` source ships.
 
 **Frameworks are optional peers, by design.** `react`, `vue`, `svelte`, and
 `solid-js` are declared as `peerDependencies` with

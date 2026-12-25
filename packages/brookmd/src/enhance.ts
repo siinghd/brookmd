@@ -744,10 +744,11 @@ const looksRunnable = (text: string): boolean =>
 
 /** Also guards after `;` and line breaks inside the cell. Where the list separator
  *  is `;`, a spreadsheet reads our commas as text, so quotes do not start a field
- *  and both characters split the cell. */
+ *  and both characters split the cell. A `"` right after one is written `""`, which is
+ *  an empty quoted string there: what follows it is the start of the field. */
 function guardFormula(cell: string): string {
-  const guarded = cell.replace(/([;\r\n])([^;\r\n]+)/g, (all, before, text) =>
-    looksRunnable(text) && !BULLET.test(text) ? `${before}'${text}` : all,
+  const guarded = cell.replace(/([;\r\n])("*)([^;\r\n]*)/g, (all, before, quotes, text) =>
+    looksRunnable(text) && !BULLET.test(text) ? `${before}'${quotes}${text}` : all,
   );
   return looksRunnable(cell) ? "'" + guarded : guarded;
 }
@@ -782,7 +783,8 @@ export function toMarkdownTable(rows: readonly (readonly string[])[]): string {
   const width = Math.max(1, ...rows.map((row) => row.length));
   const field = (cell: string): string =>
     // Backslashes right before a pipe are doubled, or they would unescape it.
-    cell.replace(/(\\*)\|/g, "$1$1\\|").replace(/\r\n|[\r\n]/g, " ");
+    // Runs are matched whole: one with no pipe after it is not retried at each `\`.
+    cell.replace(/\\+\|?|\|/g, (run) => (run.endsWith("|") ? run.slice(0, -1).repeat(2) + "\\|" : run)).replace(/\r\n|[\r\n]/g, " ");
   const line = (row: readonly string[]): string =>
     `| ${Array.from({ length: width }, (_, i) => field(row[i] ?? "")).join(" | ")} |`;
   const rule = `| ${Array(width).fill("---").join(" | ")} |`;

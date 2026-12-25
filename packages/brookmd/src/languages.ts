@@ -12,7 +12,7 @@
  * Importing this file registers nothing.
  *
  * Every table here is `lineSafe` (see {@link LanguageDef}) and linear on hostile
- * input. Both follow from three rules that a new pattern has to keep:
+ * input. Both follow from four rules that a new pattern has to keep:
  *
  * - A form with a terminator also matches without it, up to the end of its line
  *   or of the input. A failed scan would be repeated from every later opener.

@@ -1,5 +1,6 @@
 import initWasmAsync, { BrookParser, initSync } from "./wasm/brook_md_core.js";
 import { configureParser } from "./configure-parser";
+import { decodeBase64 } from "./decode-base64";
 import type { Block, ParserConfig } from "./types";
 import { inWasmTurn } from "./wasm-turn";
 
@@ -84,7 +85,7 @@ async function readColocatedWasm(): Promise<BufferSource | null> {
 async function initFromEmbedded(): Promise<void> {
   // @ts-ignore — written into dist/wasm by scripts/build.mjs; absent from src.
   const mod = (await import("./wasm/brook_md_core_inline.js")) as { default: string };
-  initBrookSync(Uint8Array.from(atob(mod.default), (ch) => ch.charCodeAt(0)));
+  initBrookSync(decodeBase64(mod.default));
 }
 
 /** Initialize the sync core. In Node it reads the package's co-located `.wasm`

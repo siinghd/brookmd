@@ -612,6 +612,21 @@ test("the guard also covers where a `;` locale would split a CSV cell", () => {
   expect(toCsv([["a\n- item\n- 1;-5"]])).toBe(`"a\n- item\n- 1;-5"`);
   expect(toCsv([["a\n- 1+cmd|' /C calc'!A0"]])).toBe(`"a\n'- 1+cmd|' /C calc'!A0"`);
   expect(toCsv([["a;=1"]], { formulaGuard: false })).toBe('"a;=1"');
+  // Read with `;` as the separator, `""` is an empty quoted string and the formula follows.
+  expect(toCsv([["a", 'x;"=1+1;y']])).toBe(`a,"x;'""=1+1;y"`);
+  expect(toCsv([['x\n""@SUM(1)']])).toBe(`"x\n'""""@SUM(1)"`);
+  expect(toCsv([['x;"quoted";"- item"']])).toBe(`"x;""quoted"";""- item"""`);
+});
+
+test("toMarkdownTable doubles only backslashes before a pipe, in linear time", () => {
+  const cell = (text: string) => toMarkdownTable([[text]]).split("\n")[0].slice(2, -2);
+  expect(["a|b", "a\\|b", "a\\\\|b", "a\\b|", "||", "a\\"].map(cell)).toEqual([
+    "a\\|b", "a\\\\\\|b", "a\\\\\\\\\\|b", "a\\b\\|", "\\|\\|", "a\\",
+  ]);
+  const run = "\\".repeat(200_000);
+  const started = performance.now();
+  expect(cell(run)).toBe(run); // quadratic, this took over a minute
+  expect(performance.now() - started).toBeLessThan(2000);
 });
 
 parserTest("toMarkdownTable escapes pipes and line breaks, and parses back to the same cells", async () => {

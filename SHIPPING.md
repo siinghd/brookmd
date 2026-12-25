@@ -91,7 +91,9 @@ the app's one file, about 135 KB gzip more. This is deliberate: such a build has
 worker file, so without the copy it would render nothing. Where a page needs the copy
 and its download fails, Chromium does not request it again until a reload.
 
-`dist/standalone.js` is the one bundled, minified file: everything in one module for
-a `<script type="module">` tag, and what `unpkg` / `jsdelivr` serve by default.
+Two generated files are minified. `dist/standalone.js` is a bundle: everything in one
+module for a `<script type="module">` tag, and what `unpkg` / `jsdelivr` serve by default.
+`dist/embedded.js` holds the worker as minified text, and is loaded only when the worker
+file cannot start.
 
 `node packages/brookmd/scripts/size.mjs` compares every entry with `size-budget.json`.
