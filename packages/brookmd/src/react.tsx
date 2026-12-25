@@ -119,6 +119,14 @@ interface BrookMarkdownProps {
   onError?: (err: Error & { fatal?: boolean }) => void;
   /** Alias of `onError`, which wins if both are given. */
   onStreamError?: (err: Error & { fatal?: boolean }) => void;
+  /**
+   * Rendered in place of the root until the first block arrives, on the server
+   * too. Pass `<BrookMarkdownStatic content={text} />` from a Server Component to
+   * put real HTML in the first paint. Once blocks have rendered it never comes
+   * back, even if the document is cleared. A document that never produces a
+   * block keeps it.
+   */
+  fallback?: ReactNode;
   components?: Components;
   /**
    * Skip layout/paint for off-screen blocks via CSS `content-visibility: auto`
@@ -404,6 +412,7 @@ function BrookMarkdownFromClient({
   urlTransform,
   onBlockError,
   onLinkClick,
+  fallback,
 }: BrookMarkdownProps & { client: BrookClient }) {
   const blocks = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
   // Dev-only stability tripwire: an unstable `decorators` / `urlTransform`
@@ -469,6 +478,22 @@ function BrookMarkdownFromClient({
         });
       }
     : undefined;
+  // The fallback stands in for a document that has not arrived yet, so it is
+  // spent once this client has shown blocks: a later reset() leaves the view
+  // empty instead of bringing old history back.
+  const fallbackSpentFor = useRef<BrookClient | null>(null);
+  const hasBlocks = rendered.length > 0;
+  useEffect(() => {
+    if (hasBlocks) fallbackSpentFor.current = client;
+  }, [hasBlocks, client]);
+  if (
+    !hasBlocks &&
+    fallback != null &&
+    typeof fallback !== "boolean" &&
+    fallbackSpentFor.current !== client
+  ) {
+    return <>{fallback}</>;
+  }
   const rootClass = isDeferring
     ? className
       ? `brook-md brook-deferred ${className}`
@@ -779,7 +804,19 @@ function BrookMarkdownFromContent(props: BrookMarkdownProps) {
     }
   }, [text, streaming]);
 
-  return <BrookMarkdownFromClient {...props} client={client} />;
+  // Emptying `content` before its first block arrives is still a clear: the
+  // fallback must not stay up, or come back with the next text.
+  const phase = useRef<"new" | "fed" | "cleared">("new");
+  useEffect(() => {
+    if (text !== "") {
+      if (phase.current === "new") phase.current = "fed";
+    } else if (phase.current === "fed") phase.current = "cleared";
+  }, [text]);
+  const cleared = phase.current === "cleared" || (phase.current === "fed" && text === "");
+
+  return (
+    <BrookMarkdownFromClient {...props} fallback={cleared ? undefined : props.fallback} client={client} />
+  );
 }
 
 // Dispatch by rendering one of three SIBLING components (never a hook in a

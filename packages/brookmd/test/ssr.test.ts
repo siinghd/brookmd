@@ -162,10 +162,14 @@ test("React renderToString(<BrookMarkdown stream/>) does not throw", () => {
   });
 });
 
-test("React renderToString(<BrookMarkdown content/>) is worker-free", () => {
+test("React renderToString(<BrookMarkdown content/>) is worker-free, and emits the fallback", () => {
   withServerEnv(() => {
     const props = { content: "# hi", streaming: false };
     expect(renderToString(createElement(BrookMarkdown, props))).toBe('<div class="brook-md"></div>');
+    const fallback = createElement("article", null, "history");
+    for (const mode of [props, { client: new BrookClient() }, { stream: null }]) {
+      expect(renderToString(createElement(BrookMarkdown, { ...mode, fallback }))).toBe("<article>history</article>");
+    }
   });
 });
 

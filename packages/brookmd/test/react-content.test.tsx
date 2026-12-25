@@ -10,7 +10,7 @@ import { BrookClient, BrookPool, __resetDefaultPool } from "../src/client";
 import { BrookMarkdown } from "../src/react";
 import { __resetWarnOnce } from "../src/warn";
 
-// String mode, driven through the real parser:
+// String mode and the fallback, driven through the real parser:
 // `Worker` is an in-process stand-in around the same WorkerCore the shipped
 // worker runs. src/wasm is a git-ignored build output, so without it the
 // parser-backed tests skip (as wasm-integration.test.ts does).
@@ -19,6 +19,16 @@ const parserTest = existsSync(wasmUrl) ? test : test.skip;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let BrookParser: any;
+
+/** Hold replies back, to look at the page before the first patch. */
+let hold = false;
+let held: Array<() => void> = [];
+const release = () => {
+  hold = false;
+  const run = held;
+  held = [];
+  for (const f of run) f();
+};
 
 let sent: ToWorker[] = [];
 
@@ -32,7 +42,8 @@ class InProcessWorker implements WorkerLike {
     },
     post: (m) => {
       const deliver = () => this.listener?.({ data: m });
-      queueMicrotask(deliver);
+      if (hold) held.push(deliver);
+      else queueMicrotask(deliver);
     },
     memBytes: () => 0,
     schedule: (fn) => queueMicrotask(fn),
@@ -74,6 +85,8 @@ beforeAll(async () => {
 afterAll(() => __resetDefaultPool());
 beforeEach(() => {
   sent = [];
+  hold = false;
+  held = [];
   __resetWarnOnce();
 });
 afterEach(() => __resetWarnOnce());
@@ -271,4 +284,94 @@ test("omitting `streaming` never finalizes, and warns once after 5 idle seconds"
     globalThis.clearTimeout = realClear;
     warn.mockRestore();
   }
+});
+
+// --------------------------------------------------------------------------
+// fallback
+// --------------------------------------------------------------------------
+
+const history = () => createElement("section", { className: "history" }, "old text");
+
+parserTest("fallback: server HTML hydrates without a warning, then gives way to live blocks", async () => {
+  const node = el({ content: "live **text**", streaming: false, fallback: history() });
+  const html = renderToString(node);
+  expect(html).toBe('<section class="history">old text</section>');
+
+  const consoleError = spyOn(console, "error").mockImplementation(() => {});
+  const recoverable: unknown[] = [];
+  try {
+    const { hydrateRoot } = await import("react-dom/client");
+    const host = win.document.createElement("div");
+    host.innerHTML = html;
+    const server = host.firstChild;
+    hold = true;
+    let root!: ReturnType<typeof hydrateRoot>;
+    await act(async () => {
+      root = hydrateRoot(host as unknown as Element, node, { onRecoverableError: (e) => recoverable.push(e) });
+    });
+    await settle();
+    expect(host.innerHTML).toBe(html);
+    expect(host.firstChild).toBe(server); // adopted, not re-created
+    await act(async () => release());
+    await settle();
+    expect(host.innerHTML).toContain("live <strong>text</strong>");
+    expect(host.innerHTML).not.toContain("history");
+    expect(recoverable).toEqual([]);
+    expect(consoleError.mock.calls).toEqual([]);
+    await act(async () => root.unmount());
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
+parserTest("fallback never returns once blocks have rendered", async () => {
+  const pool = new BrookPool(() => new InProcessWorker(), 1);
+  const client = new BrookClient({ pool });
+  const m = await mount(el({ client, fallback: history() }));
+  expect(m.host.innerHTML).toContain("history");
+  client.append("live");
+  await settle();
+  expect(m.host.innerHTML).toContain("live");
+  await act(async () => client.reset());
+  await settle();
+  expect(m.host.innerHTML).toBe('<div class="brook-md"></div>');
+
+  // A different client is a different document, with its own fallback.
+  await m.render(el({ client: new BrookClient({ pool }), fallback: history() }));
+  expect(m.host.innerHTML).toContain("history");
+  await m.unmount();
+});
+
+parserTest("clearing `content` retires the fallback, even before its first block", async () => {
+  hold = true;
+  const m = await mount(el({ content: "a", fallback: history() }));
+  expect(m.host.innerHTML).toContain("history");
+  await m.render(el({ content: "", fallback: history() }));
+  expect(m.host.innerHTML).toBe('<div class="brook-md"></div>');
+  await m.render(el({ content: "b", fallback: history() }));
+  expect(m.host.innerHTML).toBe('<div class="brook-md"></div>');
+  await act(async () => release());
+  await settle();
+  expect(m.host.innerHTML).toContain("<p>b</p>");
+  await m.unmount();
+});
+
+test("a client that already holds blocks never shows the fallback", async () => {
+  const client = new BrookClient();
+  client.hydrate({
+    hydrateVersion: 1,
+    blocks: [
+      { id: 1, kind: { type: "Paragraph" }, start: 0, end: 1, html: "<p>kept</p>", open: false, speculative: false },
+    ],
+    sourceLength: 1,
+    sourceHash: "x",
+    done: true,
+  });
+  const html = renderToString(el({ client, fallback: history() }));
+  expect(html).toContain("kept");
+  expect(html).not.toContain("history");
+});
+
+test("`fallback={false}` counts as none", () => {
+  expect(renderToString(el({ content: "a", fallback: false }))).toBe('<div class="brook-md"></div>');
 });
