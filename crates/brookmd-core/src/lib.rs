@@ -9,6 +9,7 @@
 //! monotonic ID so a UI layer can reconcile in place.
 
 pub mod blocks;
+mod cjk;
 mod entities;
 mod inline;
 mod parser;
@@ -238,6 +239,15 @@ impl BrookParser {
     #[wasm_bindgen(js_name = setSoftBreaks)]
     pub fn set_soft_breaks(&mut self, on: bool) {
         self.inner.set_soft_breaks(on);
+    }
+
+    /// Read emphasis and bare URLs in Chinese, Japanese and Korean text without
+    /// spaces around them: `**注意：**请` is bold, and a URL ends at `。`. Off by
+    /// default (strict CommonMark). Text without CJK characters or curly quotes
+    /// renders the same either way.
+    #[wasm_bindgen(js_name = setCjkFriendly)]
+    pub fn set_cjk_friendly(&mut self, on: bool) {
+        self.inner.set_cjk_friendly(on);
     }
 
     /// Put `prefix` in every footnote id and link (`fn-<prefix>-1`,

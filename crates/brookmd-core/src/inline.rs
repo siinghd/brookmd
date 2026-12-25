@@ -15,6 +15,7 @@
 //! URLs go through `sanitize_url`; text is HTML-escaped; raw HTML in input
 //! is escaped (or passed through if unsafe mode is enabled).
 
+use crate::cjk;
 use crate::entities::decode_entity;
 use crate::render::{push_tagfiltered, HtmlPolicy, RenderOpts};
 use crate::url::{
@@ -227,6 +228,20 @@ fn indent_led_boundary(bytes: &[u8], pos: usize) -> bool {
     i > 0 && bytes[i - 1] == b'\n'
 }
 
+/// With `cjk_friendly`, a cut may also fall between two non-ASCII characters. CJK
+/// text has no spaces for [`is_boundary`] to find, and emphasis keeps
+/// [`synth_boundary`]'s runs too short, so a long paragraph would settle nowhere.
+/// Both neighbours are plain text that renders as itself, and neither side looks
+/// across: emphasis asks only for the character next to it (plus a variation
+/// selector's base, so those two stay together), and an autolink that got this far
+/// would have swallowed the cut.
+fn unspaced_boundary(bytes: &[u8], pos: usize) -> bool {
+    pos > 0
+        && bytes[pos] >= 0x80
+        && bytes[pos - 1] >= 0x80
+        && !cjk::is_variation_selector_at(bytes, pos)
+}
+
 /// Byte distance between synthetic boundary candidates in space-free text.
 /// Also the safety margin past any inert-run reset: the only run-resetting
 /// construct that can later complete *without* a fresh trigger byte is a
@@ -258,11 +273,14 @@ const SYNTH_GAP: usize = 2048;
 ///   one an extended autolink can contain or start (alnum or `.+_-@`);
 /// * whitespace never extends a run (space-bearing text already gets natural
 ///   candidates, and staying out of space runs keeps hard-break handling
-///   whole).
+///   whole);
+/// * `cjk_friendly` emphasis looks through a variation selector to the character
+///   before it, so the two stay together.
 fn synth_boundary(
     pos: usize,
     b: u8,
-    gfm_autolinks: bool,
+    opts: &RenderOpts,
+    input: &str,
     inert_run_start: &mut usize,
     inert_run_end: usize,
     candidates: &mut Vec<usize>,
@@ -270,8 +288,9 @@ fn synth_boundary(
     if pos != inert_run_end {
         *inert_run_start = pos; // a reset (or slice start) — new run begins here
     } else if pos - *inert_run_start >= SYNTH_GAP
-        && (!gfm_autolinks
+        && (!opts.gfm_autolinks
             || !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'_' | b'-' | b'@')))
+        && !(opts.cjk_friendly && cjk::is_variation_selector_at(input.as_bytes(), pos))
     {
         candidates.push(pos);
         *inert_run_start = pos; // rate-limit: next candidate a full gap later
@@ -391,20 +410,28 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
     let mut dollar_idx: Option<DollarIndex> = None;
 
     while pos < bytes.len() {
-        if track && is_boundary(bytes, pos) {
+        if track && (is_boundary(bytes, pos) || opts.cjk_friendly && unspaced_boundary(bytes, pos)) {
             candidates.push(pos);
         }
         // GFM extended autolinks: bare www./http(s)://ftp:// URLs and email
         // addresses in text. Gated on a left boundary (start / whitespace /
-        // `*_~(`) so we only probe at plausible starts.
-        if opts.gfm_autolinks && ext_autolink_boundary(bytes, pos) {
-            if matches!(bytes[pos], b'w' | b'h' | b'f') {
-                if let Some(consumed) = try_ext_autolink(bytes, pos, out) {
+        // `*_~(`) so we only probe at plausible starts. With `cjk_friendly` a URL
+        // (not an email address) may also follow a CJK character directly, except in
+        // the text of a link, where it would be a link within a link.
+        if opts.gfm_autolinks {
+            let boundary = ext_autolink_boundary(bytes, pos);
+            let after_cjk =
+                || opts.cjk_friendly && !opts.in_link && cjk::url_may_follow(&input[..pos]);
+            if starts_url(bytes[pos]) && (boundary || after_cjk()) {
+                if let Some(consumed) = try_ext_autolink(bytes, pos, opts.cjk_friendly, out) {
                     pos = consumed;
                     continue;
                 }
             }
-            if bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'.' | b'_' | b'+' | b'-') {
+            if boundary
+                && (bytes[pos].is_ascii_alphanumeric()
+                    || matches!(bytes[pos], b'.' | b'_' | b'+' | b'-'))
+            {
                 if let Some(consumed) = try_ext_email(bytes, pos, out) {
                     pos = consumed;
                     continue;
@@ -477,7 +504,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                     // extends the inert run (and, like the catch-all arm, may
                     // carry a synthetic boundary candidate at its `&`).
                     if track {
-                        synth_boundary(pos, b'&', opts.gfm_autolinks, &mut inert_run_start, inert_run_end, &mut candidates);
+                        synth_boundary(pos, b'&', opts, input, &mut inert_run_start, inert_run_end, &mut candidates);
                     }
                     for c in decoded.chars() {
                         push_escaped_char(c, out);
@@ -673,7 +700,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 let run = scan_delim_run(bytes, pos);
                 let len = run.len;
                 let class = b;
-                let (can_open, can_close) = flanking(input, pos, len);
+                let (can_open, can_close) = flanking(input, pos, len, opts.cjk_friendly);
                 let written_at = out.len();
                 for _ in 0..len {
                     out.push(class as char);
@@ -731,10 +758,15 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 // byte outside INLINE_TEXT_STOP renders as itself, so a whole
                 // run of them is copied with one push_str instead of a per-byte
                 // match dispatch + escape call. `end` always lands on an ASCII
-                // stop byte or EOF, so the slice stays on a char boundary.
+                // stop byte or EOF, so the slice stays on a char boundary. It also
+                // stops where a URL may start right after CJK text (see above).
                 if !track && !INLINE_TEXT_STOP[b as usize] {
+                    let probe_urls = opts.cjk_friendly && opts.gfm_autolinks;
                     let mut end = pos + 1;
-                    while end < bytes.len() && !INLINE_TEXT_STOP[bytes[end] as usize] {
+                    while end < bytes.len()
+                        && !INLINE_TEXT_STOP[bytes[end] as usize]
+                        && !(probe_urls && starts_url(bytes[end]) && bytes[end - 1] >= 0x80)
+                    {
                         end += 1;
                     }
                     out.push_str(&input[pos..end]);
@@ -747,7 +779,7 @@ fn render_inline_core(input: &str, opts: &RenderOpts, out: &mut String, pass: Pa
                 // natural `is_boundary` candidates instead.
                 let ws = matches!(b, b' ' | b'\t');
                 if track && !ws {
-                    synth_boundary(pos, b, opts.gfm_autolinks, &mut inert_run_start, inert_run_end, &mut candidates);
+                    synth_boundary(pos, b, opts, input, &mut inert_run_start, inert_run_end, &mut candidates);
                 }
                 if b < 0x80 {
                     push_escaped(b, out);
@@ -785,7 +817,9 @@ fn ext_autolink_boundary(bytes: &[u8], pos: usize) -> bool {
 /// `ftp://`) at `pos`, emitting `<a …>…</a>` on success and returning the byte
 /// offset just past it. Applies GFM's trailing-punctuation, balanced-paren and
 /// entity-reference trimming rules.
-fn try_ext_autolink(bytes: &[u8], start: usize, out: &mut String) -> Option<usize> {
+///
+/// With `cjk_friendly` the URL also ends at CJK clause punctuation.
+fn try_ext_autolink(bytes: &[u8], start: usize, cjk_friendly: bool, out: &mut String) -> Option<usize> {
     let rest = &bytes[start..];
     let scheme_prefix = if rest.starts_with(b"http://")
         || rest.starts_with(b"https://")
@@ -798,9 +832,33 @@ fn try_ext_autolink(bytes: &[u8], start: usize, out: &mut String) -> Option<usiz
         return None;
     };
 
-    // Consume up to the next whitespace or `<` (which truncates the link).
+    // The link runs up to the next whitespace or `<` (which truncates it).
+    let ends_at = |i: usize| {
+        i >= bytes.len()
+            || matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'<')
+            || (cjk_friendly && cjk::is_clause_punct_at(bytes, i))
+    };
+    // A host with a character that cannot be in one is never a link, unless the
+    // trimming below removes everything from there on. Check that first: such
+    // prefixes can follow each other without a space (`访问http://a访问http://a…`),
+    // and reading to the end of the text for each would be quadratic.
+    let scheme_len = if scheme_prefix.is_empty() { rest.iter().position(|&b| b == b'/')? + 2 } else { 0 };
+    let is_host = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    let mut i = start + scheme_len;
+    while i < bytes.len() && is_host(bytes[i]) {
+        i += 1;
+    }
+    if !ends_at(i) && !matches!(bytes[i], b'/' | b'?' | b'#') {
+        let is_trimmed = |b: u8| b.is_ascii_alphanumeric() || b"?!.,:*_~);&".contains(&b);
+        while !ends_at(i) {
+            if !is_trimmed(bytes[i]) {
+                return None;
+            }
+            i += 1;
+        }
+    }
     let mut end = start;
-    while end < bytes.len() && !matches!(bytes[end], b' ' | b'\t' | b'\n' | b'\r' | b'<') {
+    while !ends_at(end) {
         end += 1;
     }
 
@@ -938,6 +996,11 @@ fn valid_autolink_domain(text: &str, scheme_prefix: &str) -> bool {
     labels
         .iter()
         .all(|l| l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+}
+
+/// A byte that `http://`, `https://`, `ftp://` or `www.` can start with.
+fn starts_url(b: u8) -> bool {
+    matches!(b, b'h' | b'w' | b'f')
 }
 
 fn trailing_spaces_before_nl(bytes: &[u8], start: usize) -> bool {
@@ -2931,7 +2994,8 @@ fn write_image(
     out.push_str("\" alt=\"");
     let alt_text = std::str::from_utf8(&bytes[alt_range.clone()]).unwrap_or("");
     let mut tmp = String::new();
-    let opts_plain = RenderOpts::default();
+    // `cjk_friendly` decides which `*` are markup, so the alt text needs it too.
+    let opts_plain = RenderOpts { cjk_friendly: opts.cjk_friendly, ..RenderOpts::default() };
     render_inline(alt_text, &opts_plain, &mut tmp);
     // `tmp` is already HTML-escaped inline output; flatten it to the alt text
     // (nested images contribute their own alt) and emit it verbatim — escaping
@@ -3298,8 +3362,16 @@ fn scan_delim_run(bytes: &[u8], start: usize) -> DelimRun {
 
 /// CommonMark §6.2 flanking rules — operates on Unicode chars, not bytes,
 /// so intra-word `_` in Cyrillic and similar work correctly.
-fn flanking(input: &str, start: usize, len: usize) -> (bool, bool) {
-    let prev = prev_char(input, start);
+///
+/// With `cjk_friendly` only punctuation that is not CJK counts as punctuation on
+/// the inner side of the run, and a CJK character on the outer side allows it just
+/// as a space does (see [`cjk`]). Text without CJK characters is unaffected.
+fn flanking(input: &str, start: usize, len: usize, cjk_friendly: bool) -> (bool, bool) {
+    let (prev, prev_cjk) = if cjk_friendly {
+        cjk::last_char(&input[..start])
+    } else {
+        (prev_char(input, start), false)
+    };
     let next = if start + len < input.len() {
         input[start + len..].chars().next()
     } else {
@@ -3309,8 +3381,9 @@ fn flanking(input: &str, start: usize, len: usize) -> (bool, bool) {
     let next_ws = next.map_or(true, |c| c.is_whitespace());
     let prev_punct = prev.map_or(false, is_unicode_punct);
     let next_punct = next.map_or(false, is_unicode_punct);
-    let left_flank = !next_ws && (!next_punct || prev_ws || prev_punct);
-    let right_flank = !prev_ws && (!prev_punct || next_ws || next_punct);
+    let next_cjk = cjk_friendly && next.is_some_and(cjk::is_cjk);
+    let left_flank = !next_ws && (!next_punct || next_cjk || prev_ws || prev_punct || prev_cjk);
+    let right_flank = !prev_ws && (!prev_punct || prev_cjk || next_ws || next_punct || next_cjk);
     let c = input.as_bytes()[start];
     if c == b'_' {
         let prev_alnum = prev.map_or(false, |c| c.is_alphanumeric());

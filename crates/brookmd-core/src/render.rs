@@ -92,6 +92,9 @@ pub struct RenderOpts {
     /// emit single newlines expecting a visible break. Hard breaks (two trailing
     /// spaces, or a trailing `\`) are unaffected — they are already `<br>`.
     pub soft_breaks: bool,
+    /// Emphasis and bare URLs next to Chinese, Japanese and Korean text, which has
+    /// no spaces around them (see [`crate::cjk`]). Off by default (strict CommonMark).
+    pub cjk_friendly: bool,
     /// Emit extra accessibility markup that deviates from strict GFM byte-output:
     /// wrap a task-list checkbox + its inline text in a `<label>` (programmatic
     /// association), and add `scope="col"` to table header cells. Off by default

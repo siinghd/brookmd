@@ -322,6 +322,8 @@ pub struct StreamParser {
     /// Render a soft line break as `<br>` (the "GitHub comment" convention). Off by
     /// default (strict CommonMark: a soft break is whitespace).
     soft_breaks: bool,
+    /// See [`Self::with_cjk_friendly`].
+    cjk_friendly: bool,
     /// See [`Self::with_footnote_id_prefix`]. Already sanitized.
     footnote_id_prefix: Rc<str>,
     a11y: bool,
@@ -1826,6 +1828,7 @@ impl StreamParser {
             dir_auto: false,
             lenient_lists: false,
             soft_breaks: false,
+            cjk_friendly: false,
             footnote_id_prefix: Rc::from(""),
             a11y: false,
             block_data: false,
@@ -1980,6 +1983,25 @@ impl StreamParser {
 
     pub fn set_soft_breaks(&mut self, on: bool) {
         self.soft_breaks = on;
+    }
+
+    /// Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+    /// their writers mean them. CommonMark leaves `**注意：**请` literal, because it
+    /// expects a space after a closing `**` that follows punctuation. With this on:
+    ///
+    /// - `**`, `*`, `_` and `~~` also work when the CJK text around them has no spaces.
+    /// - With `gfm_autolinks`, a bare URL ends at punctuation like `。` and `）`, and
+    ///   may start right after a CJK character.
+    ///
+    /// Off by default (strict CommonMark). Text without CJK characters or curly
+    /// quotes renders the same either way.
+    pub fn with_cjk_friendly(mut self, on: bool) -> Self {
+        self.cjk_friendly = on;
+        self
+    }
+
+    pub fn set_cjk_friendly(&mut self, on: bool) {
+        self.cjk_friendly = on;
     }
 
     /// Put `prefix` in every footnote id and link (`fn-<prefix>-1`,
@@ -2473,6 +2495,7 @@ impl StreamParser {
             dir_auto: self.dir_auto,
             lenient_lists: self.lenient_lists,
             soft_breaks: self.soft_breaks,
+            cjk_friendly: self.cjk_friendly,
             footnote_id_prefix: Rc::clone(&self.footnote_id_prefix),
             a11y: self.a11y,
             block_data: self.block_data,
@@ -3707,6 +3730,7 @@ impl StreamParser {
             dir_auto: self.dir_auto,
             lenient_lists: self.lenient_lists,
             soft_breaks: self.soft_breaks,
+            cjk_friendly: self.cjk_friendly,
             footnote_id_prefix: Rc::clone(&self.footnote_id_prefix),
             a11y: self.a11y,
             block_data: self.block_data,
@@ -5127,6 +5151,7 @@ impl StreamParser {
         inner.dir_auto = self.dir_auto;
         inner.lenient_lists = self.lenient_lists;
         inner.soft_breaks = self.soft_breaks;
+        inner.cjk_friendly = self.cjk_friendly;
         inner.a11y = self.a11y;
         inner.block_data = false;
         inner.component_tags = self.component_tags.clone();
