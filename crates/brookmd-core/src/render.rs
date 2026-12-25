@@ -16,7 +16,7 @@ use crate::inline::{
 };
 use crate::scanner::{
     component_inner_range, detect_html_block_open, indent_cols, is_blank_line, line_end,
-    line_slice, scan, scan_marker, RawBlock, RawBlockKind, ScanCtx,
+    line_slice, scan, scan_from, scan_marker, RawBlock, RawBlockKind, ScanCtx,
 };
 use crate::url::{escape_attr, escape_html, sanitize_attrs};
 
@@ -209,6 +209,7 @@ impl RenderOpts {
             component_tags: &self.component_tags,
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
+            open_tail: self.open_tail,
         }
     }
 
@@ -477,8 +478,8 @@ pub fn render_block(source: &str, raw: &RawBlock, base: Option<usize>, opts: &Re
         RawBlockKind::Table => return render_table(slice, opts, out).map(Enrichment::Table),
         RawBlockKind::HorizontalRule => out.push_str("<hr>"),
         RawBlockKind::HtmlBlock { .. } => render_html_block(slice, opts, out),
-        RawBlockKind::ComponentBlock { tag, terminated } => {
-            render_component(slice, tag, *terminated, opts, out)
+        RawBlockKind::ComponentBlock { tag, terminated, held } => {
+            render_component(slice, tag, *terminated, *held, opts, out)
         }
         RawBlockKind::LinkRefDefinition => { /* no output */ }
     }
@@ -834,7 +835,7 @@ fn render_math_block(slice: &str, terminated: bool, opts: &RenderOpts, out: &mut
     };
     let after_open = &s[open.len().min(s.len())..];
     let content = if terminated && !close.is_empty() {
-        match after_open.rfind(close) {
+        match after_open.find(close) {
             Some(idx) => &after_open[..idx],
             None => after_open,
         }
@@ -1074,7 +1075,11 @@ pub(crate) fn cr(out: &mut String) {
 }
 
 fn render_blockquote(slice: &str, opts: &RenderOpts, out: &mut String) -> Option<Enrichment> {
-    let inner = blockquote_inner(slice);
+    let mut inner = blockquote_inner(slice);
+    if opts.open_tail && !slice.ends_with('\n') {
+        // Its last line is still growing, and the scan below must be able to tell.
+        inner.pop();
+    }
     if opts.gfm_alerts {
         if let Some(kind) = alert_head(&inner) {
             return render_alert(&inner, kind, opts, out);
@@ -1388,8 +1393,13 @@ pub(crate) fn extend_footnote_refs(
 
 /// Collect footnote definitions (label → rendered-inline HTML) from `text`.
 /// First definition wins.
-pub(crate) fn collect_footnote_defs(text: &str, defs: &mut HashMap<String, String>, opts: &RenderOpts) {
-    for raw in scan(text, opts.scan_ctx()) {
+pub(crate) fn collect_footnote_defs(
+    text: &str,
+    mid_line: bool,
+    defs: &mut HashMap<String, String>,
+    opts: &RenderOpts,
+) {
+    for raw in scan_from(text, opts.scan_ctx(), mid_line) {
         let slice = &text[raw.range.clone()];
         if !is_footnote_def_block(slice) {
             continue;
@@ -2441,11 +2451,11 @@ fn render_sanitized_html_block(slice: &str, opts: &RenderOpts, out: &mut String)
 /// bag it must stay byte-consistent with), not the raw-HTML tier: a component's
 /// attributes are consumer-mediated props, so `RAW_HTML_DROPPED_ATTRS` (`id`,
 /// `slot`, `form*`, …) does not apply.
-fn render_component(slice: &str, tag: &str, terminated: bool, opts: &RenderOpts, out: &mut String) {
+fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts: &RenderOpts, out: &mut String) {
     let open = slice.trim_start_matches([' ', '\t']);
     let attrs = sanitize_attrs(open, &opts.allow_schemes);
     let (open_end, inner_end) = component_inner_range(slice, tag, terminated);
-    let inner = slice.get(open_end..inner_end).unwrap_or("");
+    let inner = slice.get(open_end..inner_end - held).unwrap_or("");
 
     out.push('<');
     out.push_str(tag);

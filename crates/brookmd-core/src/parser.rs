@@ -18,10 +18,10 @@ use crate::render::{
 };
 use crate::blocks::{BlockKind, ContainerData, ListItemData, NestedBlock, TableCell, TableData};
 use crate::scanner::{
-    component_inner_range, component_open_tag, count_table_columns, detect_html_block_open,
-    html_block_line_closes, indent_cols, is_blank_line, is_clean_close_tag, is_setext_underline,
-    is_table_delimiter_row, line_end, line_slice, parse_link_ref_def, scan, scan_marker,
-    strip_indent, would_start_other_block, MarkerScan, RawBlock, RawBlockKind, ScanCtx,
+    close_tag_len, component_inner_range, count_table_columns, detect_html_block_open,
+    html_block_line_closes, indent_cols, is_blank_line, is_setext_underline,
+    is_table_delimiter_row, line_end, line_slice, opens_too_many_components, parse_link_ref_def, scan_from, scan_marker,
+    would_start_other_block, ComponentLines, MarkerScan, OpenDollars, RawBlock, RawBlockKind, ScanCtx,
 };
 
 /// True when a *stripped* container (blockquote/alert) inner line is NOT plain
@@ -71,8 +71,10 @@ fn first_line_alert_undecided(stripped: &[u8]) -> bool {
     })
 }
 use crate::inline::{
-    open_tag_streaming_quote, render_inline, render_inline_boundary, render_inline_para,
-    render_inline_para_boundary,
+    literal_open_dollar, open_dollar_looks_like_tex, open_tag_streaming_quote, render_inline,
+    render_inline_boundary, render_inline_boundary_past_dollar, render_inline_para, LiteralDollar,
+    render_inline_para_boundary, render_inline_para_settled, render_inline_settled,
+    TEX_SIGNS,
 };
 use crate::url::{escape_attr, escape_html, sanitize_attrs};
 
@@ -98,6 +100,7 @@ const MAX_CONTAINER_DEPTH: usize = 24;
 
 fn collect_refs(
     text: &str,
+    mid_line: bool,
     refs: &mut HashMap<String, LinkRef>,
     ctx: ScanCtx,
     alerts: bool,
@@ -107,7 +110,7 @@ fn collect_refs(
         return;
     }
     let bytes = text.as_bytes();
-    for raw in scan(text, ctx) {
+    for raw in scan_from(text, ctx, mid_line) {
         match &raw.kind {
             RawBlockKind::LinkRefDefinition => {
                 if let Some(((label, url, title), _)) = parse_link_ref_def(bytes, raw.range.start) {
@@ -130,14 +133,14 @@ fn collect_refs(
                 } else {
                     &inner[..]
                 };
-                collect_refs(inner_body, refs, ctx, alerts, depth + 1);
+                collect_refs(inner_body, false, refs, ctx, alerts, depth + 1);
             }
             RawBlockKind::List { .. } => {
                 // Re-split the list into items and recurse into each body.
                 let slice = &text[raw.range.clone()];
                 for item in split_list_items(slice, ctx) {
                     if let Some(body) = item_body(item.as_bytes(), ctx) {
-                        collect_refs(&body, refs, ctx, alerts, depth + 1);
+                        collect_refs(&body, false, refs, ctx, alerts, depth + 1);
                     }
                 }
             }
@@ -413,9 +416,8 @@ pub struct StreamParser {
     /// first info word, so it is frozen).
     fence_info_cache: Option<FenceInfoCache>,
     /// Fast path for a paragraph that is one open, unclosed inline-math span
-    /// opened by an unmatched single `$` at the paragraph start — the `$x $x …`
-    /// soup where the commit cut is pinned at 0 (a future closer could pair
-    /// back) so no [`ParagraphCache`] can arm (see [`DollarTailCache`]).
+    /// opened by an unmatched single `$` at the paragraph start, where the commit
+    /// cut is pinned at 0 (a future closer could pair back) so no [`ParagraphCache`] can arm (see [`DollarTailCache`]).
     dollar_tail_cache: Option<DollarTailCache>,
     /// Fast path for a paragraph that is one maximal pure-ASCII-alphanumeric run
     /// at the paragraph start — the `aaaa…` giant word. With extended autolinks
@@ -664,17 +666,74 @@ struct ParagraphCache {
     /// Incremental footnote NUMBERING over the paragraph region (see
     /// [`RegionFnNums`]). Inert when footnotes are off.
     fn_nums: RegionFnNums,
+    /// Whether an inline `$$` is still open at the start of the line holding `cut`
+    /// (see [`OpenDollars`]); decides if a later `$$` line ends the paragraph.
+    dollars: OpenDollars,
+    /// Text settled past a literal `$` that holds `cut` back.
+    past_dollar: Option<PastDollar>,
+}
+
+/// A second, provisional settled prefix for a paragraph whose `cut` is stuck on an
+/// open `$` that reads as a price or a shell variable (`$5 per seat…`).
+///
+/// A later `$` could still make math of everything after that `$`, so `cut` cannot
+/// pass it. But while the text stays on one line and nothing in it can change the
+/// verdict (see [`literal_open_dollar`]), it renders as if the `$` were settled, and
+/// only the short tail needs rendering again. When such a byte does arrive this is
+/// thrown away and rendering resumes from `cut`.
+struct PastDollar {
+    /// Absolute offset up to which the text is rendered into `inner`.
+    cut: usize,
+    /// Rendered inline HTML from the paragraph's own `cut` (the `$`) to `cut`.
+    inner: String,
+    /// Absolute offset up to which the text is known not to change the verdict.
+    scanned: usize,
+    until: LiteralDollar,
+}
+
+impl PastDollar {
+    /// Arm at the `$` at `dollar`, with the paragraph text running to the buffer
+    /// end. `None` unless that `$` is literal for now and some text after it is
+    /// already settled.
+    fn build(buffer: &str, dollar: usize, opts: &RenderOpts) -> Option<Self> {
+        let text = &buffer[dollar..];
+        let body = text.as_bytes().strip_prefix(b"$")?;
+        if !opts.gfm_math || matches!(body.first()?, b'$' | b' ' | b'\t') {
+            return None;
+        }
+        let until = literal_open_dollar(body)?;
+        if Self::changes_verdict(body, until, opts.gfm_footnotes) {
+            return None;
+        }
+        let rel = render_inline_boundary_past_dollar(text, opts, &mut String::new());
+        if rel <= 1 {
+            return None;
+        }
+        let mut inner = String::new();
+        render_inline_settled(&text[..rel], opts, &mut inner);
+        Some(Self { cut: dollar + rel, inner, scanned: buffer.len(), until })
+    }
+
+    /// Could `added` make the `$` anything but literal, or end the line? With
+    /// footnotes on it also stops at a `^`, so a reference never gets in here and
+    /// its numbering stays with the paragraph.
+    fn changes_verdict(added: &[u8], until: LiteralDollar, footnotes: bool) -> bool {
+        added.iter().any(|b| {
+            matches!(b, b'$' | b'\n' | b'\r')
+                || (until == LiteralDollar::UntilTexSign && TEX_SIGNS.contains(b))
+                || (footnotes && *b == b'^')
+        })
+    }
 }
 
 /// Incremental render state for an open paragraph that is one speculative,
 /// still-unclosed single-`$` inline-math span running from the paragraph start
-/// to EOF — the `$x $x $x …` soup (a streaming LLM formula, currency-ish prose).
+/// to EOF: a long formula still being streamed.
 ///
-/// The commit cut is genuinely pinned at the opener: any `$` appended later with
-/// a non-space to its left is a valid closer, and the first `$` would then pair
-/// forward across the ENTIRE run, so nothing before EOF is ever final. No
-/// [`ParagraphCache`] can arm (its cut would be 0), so today every append
-/// re-scans + re-renders the whole growing paragraph — O(n²) on both counters.
+/// The commit cut is genuinely pinned at the opener, because a closing `$` could
+/// still arrive and pair with it. No [`ParagraphCache`] can arm (its cut would be
+/// 0), so without this every append would re-scan + re-render the whole growing
+/// paragraph, O(n²) on both counters.
 ///
 /// But while the span stays open its rendered form is fixed: `<span class="math
 /// math-inline">` + `escape_html(body)` + `</span>`, where `body` is every byte
@@ -682,8 +741,7 @@ struct ParagraphCache {
 /// extends by appending `escape_html(new bytes)` — O(new bytes) per append. The
 /// guard (see [`dollar_span_stays_open`] / [`build_dollar_tail_cache`])
 /// engages ONLY while the span is provably still open and the paragraph is still
-/// a single tail line; the moment a valid closer, a newline, or a `$$` run
-/// appears the cache drops and the full reparse takes over (byte-identical). At
+/// a single tail line; the moment a newline or another `$` appears the cache drops and the full reparse takes over (byte-identical). At
 /// finalize (open_tail off) the fast paths are skipped, so the span resolves to
 /// literal `$`s exactly as the one-shot oracle does.
 struct DollarTailCache {
@@ -692,7 +750,7 @@ struct DollarTailCache {
     /// Stable id of the paragraph block.
     id: u64,
     /// Absolute offset; `math == escape_html(buffer[start + 1 .. scanned])` and
-    /// `buffer[start .. scanned]` is newline-free with no valid closer. Advances
+    /// `buffer[start .. scanned]` is newline-free with no further `$`. Advances
     /// by the appended bytes each engagement.
     scanned: usize,
     /// Escaped inline-math body rendered so far (`escape_html(buffer[start+1..scanned])`).
@@ -1313,6 +1371,9 @@ struct ListCache {
     /// `[open_item_start..lines_upto]`; it is committed (folded into
     /// `cached_prefix`) only when a later sibling marker closes it.
     open_item_start: usize,
+    /// Whether an inline `$$` is still open in the open item's text (see
+    /// [`OpenDollars`]): its closing `$$` line may be under-indented. Reset per item.
+    dollars: OpenDollars,
     /// `true` when the last classified complete line was blank. A following
     /// sibling marker then makes the list loose (§5.3, "blank between siblings");
     /// a following nested line is an INTERIOR blank — the item stays in the
@@ -1592,7 +1653,7 @@ struct ComponentBlockCache {
     /// Component tag name (allowlisted; drives the close/nesting line tracking).
     tag: String,
     /// Frozen `BlockKind::Component { tag, attrs }` from arm time — the open tag
-    /// line is complete, so the sanitized attrs can never change.
+    /// is complete, so the sanitized attrs can never change.
     kind: BlockKind,
     /// Wrapper closer `</Tag>`.
     wrapper_close: String,
@@ -1604,17 +1665,18 @@ struct ComponentBlockCache {
     /// `sanitize_attrs` + `escape_attr` as `render_component`).
     body: WrappedBodyCache,
     /// Absolute outer-buffer offset already fed to `inner` (everything past the
-    /// open tag's `>` feeds raw — the body IS the inner markdown).
+    /// open tag's `>` feeds raw — the body IS the inner markdown). It stops short of
+    /// the buffer end while a close tag may be arriving there.
     fed_upto: usize,
     /// Absolute offset of the first not-yet-classified line. The close/fence/
     /// nesting scan is line-based; complete lines classify exactly once.
+    /// Starts at the body start: text after the open tag is the first line.
     lines_upto: usize,
-    /// Same-tag nesting depth, mirroring `scan_component_block` (starts at 1;
-    /// the outer block terminates when a clean close line brings it to 0).
-    depth: usize,
-    /// Code-fence toggle state, mirroring `scan_component_block` (a `</Tag>`
-    /// line inside a ``` fence is content, not a close).
-    in_fence: bool,
+    /// Absolute offset just past the open tag's `>`.
+    body_start: usize,
+    /// Close-tag search state after the lines before `lines_upto`, the same one
+    /// `scan_component_block` uses.
+    lines: ComponentLines,
     /// Last byte fed to `inner` (for catching a `[^` / `]:` marker split across
     /// two feeds). `None` until the first non-empty feed.
     last_fed: Option<u8>,
@@ -2301,6 +2363,8 @@ impl StreamParser {
 
         let tail_start = self.committed_offset;
         let tail = &self.buffer[tail_start..];
+        // The last committed block may have ended at a closer with text after it.
+        let mid_line = starts_mid_line(self.buffer.as_bytes(), tail_start);
 
         // Deterministic complexity probe (feature `perf_counters` only; compiled
         // out of every real build). The fast paths above returned early, so every
@@ -2314,8 +2378,9 @@ impl StreamParser {
             component_tags: &self.component_tags,
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
+            open_tail: !finalizing,
         };
-        let raw_blocks = scan(tail, ctx);
+        let raw_blocks = scan_from(tail, ctx, mid_line);
 
         // Pre-pass: build the ref table for this render. The committed table is
         // shared into opts by an O(1) `Rc` clone (never copied per append);
@@ -2324,7 +2389,7 @@ impl StreamParser {
         // lookup time (first-definition-wins).
         let committed_refs = Rc::clone(&self.committed_refs);
         let mut tail_refs = HashMap::new();
-        collect_refs(tail, &mut tail_refs, ctx, self.gfm_alerts, 0);
+        collect_refs(tail, mid_line, &mut tail_refs, ctx, self.gfm_alerts, 0);
 
         // Renderable blocks: skip link-ref defs (no output) and, when footnotes
         // are on, footnote definitions (collected into the section instead).
@@ -2532,7 +2597,7 @@ impl StreamParser {
                 footnote_occ: std::cell::RefCell::new(total_occ.clone()),
                 ..opts.clone()
             };
-            collect_footnote_defs(tail, &mut fn_defs, &defs_opts);
+            collect_footnote_defs(tail, mid_line, &mut fn_defs, &defs_opts);
         }
 
         // `buffer_ends_blank` is computed above (for the per-block open_tail gate).
@@ -2646,7 +2711,12 @@ impl StreamParser {
                 && is_resumable(&renderable[n - 2].kind))
                 || ((last_starts_final_line || last_is_provisional_table)
                     && prev_line_nonblank
-                    && (matches!(renderable[n - 2].kind, RawBlockKind::Paragraph)
+                    // A table takes any line that opens no block as a row, so it
+                    // is as open to a dissolving final line as a paragraph is.
+                    && (matches!(
+                        renderable[n - 2].kind,
+                        RawBlockKind::Paragraph | RawBlockKind::Table
+                    )
                         || is_resumable(&renderable[n - 2].kind))))
         {
             // A resumable container immediately followed by a paragraph may
@@ -2813,6 +2883,7 @@ impl StreamParser {
                     };
                     collect_footnote_defs(
                         committed_slice,
+                        mid_line,
                         Rc::make_mut(&mut self.committed_footnote_defs),
                         &commit_defs_opts,
                     );
@@ -2948,9 +3019,9 @@ impl StreamParser {
                             self.next_footnote,
                         );
                         // When the commit cut is pinned at the paragraph start by
-                        // an unmatched single `$` opener (the `$x $x …` soup — a
-                        // future closer could pair all the way back, so nothing
-                        // ever commits), the paragraph cache can't arm. Arm the
+                        // an unmatched single `$` opener (a future closer could
+                        // pair all the way back, so nothing ever commits), the
+                        // paragraph cache can't arm. Arm the
                         // dollar-tail fast path instead: the whole open block is
                         // one speculative inline-math span whose escaped body just
                         // grows, so it extends in O(new bytes).
@@ -3070,7 +3141,7 @@ impl StreamParser {
                         self.html_cache =
                             build_html_cache(&self.buffer, start, new_active[0].id, &opts);
                     }
-                    RawBlockKind::ComponentBlock { tag, terminated: false } => {
+                    RawBlockKind::ComponentBlock { tag, terminated: false, .. } => {
                         // Recursive nested-parser cache, mirroring the
                         // structured-container arm (incl. its depth bound).
                         if self.container_depth < MAX_CONTAINER_DEPTH {
@@ -3114,6 +3185,7 @@ impl StreamParser {
             debug_assert_eq!(Rc::strong_count(&self.committed_refs), 1);
             collect_refs(
                 committed_slice,
+                mid_line,
                 Rc::make_mut(&mut self.committed_refs),
                 ctx,
                 self.gfm_alerts,
@@ -3560,6 +3632,17 @@ impl StreamParser {
         Some(Patch { newly_committed: Vec::new(), active: vec![block], active_deltas: Vec::new() })
     }
 
+    /// What the block scanner needs to know, for text that is still streaming.
+    fn scan_ctx(&self) -> ScanCtx<'_> {
+        ScanCtx {
+            math: self.gfm_math,
+            component_tags: &self.component_tags,
+            inline_component_tags: &self.inline_component_tags,
+            lenient_lists: self.lenient_lists,
+            open_tail: true,
+        }
+    }
+
     /// Inline-render options for a streaming tail render. Reference + footnote
     /// tables come from the committed region (an open block defines none of its
     /// own); footnote numbers continue from the committed count over the cache
@@ -3616,12 +3699,7 @@ impl StreamParser {
     /// is no longer the sole tail block — the full reparse then handles it.
     fn try_incremental_paragraph(&mut self) -> Option<Patch> {
         let mut cache = self.para_cache.take()?;
-        let ctx = ScanCtx {
-            math: self.gfm_math,
-            component_tags: &self.component_tags,
-            inline_component_tags: &self.inline_component_tags,
-            lenient_lists: self.lenient_lists,
-        };
+        let ctx = self.scan_ctx();
         let bytes = self.buffer.as_bytes();
         let len = bytes.len();
         // The paragraph must still be the tail (only whitespace before it).
@@ -3640,7 +3718,24 @@ impl StreamParser {
         // path produces.
         let mut suspended = false;
         let mut block_end = len;
-        match paragraph_end(bytes, cache.cut, ctx) {
+        if let Some(past) = &mut cache.past_dollar {
+            if PastDollar::changes_verdict(&bytes[past.scanned..], past.until, self.gfm_footnotes) {
+                if cache.cut == cache.start {
+                    return None; // nothing else is settled
+                }
+                cache.past_dollar = None;
+            } else {
+                past.scanned = len;
+            }
+        }
+        // Behind a literal `$` the paragraph runs on in the same line, so it can't
+        // have ended.
+        let para_end = if cache.past_dollar.is_some() {
+            ParaEnd::No
+        } else {
+            paragraph_end(bytes, cache.start, cache.cut, &mut cache.dollars, ctx)
+        };
+        match para_end {
             ParaEnd::No => {}
             ParaEnd::OpenBlank(s) => {
                 suspended = true;
@@ -3674,21 +3769,37 @@ impl StreamParser {
         // closed emphasis / code spans / inline links, but not an unpaired opener
         // or unclosed construct. `boundary_rel` is relative to the active slice.
         let mut active = String::new();
+        let from = cache.past_dollar.as_ref().map_or(cache.cut, |past| past.cut);
         let boundary_rel =
-            render_inline_para_boundary(&self.buffer[cache.cut..content_end], &opts, &mut active);
-        let new_cut = cache.cut + boundary_rel;
-        if new_cut > cache.cut {
+            render_inline_para_boundary(&self.buffer[from..content_end], &opts, &mut active);
+        let new_cut = from + boundary_rel;
+        if let Some(past) = &mut cache.past_dollar {
+            if new_cut > past.cut {
+                render_inline_para_settled(&self.buffer[past.cut..new_cut], &opts, &mut past.inner);
+                past.cut = new_cut;
+                active.clear();
+                render_inline_para(&self.buffer[past.cut..content_end], &opts, &mut active);
+            }
+        } else if new_cut > cache.cut {
             // Commit [cut..new_cut] by rendering that segment on its own — a clean
             // boundary guarantees it equals its slice of the full render — then
             // re-render the now-shorter active tail. Resolve the just-committed
             // segment's footnote tokens into `committed_inner`, advancing the
             // frozen-prefix occurrence map (resolve-on-commit; never re-touched).
             let mut seg = String::new();
-            render_inline_para(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
+            render_inline_para_settled(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
             resolve_footnote_ids(&seg, &mut cache.fn_occ, &mut cache.committed_inner);
             cache.cut = new_cut;
             active.clear();
             render_inline_para(&self.buffer[cache.cut..content_end], &opts, &mut active);
+        }
+        // The next append can start further on if a literal `$` holds the cut back.
+        if cache.past_dollar.is_none() && content_end == len && bytes.get(cache.cut) == Some(&b'$') {
+            cache.past_dollar = PastDollar::build(&self.buffer, cache.cut, &opts);
+            if let Some(past) = &cache.past_dollar {
+                active.clear();
+                render_inline_para(&self.buffer[past.cut..content_end], &opts, &mut active);
+            }
         }
         // Resolve the speculative active tail per-append from a discarded
         // OVERLAY seeded lazily from the frozen-prefix occurrence map (does NOT
@@ -3705,13 +3816,20 @@ impl StreamParser {
         // 2× via an intermediate `inner` String). Matches `render_paragraph`'s
         // `<p…>` opener and trailing trim.
         let mut html = String::with_capacity(
-            cache.committed_inner.len() + active.len() + opts.dir().len() + 8,
+            cache.committed_inner.len()
+                + cache.past_dollar.as_ref().map_or(0, |past| past.inner.len())
+                + active.len()
+                + opts.dir().len()
+                + 8,
         );
         html.push_str("<p");
         html.push_str(opts.dir());
         html.push('>');
         let body_start = html.len();
         html.push_str(&cache.committed_inner);
+        if let Some(past) = &cache.past_dollar {
+            html.push_str(&past.inner);
+        }
         html.push_str(&active);
         while html.len() > body_start
             && matches!(
@@ -3743,7 +3861,7 @@ impl StreamParser {
     }
 
     /// O(new bytes) extension of an open single-`$` inline-math span at the tail
-    /// (the `$x $x …` soup — see [`DollarTailCache`]). While the span stays open
+    /// (see [`DollarTailCache`]). While the span stays open
     /// its render is `<p><span class="math math-inline">escape_html(body)</span></p>`,
     /// and `escape_html` is a context-free per-byte map, so the escaped body just
     /// grows by the appended bytes. Returns `None` (dropping the cache) the moment
@@ -3765,12 +3883,9 @@ impl StreamParser {
         }
         // Fold only the appended bytes. The span drops the moment they add a
         // newline (the single line becomes multi-line — the full path handles
-        // the split) or a valid `$` closer (the opener pairs forward, so the
-        // span is no longer speculative-open). `cache.scanned >= cache.start + 2`
-        // (the opener plus a non-`$` body byte, guaranteed at arm), so the closer
-        // check's `i - 1` lookback stays strictly right of the opener.
+        // the split) or a `$`, which settles the opener one way or the other.
         if len > cache.scanned {
-            if !dollar_span_stays_open(bytes, cache.start, cache.scanned, len) {
+            if !dollar_span_stays_open(bytes, cache.scanned, len) {
                 return None;
             }
             escape_html(&self.buffer[cache.scanned..len], &mut cache.math);
@@ -3998,12 +4113,7 @@ impl StreamParser {
         {
             return None;
         }
-        let ctx = ScanCtx {
-            math: self.gfm_math,
-            component_tags: &self.component_tags,
-            inline_component_tags: &self.inline_component_tags,
-            lenient_lists: self.lenient_lists,
-        };
+        let ctx = self.scan_ctx();
         // Build inline opts once for the whole append: the same shared RenderOpts
         // backs cached-row rendering and the speculative partial-row render. The
         // open table's OWN cells may carry the first reference to a footnote
@@ -4358,7 +4468,7 @@ impl StreamParser {
                 // full render — then re-render the now-shorter active tail
                 // (same discipline as `try_incremental_paragraph`).
                 let mut seg = String::new();
-                render_inline(&p.cellbuf[p.cell_cut..new_cut], opts, &mut seg);
+                render_inline_settled(&p.cellbuf[p.cell_cut..new_cut], opts, &mut seg);
                 resolve_footnote_ids(&seg, &mut p.cell_occ, &mut p.cell_committed);
                 p.cell_cut = new_cut;
                 active.clear();
@@ -4557,10 +4667,20 @@ impl StreamParser {
         let active_slice = trim_trailing_newlines(&cache.inner_buffer[cache.inner_cut..]);
         let mut active_html = String::new();
         let boundary_rel = render_inline_para_boundary(active_slice, &opts, &mut active_html);
-        let new_cut = (cache.inner_cut + boundary_rel).min(committed_inner_end);
+        let mut new_cut = cache.inner_cut + boundary_rel;
+        if new_cut > committed_inner_end {
+            // The boundary sits in the partial line, which is not committed yet.
+            // Clamping to the line start could land inside a construct that spans
+            // the lines, so ask again for the committed text on its own.
+            let committed = trim_trailing_newlines(
+                cache.inner_buffer.get(cache.inner_cut..committed_inner_end).unwrap_or(""),
+            );
+            let rel = render_inline_para_boundary(committed, &opts, &mut String::new());
+            new_cut = cache.inner_cut + rel;
+        }
         if new_cut > cache.inner_cut {
             let mut seg = String::new();
-            render_inline_para(&cache.inner_buffer[cache.inner_cut..new_cut], &opts, &mut seg);
+            render_inline_para_settled(&cache.inner_buffer[cache.inner_cut..new_cut], &opts, &mut seg);
             // Resolve the just-settled segment into the open paragraph's frozen
             // prefix, advancing its (discard-on-close) occurrence overlay.
             resolve_footnote_ids_overlay(
@@ -5113,6 +5233,7 @@ impl StreamParser {
     /// Returns `None` (dropping the cache → full reparse) on any BAIL condition.
     fn try_incremental_component(&mut self) -> Option<Patch> {
         let mut cache = self.component_cache.take()?;
+        let ctx = self.scan_ctx();
         let bytes = self.buffer.as_bytes();
         let end = bytes.len();
         // Tail-only check (same as the other caches).
@@ -5138,19 +5259,19 @@ impl StreamParser {
         // is what made an open component block quadratic in its body length.
         let ends_blank = self.buffer.ends_with("\n\n") || self.buffer.ends_with("\r\n\r\n");
         let delta_start = cache.fed_upto;
-        if component_delta_bails(&bytes[delta_start..end], cache.last_fed, cache.footnotes) {
-            return None;
-        }
         // Classify the newly-complete lines (and the trailing partial) for the
         // outer close — bails at the exact line `scan_component_block` would
         // terminate the block on.
-        component_track_lines(bytes, end, &mut cache, &self.component_tags)?;
+        let feed_to = component_track_lines(bytes, end, &mut cache, ctx, false)?;
+        if component_delta_bails(&bytes[delta_start..feed_to], cache.last_fed, cache.footnotes) {
+            return None;
+        }
         // Feed the delta (the nested parser owns partial-trailing-line
         // speculation). An empty delta still re-renders the open inner tail.
-        cache.inner.append(&self.buffer[delta_start..end]);
-        cache.fed_upto = end;
-        if end > delta_start {
-            cache.last_fed = Some(bytes[end - 1]);
+        cache.inner.append(&self.buffer[delta_start..feed_to]);
+        cache.fed_upto = feed_to;
+        if feed_to > delta_start {
+            cache.last_fed = Some(bytes[feed_to - 1]);
         }
 
         // Catch the settled twin up — creating it on first need — only on the
@@ -5190,10 +5311,10 @@ impl StreamParser {
     }
 
     /// Arm the component-block cache for the open `<Tag>` block at `start`.
-    /// Returns `None` (no cache → full reparse) when the open-tag line is still
-    /// incomplete (more bytes could dissolve the block — `<Chart>x` is no
-    /// component — and the attrs aren't frozen), or on any feed BAIL over the
-    /// body already present. The first feed processes every body byte present;
+    /// Returns `None` (no cache → full reparse) while nothing follows the open tag
+    /// yet, or on any feed BAIL over the body already present. A first line that is
+    /// still growing may yet turn the block back into a paragraph
+    /// (`<Chart>x</Chart> y`); [`component_track_lines`] bails before it can. The first feed processes every body byte present;
     /// later appends fold only new bytes.
     fn build_component_block_cache(
         &self,
@@ -5204,13 +5325,15 @@ impl StreamParser {
     ) -> Option<ComponentBlockCache> {
         let bytes = self.buffer.as_bytes();
         let end = bytes.len();
-        let first_nl = bytes[start..end].iter().position(|&b| b == b'\n')?;
-        let first_line_end = start + first_nl;
-        if bytes[start..first_line_end].contains(&b'\r') {
+        let slice = &self.buffer[start..end];
+        // Body = everything past the open tag's `>` (`component_inner_range`,
+        // shared with `render_component`, so the boundary can't drift).
+        let (open_end_rel, _) = component_inner_range(slice, tag, false);
+        let body_start = start + open_end_rel;
+        if bytes[body_start..end].iter().all(|&b| matches!(b, b' ' | b'\t')) {
             return None;
         }
         // Wrapper opener, byte-identical to `render_component`.
-        let slice = &self.buffer[start..end];
         let open = slice.trim_start_matches([' ', '\t']);
         let attrs = sanitize_attrs(open, &self.allow_schemes);
         let mut wrapper_open = String::with_capacity(tag.len() + 16);
@@ -5258,9 +5381,6 @@ impl StreamParser {
         inner.force_open_tail = true;
         inner.container_depth = self.container_depth + 1;
 
-        // Body = everything past the open tag's `>` (`component_inner_range`,
-        // shared with `render_component`, so the boundary can't drift).
-        let (open_end_rel, _) = component_inner_range(slice, tag, false);
         let mut cache = ComponentBlockCache {
             start,
             id,
@@ -5270,26 +5390,26 @@ impl StreamParser {
             settled_body: WrappedBodyCache::new(&wrapper_open),
             wrapper_close,
             inner,
-            fed_upto: start + open_end_rel,
-            lines_upto: first_line_end + 1,
-            depth: 1,
-            in_fence: false,
+            fed_upto: body_start,
+            lines_upto: body_start,
+            body_start,
+            lines: ComponentLines::new(),
             last_fed: None,
             footnotes: self.gfm_footnotes,
             settled: None,
-            settled_fed: start + open_end_rel,
+            settled_fed: body_start,
         };
         let delta_start = cache.fed_upto;
-        if component_delta_bails(&bytes[delta_start..end], None, cache.footnotes) {
-            return None;
-        }
         // The scan said `terminated: false`, so this can't hit the close; it
         // establishes the fence/nesting state over the body already present.
-        component_track_lines(bytes, end, &mut cache, &self.component_tags)?;
-        cache.inner.append(&self.buffer[delta_start..end]);
-        cache.fed_upto = end;
-        if end > delta_start {
-            cache.last_fed = Some(bytes[end - 1]);
+        let feed_to = component_track_lines(bytes, end, &mut cache, self.scan_ctx(), true)?;
+        if component_delta_bails(&bytes[delta_start..feed_to], None, cache.footnotes) {
+            return None;
+        }
+        cache.inner.append(&self.buffer[delta_start..feed_to]);
+        cache.fed_upto = feed_to;
+        if feed_to > delta_start {
+            cache.last_fed = Some(bytes[feed_to - 1]);
         }
         Some(cache)
     }
@@ -5338,7 +5458,7 @@ impl StreamParser {
         let new_cut = cache.cut + boundary_rel;
         if new_cut > cache.cut {
             let mut seg = String::new();
-            render_inline(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
+            render_inline_settled(&self.buffer[cache.cut..new_cut], &opts, &mut seg);
             resolve_footnote_ids(&seg, &mut cache.fn_occ, &mut cache.committed_inner);
             cache.cut = new_cut;
             active.clear();
@@ -5627,6 +5747,7 @@ impl StreamParser {
                         )?;
                         cache.items.push((s, pos));
                         cache.open_item_start = pos;
+                        cache.dollars = OpenDollars::new(pos);
                         cache.item_blank = false;
                         cache.open_stream = None;
                         cache.stream_disabled = false;
@@ -5642,7 +5763,9 @@ impl StreamParser {
                     // a clean sibling) — the cache can't reproduce either; bail.
                     return None;
                 }
-            } else if container_inner_breaks_paragraph(line, opts.scan_ctx()) {
+            } else if container_inner_breaks_paragraph(line, opts.scan_ctx())
+                && !(!cache.prev_blank && cache.dollars.closes_in_item(bytes, pos, opts.scan_ctx()))
+            {
                 // A shallow NON-marker line that starts/implies a block (heading,
                 // fence, quote, thematic break, HTML, setext underline, table
                 // delimiter, …) ENDS the list — `scan` stops here; bail.
@@ -5691,7 +5814,10 @@ impl StreamParser {
                 } else {
                     return None; // new-list / odd-indent marker
                 }
-            } else if container_inner_breaks_paragraph(partial, opts.scan_ctx()) {
+            } else if container_inner_breaks_paragraph(partial, opts.scan_ctx())
+                && !(!cache.prev_blank
+                    && cache.dollars.closes_in_item(bytes, cache.lines_upto, opts.scan_ctx()))
+            {
                 return None; // shallow block-interrupt ends the list
             } else if cache.prev_blank {
                 return None; // shallow plain text after a blank ends the list
@@ -5917,12 +6043,7 @@ impl StreamParser {
         // A complete first line settles the marker + content byte.
         let nl = bytes[start..end].iter().position(|&b| b == b'\n')?;
         let first_line_end = start + nl + 1;
-        let ctx = ScanCtx {
-            math: self.gfm_math,
-            component_tags: &self.component_tags,
-            inline_component_tags: &self.inline_component_tags,
-            lenient_lists: self.lenient_lists,
-        };
+        let ctx = self.scan_ctx();
         let m = scan_marker(&bytes[start..first_line_end], ctx)?;
         if m.content_indent != cache.cur_ci {
             return None;
@@ -6273,52 +6394,50 @@ fn component_delta_bails(delta: &[u8], last_fed: Option<u8>, footnotes: bool) ->
     (footnotes && delta.windows(2).any(|w| w == b"[^")) || delta.windows(2).any(|w| w == b"]:")
 }
 
-/// Advance a [`ComponentBlockCache`]'s line classification over the newly
-/// complete body lines, mirroring `scan_component_block` exactly: a ```/~~~
-/// line toggles fence state; outside a fence, a clean `</Tag>` line closes one
-/// nesting level and a same-tag open line adds one. Returns `None` (the caller
-/// BAILS to the full reparse, which terminates the block) when the OUTER close
-/// lands — including on the trailing partial line, since the scan terminates on
-/// a close line even without its newline.
+/// Advance a [`ComponentBlockCache`]'s close-tag search over the newly complete
+/// body lines, with the same [`ComponentLines`] the scanner uses. Returns `None`
+/// (the caller BAILS to the full reparse) when the OUTER close lands, or when the
+/// open tag's line stops being one. Otherwise returns the end of the text that may
+/// be fed to the nested parser: the buffer end, less a close tag that may still be
+/// arriving (see [`ComponentLines::held_len`]).
+///
+/// `cache.fed_upto` must still be the end of the previously fed bytes. `arming`
+/// says that the full scan has just judged these very bytes.
 fn component_track_lines(
     bytes: &[u8],
     end: usize,
     cache: &mut ComponentBlockCache,
-    tags: &[Box<str>],
-) -> Option<()> {
+    ctx: ScanCtx<'_>,
+    arming: bool,
+) -> Option<usize> {
     let name = cache.tag.as_bytes();
-    let mut pos = cache.lines_upto;
-    while pos < end {
-        let next = match bytes[pos..end].iter().position(|&b| b == b'\n') {
-            Some(r) => pos + r + 1,
-            None => break,
-        };
-        let (_ind, lb) = strip_indent(&bytes[pos..next], 3);
-        if lb.starts_with(b"```") || lb.starts_with(b"~~~") {
-            cache.in_fence = !cache.in_fence;
-        } else if !cache.in_fence {
-            if is_clean_close_tag(lb, name) {
-                cache.depth -= 1;
-                if cache.depth == 0 {
-                    return None;
-                }
-            } else if let Some((n2, sc2, _)) = component_open_tag(lb, tags) {
-                if n2 == name && !sc2 {
-                    cache.depth += 1;
-                }
-            }
-        }
-        cache.lines_upto = next;
-        pos = next;
-    }
-    let partial = &bytes[cache.lines_upto..end];
-    if !partial.is_empty() && !cache.in_fence && cache.depth == 1 {
-        let (_ind, lb) = strip_indent(partial, 3);
-        if is_clean_close_tag(lb, name) {
+    if cache.lines_upto == cache.body_start && !arming {
+        // On the open tag's own line any close tag may end the block or dissolve
+        // it into a paragraph, so leave every one of them to the full reparse. The
+        // overlap catches a tag split across two appends.
+        let from = cache.fed_upto.saturating_sub(close_tag_len(name)).max(cache.body_start);
+        let line_stop = bytes[from..end].iter().position(|&b| b == b'\n').map_or(end, |r| from + r);
+        if line_contains(&bytes[from..line_stop], cache.wrapper_close.as_bytes())
+            || opens_too_many_components(&bytes[cache.body_start..line_stop], ctx)
+        {
             return None;
         }
     }
-    Some(())
+    // Everything fed before was searched for newlines then.
+    let mut search = cache.fed_upto.max(cache.lines_upto);
+    while let Some(r) = bytes[search..end].iter().position(|&b| b == b'\n') {
+        let next = search + r + 1;
+        search = next;
+        if cache.lines.step(&bytes[cache.lines_upto..next], name, ctx).is_some() {
+            return None;
+        }
+        cache.lines_upto = next;
+    }
+    let partial = &bytes[cache.lines_upto..end];
+    if cache.lines.closes_at_start(partial, name) {
+        return None;
+    }
+    Some(end - cache.lines.held_len(partial, name, ctx))
 }
 
 /// The end of an open (single-line) ATX heading's content window: strip
@@ -6394,7 +6513,7 @@ fn build_heading_cache(
     }
     // Same placeholder-render + resolve-on-commit as `build_paragraph_cache`.
     let mut raw = String::new();
-    render_inline(&buffer[i..cut], opts, &mut raw);
+    render_inline_settled(&buffer[i..cut], opts, &mut raw);
     let mut fn_occ = fn_base.clone();
     let mut committed_inner = String::with_capacity(raw.len());
     resolve_footnote_ids(&raw, &mut fn_occ, &mut committed_inner);
@@ -6979,6 +7098,7 @@ fn build_list_cache(
         cached_prefix,
         lines_upto: start,
         open_item_start: start,
+        dollars: OpenDollars::new(start),
         prev_blank: false,
         item_blank: false,
         item_empty: false,
@@ -7284,7 +7404,7 @@ fn assemble_open_item(
         let boundary =
             render_inline_para_boundary(&buf[*para_cut..content_end], opts, &mut active);
         if boundary > 0 {
-            render_inline_para(&buf[*para_cut..*para_cut + boundary], opts, para_settled);
+            render_inline_para_settled(&buf[*para_cut..*para_cut + boundary], opts, para_settled);
             *para_cut += boundary;
             active.clear();
             render_inline_para(&buf[*para_cut..content_end], opts, &mut active);
@@ -7348,39 +7468,20 @@ fn assemble_open_item(
     out.push('\n');
 }
 
-/// Scan `bytes[from..to]` — the body of an open single-`$` inline-math span
-/// whose opener sits at `opener` (`from > opener`) — for anything that would end
-/// the speculative-open span. Returns `true` while it provably stays open:
-///
-/// * a `\n`/`\r` ends the single-line paragraph (multi-line dollar runs are out
-///   of scope — the full path handles them), and
-/// * a `$` with a non-whitespace byte immediately to its left is a valid inline
-///   closer (the pandoc rule; the 2nd `$` of a `$$` run trips this too, so
-///   display-math runs also drop). Any such `$` pairs the opener forward, so the
-///   span is no longer open. The digit-after refinement in `build_dollar_index`
-///   is deliberately NOT applied here: treating every non-space-preceded `$` as a
-///   closer only ever OVER-drops (falling back to the byte-identical full path),
-///   never under-drops, and the `$x $x …` soup never trips it (every inner `$`
-///   is space-preceded).
-fn dollar_span_stays_open(bytes: &[u8], opener: usize, from: usize, to: usize) -> bool {
-    debug_assert!(from > opener);
-    let mut i = from;
-    while i < to {
-        match bytes[i] {
-            b'\n' | b'\r' => return false,
-            b'$' if !matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r') => return false,
-            _ => {}
-        }
-        i += 1;
-    }
-    true
+/// Does the open single-`$` inline-math span stay open, on one line, across the
+/// newly arrived `bytes[from..to]`? The next `$` always decides an opener (it
+/// either closes the span or makes the opener literal), and a newline takes the
+/// paragraph past the single line this cache covers. Dropping on an escaped `$`
+/// too is deliberate: the full path it falls back to is byte-identical.
+fn dollar_span_stays_open(bytes: &[u8], from: usize, to: usize) -> bool {
+    !bytes[from..to].iter().any(|&b| matches!(b, b'\n' | b'\r' | b'$'))
 }
 
 /// Arm the dollar-tail cache when the open paragraph at `start` is one still-open
 /// single-`$` inline-math span running to EOF (see [`DollarTailCache`]). `None`
 /// unless the first byte is a `$` opening a valid single-`$` span (a non-space,
 /// non-`$` byte to its right — `$$` is display math) whose newline-free body
-/// carries no valid closer yet. Callers gate this on `gfm_math`.
+/// carries no further `$` yet. Callers gate this on `gfm_math`.
 fn build_dollar_tail_cache(buffer: &str, start: usize, id: u64) -> Option<DollarTailCache> {
     let bytes = buffer.as_bytes();
     let len = bytes.len();
@@ -7393,7 +7494,14 @@ fn build_dollar_tail_cache(buffer: &str, start: usize, id: u64) -> Option<Dollar
         None | Some(&(b'$' | b' ' | b'\t' | b'\n' | b'\r')) => return None,
         _ => {}
     }
-    if !dollar_span_stays_open(bytes, start, start + 1, len) {
+    if !dollar_span_stays_open(bytes, start + 1, len) {
+        return None;
+    }
+    // The full path shows the body as math only while it looks like TeX. Text that
+    // arrives later can reverse that verdict unless a TeX sign has already been
+    // seen, so arm only then: the answer can no longer change under the cache.
+    let body = &bytes[start + 1..len];
+    if !open_dollar_looks_like_tex(body) || !body.iter().any(|b| TEX_SIGNS.contains(b)) {
         return None;
     }
     let mut math = String::with_capacity(len - start);
@@ -7420,7 +7528,16 @@ fn alnum_run_stays_open(bytes: &[u8], from: usize, to: usize) -> bool {
 fn build_alnum_tail_cache(buffer: &str, start: usize, id: u64) -> Option<AlnumTailCache> {
     let bytes = buffer.as_bytes();
     let len = bytes.len();
-    if start >= len || !alnum_run_stays_open(bytes, start, len) {
+    // A literal `$` in front (`$5aaa…`) changes nothing: only another `$` or a TeX
+    // sign could make math of it, and neither is alphanumeric.
+    let run = match bytes.get(start) {
+        Some(b'$') => {
+            literal_open_dollar(&bytes[start + 1..])?;
+            start + 1
+        }
+        _ => start,
+    };
+    if run >= len || !alnum_run_stays_open(bytes, run, len) {
         return None;
     }
     let mut body = String::with_capacity(len - start);
@@ -7580,14 +7697,16 @@ fn build_paragraph_cache(
     }
     let mut tmp = String::new();
     let cut = start + render_inline_para_boundary(&buffer[start..content_end], opts, &mut tmp);
+    let mut past_dollar = None;
     if cut <= start {
-        return None;
+        // A paragraph that opens with a price has nothing settled before its `$`.
+        past_dollar = Some(PastDollar::build(buffer, start, opts)?);
     }
     // Render the settled prefix with placeholder tokens (when footnotes on), then
     // resolve them into `committed_inner` from the committed occurrence baseline,
     // advancing the cache-local `fn_occ` map. The frozen prefix never re-renders.
     let mut raw = String::new();
-    render_inline_para(&buffer[start..cut], opts, &mut raw);
+    render_inline_para_settled(&buffer[start..cut], opts, &mut raw);
     let mut fn_occ = fn_base.clone();
     let mut committed_inner = String::with_capacity(raw.len());
     resolve_footnote_ids(&raw, &mut fn_occ, &mut committed_inner);
@@ -7598,6 +7717,8 @@ fn build_paragraph_cache(
         committed_inner,
         fn_occ,
         fn_nums: RegionFnNums::new(start, fn_next),
+        dollars: OpenDollars::new(start),
+        past_dollar,
     })
 }
 
@@ -7844,35 +7965,58 @@ enum ParaEnd {
     OpenBlank(usize),
 }
 
-/// Where the open paragraph beginning before `cut` ends, if it ends in
+/// Where the open paragraph beginning at `start`, before `cut`, ends, if it ends in
 /// `[cut, EOF)`. The line containing `cut` is a continuation (it began as
 /// paragraph text), so it is only re-examined once it has completed.
 ///
 /// Single pass: the scan returns at the FIRST terminator it meets, so a
 /// trailing whitespace-only line is [`ParaEnd::OpenBlank`] exactly when nothing
 /// permanent precedes it — no second walk needed to establish that.
-fn paragraph_end(bytes: &[u8], cut: usize, ctx: ScanCtx) -> ParaEnd {
+///
+/// `dollars` is the paragraph's own [`OpenDollars`]. It is moved up to the line
+/// holding `cut` and no further, since the walk restarts from there next time.
+fn paragraph_end(
+    bytes: &[u8],
+    start: usize,
+    cut: usize,
+    dollars: &mut OpenDollars,
+    ctx: ScanCtx,
+) -> ParaEnd {
     let len = bytes.len();
+    // A paragraph that starts mid-line is one whatever it looks like, so its first
+    // line can neither turn into another block nor head a table.
+    let forced_line = starts_mid_line(bytes, start).then_some(start);
+    let line_before = |pos: usize| prev_line_start(bytes, pos).max(start);
+    let mut walk: Option<OpenDollars> = None;
+    let mut interrupts = |pos: usize| {
+        would_start_other_block(bytes, pos, ctx)
+            && !walk
+                .get_or_insert_with(|| {
+                    if ctx.math {
+                        let line = if bytes[cut - 1] == b'\n' { cut } else { line_before(cut) };
+                        dollars.advance(bytes, line);
+                    }
+                    *dollars
+                })
+                .closes_at(bytes, pos, ctx)
+    };
 
     // Phase 1: re-check the line containing `cut` if it has just completed.
     if cut < len && cut > 0 && bytes[cut - 1] != b'\n' {
         if bytes[cut..len].contains(&b'\n') {
-            let mut s = cut - 1;
-            while s > 0 && bytes[s - 1] != b'\n' {
-                s -= 1;
-            }
-            let cur_line_start = s;
+            let cur_line_start = line_before(cut);
             let next = line_end(bytes, cur_line_start);
-            if next > cur_line_start && bytes[next - 1] == b'\n' {
+            if forced_line != Some(cur_line_start) && bytes[next - 1] == b'\n' {
                 if is_blank_line(bytes, cur_line_start)
                     || is_setext_underline(bytes, cur_line_start).is_some()
-                    || would_start_other_block(bytes, cur_line_start, ctx)
+                    || interrupts(cur_line_start)
                 {
                     return ParaEnd::Settled;
                 }
                 if is_table_delimiter_row(line_slice(bytes, cur_line_start)) {
-                    let prev = prev_line_start(bytes, cur_line_start);
+                    let prev = line_before(cur_line_start);
                     if prev != cur_line_start
+                        && forced_line != Some(prev)
                         && forms_table_header(bytes, prev, cur_line_start)
                     {
                         return ParaEnd::Settled;
@@ -7913,12 +8057,12 @@ fn paragraph_end(bytes: &[u8], cut: usize, ctx: ScanCtx) -> ParaEnd {
             }
             return ParaEnd::Settled;
         }
-        if is_setext_underline(bytes, pos).is_some() || would_start_other_block(bytes, pos, ctx) {
+        if is_setext_underline(bytes, pos).is_some() || interrupts(pos) {
             return ParaEnd::Settled;
         }
         if is_table_delimiter_row(&bytes[pos..end]) {
-            let header = prev.unwrap_or_else(|| prev_line_start(bytes, pos));
-            if header != pos && forms_table_header(bytes, header, pos) {
+            let header = prev.unwrap_or_else(|| line_before(pos));
+            if header != pos && forced_line != Some(header) && forms_table_header(bytes, header, pos) {
                 return ParaEnd::Settled;
             }
         }
@@ -7926,6 +8070,11 @@ fn paragraph_end(bytes: &[u8], cut: usize, ctx: ScanCtx) -> ParaEnd {
         pos = end;
     }
     ParaEnd::No
+}
+
+/// Is `pos` in the middle of a line, rather than at the start of one?
+fn starts_mid_line(bytes: &[u8], pos: usize) -> bool {
+    pos > 0 && bytes[pos - 1] != b'\n'
 }
 
 /// Start of the line immediately before `pos` (which must be a line start), or 0.

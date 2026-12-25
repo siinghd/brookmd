@@ -384,6 +384,63 @@ fn component_block_open(target: usize) -> String {
     s // close tag never arrives
 }
 
+/// One long paragraph that starts on the closing line of a display block.
+fn math_closer_para(target: usize) -> String {
+    format!("$$\nE\n$$ where {}", repeat_to("the $m$ is mass and *so on* it goes\n", target))
+}
+
+/// Many short display blocks, each with text after its closer.
+fn math_closer_many(target: usize) -> String {
+    repeat_to("$$\nE = mc^2\n$$ where $m$ is the mass.\n\n", target)
+}
+
+/// The same with the body starting right after the open tag (`<think>So the…`)
+/// and never reaching a newline: the block must stream before its first line ends.
+fn component_one_line(target: usize) -> String {
+    format!("<Chart>{}", repeat_to("data point with **bold** and `code` in it ", target))
+}
+
+/// Prose inside a component that keeps naming its close tag. Each one looks like the
+/// end of the block for a moment, and must not cost a reparse of the whole body.
+fn component_midline_close(target: usize) -> String {
+    format!("<Chart>\n{}", repeat_to("a </Chart> b\n", target))
+}
+
+fn component_midline_close_one_line(target: usize) -> String {
+    format!("<Chart>\n{}", repeat_to("a </Chart> b ", target))
+}
+
+fn component_midline_close_spaced(target: usize) -> String {
+    format!("<Chart>\n{}", repeat_to("use </Chart> then\n\nmore words here\n\n", target))
+}
+
+/// Stacked open tags on one line must not nest a block each.
+fn component_stacked_opens(target: usize) -> String {
+    repeat_to("<Chart>", target)
+}
+
+/// One long line behind an open price or shell variable, which no `$` ever settles.
+fn price_line(target: usize) -> String {
+    format!("$5 {}", repeat_to("per seat ", target))
+}
+
+fn price_mid_line(target: usize) -> String {
+    format!("It is $5 for a, $6 for b, {}", repeat_to("per *seat* ", target))
+}
+
+fn price_word(target: usize) -> String {
+    format!("$5{}", repeat_to("a", target))
+}
+
+fn shell_line(target: usize) -> String {
+    format!("$PATH={}", repeat_to("/usr/bin and ", target))
+}
+
+/// A quoted close tag on the opening line must not keep the cache from arming.
+fn component_quoted_close(target: usize) -> String {
+    format!("<Chart>end with `</Chart>` please\n{}", component_block_open(target).split_off(8))
+}
+
 /// component-open-blank-line: the blank-line twin of `component_block_open`.
 /// That shape's body is one unbroken run of single lines, so it never ends an
 /// append on a blank line and its `scanned` sits at a constant 249 bytes —
@@ -851,20 +908,40 @@ fn mod3_soup(target: usize) -> String {
     s
 }
 
-/// dollar-math-eof-rescan (FIXED — per-render via precomputed closer tables AND
-/// streaming via the DollarTailCache): every `$` is a valid opener whose
-/// candidate closers are all invalid, so each opener used to scan to EOF (O(n²)
-/// inside one render). Memoized next-valid-closer lookup makes one render linear;
-/// the paragraph cut stays semantically pinned (a future closer could pair back)
-/// so no ParagraphCache can arm — but the whole open block is a single
-/// speculative math span whose escaped body just grows, so the DollarTailCache
-/// extends it in O(new bytes) and streaming is linear on both metrics.
+/// dollar-math-eof-rescan (FIXED): every `$` is a valid opener that nothing
+/// closes, so each one used to scan to EOF (O(n²) inside one render). The next `$`
+/// now settles each opener as literal for good, so the paragraph cut advances and
+/// streaming is linear on both metrics.
 fn dollar_soup(target: usize) -> String {
     let mut s = String::with_capacity(target + 8);
     while s.len() < target {
         s.push_str("$x ");
     }
     s
+}
+
+/// One long unclosed `$` formula, extended in place by the DollarTailCache.
+fn open_dollar_formula(target: usize) -> String {
+    let mut s = repeat_to("x^2 + ", target);
+    s.insert(0, '$');
+    s
+}
+
+/// One paragraph whose inline display math opens after prose and closes on its own
+/// `$$` line, so every closer line asks whether a `$$` is still open.
+fn inline_display_para(target: usize) -> String {
+    repeat_to("The energy is $$\nE = mc^2\n$$ as shown\n", target)
+}
+
+/// The same in list items, with an under-indented closer.
+fn inline_display_list(target: usize) -> String {
+    repeat_to("- The energy is $$\nE = mc^2\n$$\n", target)
+}
+
+/// Prose that keeps quoting prices, with real math in between. A price used to
+/// pin the paragraph cut (or swallow the text after it as math) for good.
+fn price_para(target: usize) -> String {
+    repeat_to("A shirt costs $20 and $x = 3$ shirts cost $60 in total, about $1 less. ", target)
 }
 
 /// compute-cut-pair-overlap-scan (FIXED): thousands of resolved emphasis pairs
@@ -1288,6 +1365,116 @@ fn shapes() -> Vec<Shape> {
         // linear here; the two first-line-incomplete container flavors remain
         // known-quadratic below.
         Shape {
+            name: "math_closer_para",
+            gen: math_closer_para,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "math_closer_many",
+            gen: math_closer_many,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_one_line",
+            gen: component_one_line,
+            opts: chart_tag,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_midline_close",
+            gen: component_midline_close,
+            opts: chart_tag,
+            chunk: 4,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_midline_close_one_line",
+            gen: component_midline_close_one_line,
+            opts: chart_tag,
+            chunk: 4,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_midline_close_spaced",
+            gen: component_midline_close_spaced,
+            opts: chart_tag,
+            chunk: 4,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "price_line",
+            gen: price_line,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "price_mid_line",
+            gen: price_mid_line,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "price_word",
+            gen: price_word,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "shell_line",
+            gen: shell_line,
+            opts: base,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
+            name: "component_quoted_close",
+            gen: component_quoted_close,
+            opts: chart_tag,
+            chunk: CHUNK,
+            small: 4 * 1024,
+            large: 64 * 1024,
+            scanned: Linear,
+            rendered: Linear,
+        },
+        Shape {
             name: "component_block_open",
             gen: component_block_open,
             opts: chart_tag,
@@ -1410,6 +1597,46 @@ fn shapes() -> Vec<Shape> {
         chunk: CHUNK,
         small: 1024,
         large: 8 * 1024,
+        scanned: Linear,
+        rendered: Linear,
+    });
+    v.push(Shape {
+        name: "open_dollar_formula",
+        gen: open_dollar_formula,
+        opts: base,
+        chunk: CHUNK,
+        small: 4 * 1024,
+        large: 64 * 1024,
+        scanned: Linear,
+        rendered: Linear,
+    });
+    v.push(Shape {
+        name: "inline_display_para",
+        gen: inline_display_para,
+        opts: base,
+        chunk: CHUNK,
+        small: 4 * 1024,
+        large: 64 * 1024,
+        scanned: Linear,
+        rendered: Linear,
+    });
+    v.push(Shape {
+        name: "inline_display_list",
+        gen: inline_display_list,
+        opts: base,
+        chunk: CHUNK,
+        small: 4 * 1024,
+        large: 64 * 1024,
+        scanned: Linear,
+        rendered: Linear,
+    });
+    v.push(Shape {
+        name: "price_para",
+        gen: price_para,
+        opts: base,
+        chunk: CHUNK,
+        small: 4 * 1024,
+        large: 64 * 1024,
         scanned: Linear,
         rendered: Linear,
     });
@@ -2182,4 +2409,43 @@ fn wrapper_body_prefix_is_wall_linear() {
         r.vs_control,
         limits.vs_control,
     );
+}
+
+/// A line of nothing but open tags. One append: each stacked tag used to nest a
+/// block that parsed the rest of the line again.
+#[test]
+fn stacked_component_opens_are_linear() {
+    let opts = Opts { component_tags: &["Chart"], ..Opts::default() };
+    let work = |n: usize| {
+        let md = component_stacked_opens(n);
+        measure(&md, md.len(), opts).rendered as f64
+    };
+    let ratio = work(64 * 1024) / work(4 * 1024);
+    assert!(ratio < linear_limit(16.0), "{ratio:.1}x work for 16x input");
+    let md = component_stacked_opens(16 * 1024);
+    let per_byte = measure(&md, md.len(), opts).rendered as f64 / md.len() as f64;
+    assert!(per_byte < 4.0, "the line is parsed {per_byte:.1} times over");
+}
+
+/// A run of link openers whose destination or title never closes. Each opener
+/// used to scan to the end of the input before failing, so one render of 50 KB of
+/// `![a](` took seconds. Fed in one append: a single render is the thing being
+/// bounded, and the destination scans report into the `scanned` counter.
+#[test]
+fn unclosed_link_destinations_are_linear() {
+    for unit in ["![a](", "[a](", "[a](b (", "![a](b (", "[a](b \"", "[a](<b"] {
+        // The trailing `) x` gives every opener's title scan a closer to find,
+        // which a "no closer ahead" shortcut would not cover.
+        for tail in ["", ") x"] {
+            let work = |n: usize| {
+                let md = unit.repeat(n) + tail;
+                let len = md.len();
+                measure(&md, len, Opts::default()).scanned as f64
+            };
+            let (small, large) = (work(1_000), work(16_000));
+            let ratio = large / small;
+            println!("dest {unit:?} tail={tail:?} small={small} large={large} ratio={ratio:.1}");
+            assert!(ratio < linear_limit(16.0), "{unit:?}{tail:?}: {ratio:.1}x work for 16x input");
+        }
+    }
 }

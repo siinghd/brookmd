@@ -298,3 +298,65 @@ fn dangling_open_paren_link_is_literal() {
     assert_eq!(render("[a]( )"), "<p><a href=\"\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">a</a></p>");
     assert_eq!(render("[a](<>)"), "<p><a href=\"\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">a</a></p>");
 }
+
+/// Bare destinations nest at most 32 parentheses (the limit CommonMark suggests).
+/// At the cap the link still forms; one past it, the text stays literal.
+#[test]
+fn link_destination_paren_nesting_is_capped() {
+    let link = |n: usize| format!("[a](x{}{})\n", "(".repeat(n), ")".repeat(n));
+    let render = |md: &str| {
+        let mut p = StreamParser::new();
+        p.append(md);
+        p.finalize();
+        p.all_blocks().map(|b| b.html.as_str()).collect::<String>()
+    };
+    let streamed = |md: &str| {
+        let mut p = StreamParser::new();
+        for i in 0..md.len() {
+            p.append(&md[i..i + 1]);
+        }
+        p.finalize();
+        p.all_blocks().map(|b| b.html.as_str()).collect::<String>()
+    };
+    assert!(render(&link(32)).contains("<a href="));
+    assert!(!render(&link(33)).contains("<a href="));
+    // A `(…)` title may hold a parenthesis only when it is escaped (§6.3).
+    assert!(render("[a](b (c \\( d))\n").contains("title=\"c ( d\""));
+    assert!(!render("[a](b (c ( d))\n").contains("<a href="));
+    for md in [link(32), link(33), "[a](b (c ( d))\n".into(), "![a](b (c ( d)) x\n".into()] {
+        assert_eq!(streamed(&md), render(&md), "{md:?}");
+    }
+}
+
+/// A table's last line can look like the start of another block until it is
+/// complete (`#` before `#tag`). The table must not be committed on that guess,
+/// or the finished line ends up in a paragraph instead of a row.
+#[test]
+fn table_row_that_first_looks_like_a_block_stays_a_row() {
+    for row in ["#tag | x", "*em* | x", "</pre> | x"] {
+        let md = format!("| a | b |\n|---|---|\n| 1 | 2 |\n{row}\n");
+        assert_eq!(render(&md).matches("<tr>").count(), 3, "{row:?}");
+        for at in 0..md.len() {
+            let mut p = StreamParser::new().with_gfm_autolinks(true).with_gfm_alerts(true);
+            p.append(&md[..at]);
+            p.append(&md[at..]);
+            p.finalize();
+            assert_eq!(collect(&p), render(&md), "{row:?} split at {at}");
+        }
+    }
+}
+
+/// A code span that crosses quoted lines must not be frozen halfway through while
+/// its closing line is still arriving.
+#[test]
+fn quoted_code_span_across_lines_is_not_cut_mid_span() {
+    for md in ["> E\n> b` c\n> b` c", "> E\nb` c\nb` c"] {
+        let mut live = StreamParser::new();
+        for i in 0..md.len() {
+            live.append(&md[i..i + 1]);
+        }
+        let mut once = StreamParser::new();
+        once.append(md);
+        assert_eq!(collect(&live), collect(&once), "{md:?}");
+    }
+}
