@@ -10,6 +10,7 @@
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "default": "./dist/index.js" },
     "./client": { "types": "./dist/client.d.ts", "import": "./dist/client.js", "default": "./dist/client.js" },
     "./react": { "types": "./dist/react.d.ts", "import": "./dist/react.js", "default": "./dist/react.js" },
+    "./stream": { "types": "./dist/stream.d.ts", "import": "./dist/stream.js", "default": "./dist/stream.js" },
     "./server": { "types": "./dist/server.d.ts", "import": "./dist/server.js", "default": "./dist/server.js" },
     "./server/react": { "types": "./dist/server-react.d.ts", "import": "./dist/server-react.js", "default": "./dist/server-react.js" },
     "./dom": { "types": "./dist/dom.d.ts", "import": "./dist/dom.js", "default": "./dist/dom.js" },
