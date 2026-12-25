@@ -2,7 +2,7 @@
 //! slice and emits sanitized HTML for it. Inline content is delegated to
 //! `inline::render_inline`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -124,6 +124,10 @@ pub struct RenderOpts {
     /// through every render_inline caller) is far more invasive. Seeded from
     /// the committed occurrence counts so ids stay unique across the stream.
     pub footnote_occ: RefCell<HashMap<String, usize>>,
+    /// Component blocks around the content being rendered (see
+    /// [`ScanCtx::component_depth`]). Interior-mutable so that rendering a nested
+    /// one need not clone the options.
+    pub(crate) component_depth: Cell<usize>,
     /// Footnote-ref PLACEHOLDER mode (streaming caches). When on, an inline
     /// `[^label]` whose label is numbered emits the `href="#fn-N"` + visible `N`
     /// exactly as normal, but the occurrence-dependent `id="fnref-…"` value is
@@ -210,6 +214,7 @@ impl RenderOpts {
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
             open_tail: self.open_tail,
+            component_depth: self.component_depth.get(),
         }
     }
 
@@ -2468,6 +2473,8 @@ fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts:
     }
     out.push('>');
 
+    let depth = opts.component_depth.get();
+    opts.component_depth.set(depth + 1);
     let sub: Vec<_> = scan(inner, opts.scan_ctx())
         .into_iter()
         .filter(|b| !matches!(b.kind, RawBlockKind::LinkRefDefinition))
@@ -2484,6 +2491,7 @@ fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts:
         // stays `<Tag></Tag>`.
         cr(out);
     }
+    opts.component_depth.set(depth);
     out.push_str("</");
     out.push_str(tag);
     out.push('>');

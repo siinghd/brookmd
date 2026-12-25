@@ -2427,6 +2427,34 @@ fn stacked_component_opens_are_linear() {
     assert!(per_byte < 4.0, "the line is parsed {per_byte:.1} times over");
 }
 
+/// An open tag on every line, never closed. Each one nests a block that renders,
+/// and streams, its whole body again, so depth must be bounded. The variants with
+/// blank lines used to double the work at every level: 300 bytes hung the parser.
+#[test]
+fn nested_unclosed_components_are_linear() {
+    let opts = Opts { component_tags: &["Chart", "Card"], ..Opts::default() };
+    for unit in [
+        "<Chart>a\n",
+        "<Chart>\n",
+        "<Chart>a\n\n",
+        "<Chart>\n\n",
+        "<Chart>\na\n\n",
+        "<Chart>a\n<Card>b\n",
+        "> <Chart>a\n",
+    ] {
+        for (feed, chunk) in [("streamed", CHUNK), ("one append", usize::MAX / 2)] {
+            let work = |n: usize| {
+                let w = measure(&repeat_to(unit, n), chunk, opts);
+                (w.scanned + w.rendered) as f64
+            };
+            let (small, large) = (work(4 * 1024), work(64 * 1024));
+            println!("nested {unit:?} {feed}: small={small} large={large} ratio={:.1}", large / small);
+            assert!(large / small < linear_limit(16.0), "{unit:?} {feed}: {:.1}x work for 16x input", large / small);
+            assert!(small / 4096.0 < 64.0, "{unit:?} {feed}: {:.0} bytes of work per byte", small / 4096.0);
+        }
+    }
+}
+
 /// A run of link openers whose destination or title never closes. Each opener
 /// used to scan to the end of the input before failing, so one render of 50 KB of
 /// `![a](` took seconds. Fed in one append: a single render is the thing being

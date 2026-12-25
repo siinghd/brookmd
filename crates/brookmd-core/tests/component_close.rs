@@ -284,3 +284,29 @@ fn random_component_streaming_matches_oneshot() {
         }
     }
 }
+
+/// Output that opens a tag on every line nests only so deep. Further open tags are
+/// text, and the outer blocks still end at their own close tags.
+#[test]
+fn nesting_is_bounded_and_outer_blocks_still_close() {
+    const DEEPEST: usize = 16;
+    for line in ["<think>a\n", "<think>\n", "<think>a\n\n", "<think>\n\n", "> <think>a\n"] {
+        // Never closed, at every prefix, and at every two-way split.
+        check(&line.repeat(DEEPEST + 3));
+    }
+    for (line, close) in [("<think>a\n", "b</think>\n"), ("<think>\n\n", "</think>\n")] {
+        for levels in [DEEPEST, DEEPEST + 1, DEEPEST + 4] {
+            let md = line.repeat(levels) + &close.repeat(levels) + "\n# Answer\n";
+            let html = check(&md);
+            assert!(html.ends_with("</think><h1>Answer</h1>"), "{levels} x {line:?}: {html}");
+            assert_eq!(
+                html.matches("<think>").count(),
+                DEEPEST,
+                "{levels} x {line:?}: {html}"
+            );
+        }
+    }
+    // Different tags count together.
+    let html = check(&"<think>a\n<Card>b\n".repeat(DEEPEST));
+    assert_eq!(html.matches("<think>").count() + html.matches("<Card>").count(), DEEPEST);
+}

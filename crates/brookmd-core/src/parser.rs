@@ -1,5 +1,6 @@
 //! Incremental streaming parser.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -387,6 +388,9 @@ pub struct StreamParser {
     /// the WASM shadow stack — past [`MAX_CONTAINER_DEPTH`] we fall back to the
     /// (depth-bounded) full reparse.
     container_depth: usize,
+    /// Component blocks around this parser's text, 0 for the top-level parser
+    /// (see [`ScanCtx::component_depth`]).
+    component_depth: usize,
     /// Fast path for a long open tight, flat list at the tail (see [`ListCache`]).
     list_cache: Option<ListCache>,
     /// Fast path for a long open indented-code block at the tail (see [`IndentedCodeCache`]).
@@ -1151,8 +1155,8 @@ enum ContainerCacheKind {
 /// truncate-back mark to keep, and the buffer's capacity is reused across appends.
 ///
 /// One of these belongs to each nested parser: the component cache alternates
-/// between `inner` and its `force_open_tail`-off SETTLED twin, whose committed html
-/// deliberately differs, so a single shared prefix would be wrong.
+/// between two of them (see [`BodyTwin`]) whose committed html deliberately differs,
+/// so a single shared prefix would be wrong.
 struct WrappedBodyCache {
     /// `wrapper_open`, then the body-leading `cr()` and each committed sub-block's
     /// html followed by its own `cr()` — byte-identical to the prefix
@@ -1641,10 +1645,7 @@ struct HtmlBlockCache {
 /// `scan_component_block` exactly, so the cache BAILS to the full reparse at the
 /// precise line where the scanner would terminate the block. It also bails on
 /// the scoping markers the nested parser can't reproduce (`[^` when footnotes
-/// are on; `]:` link-ref defs — both document-global), on `\r`, and on a
-/// blank-line-terminated buffer (the full rescan then renders the whole
-/// component with `open_tail = false`, which the nested parser's frozen
-/// `force_open_tail` commits can't match).
+/// are on; `]:` link-ref defs — both document-global), and on `\r`.
 struct ComponentBlockCache {
     /// Absolute byte offset of the component's open-tag line in `buffer`.
     start: usize,
@@ -1657,16 +1658,10 @@ struct ComponentBlockCache {
     kind: BlockKind,
     /// Wrapper closer `</Tag>`.
     wrapper_close: String,
-    /// The recursive parser rendering the raw body markdown. Fed only the
-    /// per-append delta; its `all_blocks()` are the inner sub-blocks.
-    inner: Box<StreamParser>,
-    /// Settled prefix of `inner`'s assembled body (see [`WrappedBodyCache`]),
-    /// seeded with the wrapper opener `<Tag attrs>` (built with the same
-    /// `sanitize_attrs` + `escape_attr` as `render_component`).
-    body: WrappedBodyCache,
-    /// Absolute outer-buffer offset already fed to `inner` (everything past the
-    /// open tag's `>` feeds raw — the body IS the inner markdown). It stops short of
-    /// the buffer end while a close tag may be arriving there.
+    /// Absolute outer-buffer offset up to which the body is checked and may be fed
+    /// to a twin (everything past the open tag's `>` feeds raw — the body IS the
+    /// inner markdown). It stops short of the buffer end while a close tag may be
+    /// arriving there.
     fed_upto: usize,
     /// Absolute offset of the first not-yet-classified line. The close/fence/
     /// nesting scan is line-based; complete lines classify exactly once.
@@ -1677,29 +1672,47 @@ struct ComponentBlockCache {
     /// Close-tag search state after the lines before `lines_upto`, the same one
     /// `scan_component_block` uses.
     lines: ComponentLines,
-    /// Last byte fed to `inner` (for catching a `[^` / `]:` marker split across
-    /// two feeds). `None` until the first non-empty feed.
+    /// Last byte before `fed_upto` (for catching a `[^` / `]:` marker split across
+    /// two appends). `None` until the body has a byte.
     last_fed: Option<u8>,
     /// Whether the outer parser has footnotes on (then a `[^` body marker BAILS,
     /// since the nested parser runs with footnotes off).
     footnotes: bool,
-    /// SETTLED twin of `inner`: the same body with the same flags, but with
-    /// `force_open_tail` OFF, so every block IT froze at commit time froze with
-    /// `open_tail = false`. Serves the appends where the outer buffer ends on a
-    /// blank line — there the full rescan renders the open component, and all
-    /// its sub-blocks, settled, which `inner`'s forced-open commits can never
-    /// match. Built and fed LAZILY, only on the appends that actually read it,
-    /// so each catch-up feed spans just the bytes since the previous
-    /// blank-ending append and the pair costs O(body) over the whole stream.
-    /// Stays `None` for a body that never contains a blank line.
-    settled: Option<Box<StreamParser>>,
-    /// The SETTLED twin's own body prefix. Kept separate from `body` because the
-    /// two twins' committed html deliberately differs (`force_open_tail`), so one
-    /// shared prefix would emit the wrong bytes on the append after a swap.
-    settled_body: WrappedBodyCache,
-    /// Absolute outer-buffer offset already fed to `settled`. Starts at the body
-    /// start, like `fed_upto`, and lags it between blank-ending appends.
-    settled_fed: usize,
+    /// Renders the body as text that is still arriving (`force_open_tail` on).
+    /// Serves every append that leaves the buffer ending mid-paragraph.
+    open: BodyTwin,
+    /// The same body with the same flags, but with `force_open_tail` OFF, so every
+    /// block it froze at commit time froze with `open_tail = false`. Serves the
+    /// appends where the outer buffer ends on a blank line — there the full rescan
+    /// renders the open component, and all its sub-blocks, settled, which `open`'s
+    /// forced-open commits can never match.
+    settled: BodyTwin,
+}
+
+/// One of the two renderings of an open component's body (see
+/// [`ComponentBlockCache::open`]).
+///
+/// An append feeds ONLY the twin it reads, everything since that twin last ran.
+/// (A nested parser's `all_blocks()` does not depend on how its text was cut up.)
+/// Feeding both would double the work at every nesting level, because each twin
+/// holds a component cache of its own for the next one: 2^depth per blank line.
+struct BodyTwin {
+    /// The recursive parser over the raw body markdown; its `all_blocks()` are the
+    /// inner sub-blocks. `None` until the first append that reads this twin.
+    parser: Option<Box<StreamParser>>,
+    /// Settled prefix of the assembled body (see [`WrappedBodyCache`]), seeded with
+    /// the wrapper opener `<Tag attrs>` (built with the same `sanitize_attrs` +
+    /// `escape_attr` as `render_component`). Each twin has its own because their
+    /// committed html deliberately differs.
+    body: WrappedBodyCache,
+    /// Absolute outer-buffer offset already fed to `parser`.
+    fed: usize,
+}
+
+impl BodyTwin {
+    fn new(wrapper_open: &str, body_start: usize) -> Self {
+        BodyTwin { parser: None, body: WrappedBodyCache::new(wrapper_open), fed: body_start }
+    }
 }
 
 /// Incremental render state for a still-growing single-line ATX heading at the
@@ -1828,6 +1841,7 @@ impl StreamParser {
             deep_quote_cache: None,
             force_open_tail: false,
             container_depth: 0,
+            component_depth: 0,
             list_cache: None,
             indented_cache: None,
             html_cache: None,
@@ -2379,6 +2393,7 @@ impl StreamParser {
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
             open_tail: !finalizing,
+            component_depth: self.component_depth,
         };
         let raw_blocks = scan_from(tail, ctx, mid_line);
 
@@ -2453,6 +2468,7 @@ impl StreamParser {
             // each produced block's html is then resolved in document order
             // (seeded from the committed occurrence map) just below.
             footnote_placeholder: gfm_footnotes,
+            component_depth: Cell::new(self.component_depth),
             component_tags: self.component_tags.clone(),
             inline_component_tags: self.inline_component_tags.clone(),
             html_sanitize: self.html_sanitize,
@@ -3640,6 +3656,7 @@ impl StreamParser {
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
             open_tail: true,
+            component_depth: self.component_depth,
         }
     }
 
@@ -3683,6 +3700,7 @@ impl StreamParser {
             // the caller resolves them on commit (frozen prefix) or per-append
             // from a clone (speculative tail). No-op when footnotes are off.
             footnote_placeholder: self.gfm_footnotes,
+            component_depth: Cell::new(self.component_depth),
             component_tags: self.component_tags.clone(),
             inline_component_tags: self.inline_component_tags.clone(),
             html_sanitize: self.html_sanitize,
@@ -5100,23 +5118,26 @@ impl StreamParser {
         inner.committed_refs = Rc::new((*self.committed_refs).clone());
         inner.force_open_tail = true;
         inner.container_depth = self.container_depth + 1;
+        inner.component_depth = self.component_depth;
         inner
     }
 
-    /// The SETTLED twin of [`Self::make_nested_parser`]: an identical nested
-    /// parser with `force_open_tail` off, so it applies the ordinary per-block
+    /// A nested parser for the body of an open component block: one component level
+    /// further in, and with `force_open_tail` off for the SETTLED twin (see
+    /// [`ComponentBlockCache::settled`]), so that it applies the ordinary per-block
     /// `open_tail` gate instead of forcing the flag on for every block.
     ///
-    /// Every block such a parser COMMITS froze with `open_tail = false`: a
+    /// Every block a settled parser COMMITS froze with `open_tail = false`: a
     /// non-`commit_all` pass never commits the final block (the only one the
     /// gate can open), the def-run commit cut only fires for a block that does
     /// NOT abut EOF, and the `commit_all` passes are exactly the blank-ending /
     /// finalizing ones, where the gate is false anyway. It is read only while
     /// the buffer ends blank, so its still-active tail renders settled too —
     /// which is precisely the full rescan's view of an open component's body.
-    fn make_nested_parser_settled(&self) -> Box<StreamParser> {
+    fn make_component_parser(&self, force_open_tail: bool) -> Box<StreamParser> {
         let mut inner = self.make_nested_parser();
-        inner.force_open_tail = false;
+        inner.force_open_tail = force_open_tail;
+        inner.component_depth = self.component_depth + 1;
         inner
     }
 
@@ -5246,7 +5267,7 @@ impl StreamParser {
         }
         // Parity reconciliation: when the buffer ends with a blank line the full
         // rescan renders the open component — and ALL its inner sub-blocks —
-        // with `open_tail = false`, but `cache.inner`'s frozen commits rendered
+        // with `open_tail = false`, but `cache.open`'s frozen commits rendered
         // with `force_open_tail = true`. Those appends are served from the
         // SETTLED twin instead (see `ComponentBlockCache::settled`), which froze
         // its own commits with the gate off.
@@ -5266,36 +5287,25 @@ impl StreamParser {
         if component_delta_bails(&bytes[delta_start..feed_to], cache.last_fed, cache.footnotes) {
             return None;
         }
-        // Feed the delta (the nested parser owns partial-trailing-line
-        // speculation). An empty delta still re-renders the open inner tail.
-        cache.inner.append(&self.buffer[delta_start..feed_to]);
         cache.fed_upto = feed_to;
         if feed_to > delta_start {
             cache.last_fed = Some(bytes[feed_to - 1]);
         }
 
-        // Catch the settled twin up — creating it on first need — only on the
-        // appends that actually read it: O(bytes since the previous blank-ending
-        // append), not O(body). Feeding it one gulp rather than per-append is
-        // safe because a nested parser's `all_blocks()` is chunk-independent.
-        //
-        // Each twin assembles through its OWN settled body prefix: the two
-        // disagree on `force_open_tail`, so their committed html differs and a
-        // shared prefix would emit the losing twin's bytes after a swap.
+        // Catch up the twin this append reads, and only that one (see
+        // [`BodyTwin`]): O(bytes since it last ran), not O(body). The nested
+        // parser owns partial-trailing-line speculation.
         //
         // `false`: a component keeps `render_component`'s `!sub.is_empty()`
         // guard, so an empty body stays `<Tag></Tag>` (only `<blockquote>` opens
         // unconditionally).
-        let html = if ends_blank {
-            let settled = cache.settled.get_or_insert_with(|| self.make_nested_parser_settled());
-            if end > cache.settled_fed {
-                settled.append(&self.buffer[cache.settled_fed..end]);
-                cache.settled_fed = end;
-            }
-            assemble_wrapped_body(&mut cache.settled_body, false, settled, &cache.wrapper_close)
-        } else {
-            assemble_wrapped_body(&mut cache.body, false, &cache.inner, &cache.wrapper_close)
-        };
+        let twin = if ends_blank { &mut cache.settled } else { &mut cache.open };
+        let parser = twin.parser.get_or_insert_with(|| self.make_component_parser(!ends_blank));
+        if feed_to > twin.fed {
+            parser.append(&self.buffer[twin.fed..feed_to]);
+            twin.fed = feed_to;
+        }
+        let html = assemble_wrapped_body(&mut twin.body, false, parser, &cache.wrapper_close);
         let block = Block {
             id: cache.id,
             kind: cache.kind.clone(),
@@ -5352,52 +5362,20 @@ impl StreamParser {
         wrapper_close.push_str(tag);
         wrapper_close.push('>');
 
-        // Recursive nested parser — same construction as the container-block
-        // cache (same flags; footnotes off, deep-cloned committed refs,
-        // force_open_tail matching `render_component`'s opts propagation to all
-        // inner sub-blocks; depth-bounded by the caller). `retain_committed_html`
-        // is NOT propagated, for the reason spelled out on `make_nested_parser`:
-        // the assembler reads inner COMMITTED html after the commit.
-        let mut inner = Box::new(StreamParser::new());
-        inner.unsafe_html = self.unsafe_html;
-        inner.gfm_autolinks = self.gfm_autolinks;
-        inner.gfm_alerts = self.gfm_alerts;
-        inner.gfm_tagfilter = self.gfm_tagfilter;
-        inner.gfm_footnotes = false;
-        inner.gfm_math = self.gfm_math;
-        inner.dir_auto = self.dir_auto;
-        inner.lenient_lists = self.lenient_lists;
-        inner.soft_breaks = self.soft_breaks;
-        inner.a11y = self.a11y;
-        inner.block_data = false;
-        inner.component_tags = self.component_tags.clone();
-        inner.inline_component_tags = self.inline_component_tags.clone();
-        inner.html_sanitize = self.html_sanitize;
-        inner.html_allowlist = self.html_allowlist.clone();
-        inner.html_drop = self.html_drop.clone();
-        inner.block_html = self.block_html;
-        inner.allow_schemes = self.allow_schemes.clone();
-        inner.committed_refs = Rc::new((*self.committed_refs).clone());
-        inner.force_open_tail = true;
-        inner.container_depth = self.container_depth + 1;
-
         let mut cache = ComponentBlockCache {
             start,
             id,
             tag: tag.to_string(),
             kind,
-            body: WrappedBodyCache::new(&wrapper_open),
-            settled_body: WrappedBodyCache::new(&wrapper_open),
             wrapper_close,
-            inner,
+            open: BodyTwin::new(&wrapper_open, body_start),
+            settled: BodyTwin::new(&wrapper_open, body_start),
             fed_upto: body_start,
             lines_upto: body_start,
             body_start,
             lines: ComponentLines::new(),
             last_fed: None,
             footnotes: self.gfm_footnotes,
-            settled: None,
-            settled_fed: body_start,
         };
         let delta_start = cache.fed_upto;
         // The scan said `terminated: false`, so this can't hit the close; it
@@ -5406,7 +5384,6 @@ impl StreamParser {
         if component_delta_bails(&bytes[delta_start..feed_to], None, cache.footnotes) {
             return None;
         }
-        cache.inner.append(&self.buffer[delta_start..feed_to]);
         cache.fed_upto = feed_to;
         if feed_to > delta_start {
             cache.last_fed = Some(bytes[feed_to - 1]);
