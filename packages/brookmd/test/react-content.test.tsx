@@ -356,6 +356,45 @@ parserTest("clearing `content` retires the fallback, even before its first block
   await m.unmount();
 });
 
+// A wrapper that forwards every prop names both modes, one of them undefined.
+parserTest("clearing `content` beside a null `stream` keeps the instance, so the fallback stays retired", async () => {
+  for (const stream of [undefined, null]) {
+    const at = (content: string | null | undefined) =>
+      createElement(StrictMode, null, el({ stream, content, streaming: true, fallback: history() }));
+    const m = await mount(at("hello"));
+    expect(m.host.innerHTML).toContain("<p>hello</p>");
+    for (const cleared of [undefined, null]) {
+      await m.render(at(cleared));
+      expect(m.host.innerHTML).toBe('<div class="brook-md"></div>');
+    }
+    await m.render(at("again"));
+    expect(m.host.innerHTML).toContain("<p>again</p>");
+    await m.unmount();
+  }
+});
+
+parserTest("text arriving after both `stream` and `content` were null does not remount", async () => {
+  const m = await mount(el({ stream: undefined, content: undefined, streaming: true }));
+  const root = m.host.firstChild;
+  await m.render(el({ stream: undefined, content: "now", streaming: true }));
+  expect(m.host.innerHTML).toContain("<p>now</p>");
+  expect(m.host.firstChild).toBe(root);
+  await m.unmount();
+});
+
+parserTest("a stream going null beside a null `content` keeps what it rendered", async () => {
+  async function* gen() {
+    yield "kept";
+  }
+  const m = await mount(el({ stream: gen(), content: undefined, fallback: history() }));
+  expect(m.host.innerHTML).toContain("<p>kept</p>");
+  const root = m.host.firstChild;
+  await m.render(el({ stream: null, content: undefined, fallback: history() }));
+  expect(m.host.innerHTML).toContain("<p>kept</p>");
+  expect(m.host.firstChild).toBe(root);
+  await m.unmount();
+});
+
 test("a client that already holds blocks never shows the fallback", async () => {
   const client = new BrookClient();
   client.hydrate({

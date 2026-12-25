@@ -822,19 +822,34 @@ function BrookMarkdownFromContent(props: BrookMarkdownProps) {
   );
 }
 
-// Dispatch by rendering one of three SIBLING components (never a hook in a
-// branch, which would violate the Rules of Hooks). The first mode holding a value
-// wins: `client`, `stream`, then `content` / `children`. A mode that is named but
-// null is an empty document (a message whose text has not arrived yet), so only
-// naming no mode at all is a usage error.
+// The first mode holding a value wins: `stream`, then `content` / `children`. When
+// neither does, the document is empty or was cleared. Stay in the mode that was
+// showing it then: switching remounts with a new client, which would bring a
+// retired `fallback` back, or drop the text of a stream that went null. Null means
+// the props name neither mode.
+function ownedMode(props: BrookMarkdownProps, last: "stream" | "content" | null) {
+  if (props.stream != null) return "stream";
+  if (props.content != null || props.children != null) return "content";
+  const namesContent = "content" in props || "children" in props;
+  if (!namesContent && !("stream" in props)) return null;
+  return last ?? (namesContent ? "content" : "stream");
+}
+
+// Dispatch by rendering one of three SIBLING components (never a mode's hooks in a
+// branch, which would violate the Rules of Hooks). `client` wins over the two modes
+// that own theirs. A mode that is named but null is an empty document (a message
+// whose text has not arrived yet), so only naming no mode at all is a usage error.
 function BrookMarkdownImpl(props: BrookMarkdownProps) {
+  const lastMode = useRef<"stream" | "content" | null>(null);
+  const mode = props.client != null ? null : ownedMode(props, lastMode.current);
+  useEffect(() => {
+    lastMode.current = mode;
+  }, [mode]);
   if (props.client != null) {
     return <BrookMarkdownFromClient {...(props as BrookMarkdownProps & { client: BrookClient })} />;
   }
-  if (props.stream != null) return <BrookMarkdownFromStream {...props} />;
-  if (props.content != null || props.children != null) return <BrookMarkdownFromContent {...props} />;
-  if ("stream" in props) return <BrookMarkdownFromStream {...props} />;
-  if ("content" in props || "children" in props) return <BrookMarkdownFromContent {...props} />;
+  if (mode === "stream") return <BrookMarkdownFromStream {...props} />;
+  if (mode === "content") return <BrookMarkdownFromContent {...props} />;
   throw new Error(
     "<BrookMarkdown>: nothing to render. Pass one of `content` (a markdown string, also accepted " +
       "as children), `stream` (a Response, ReadableStream or AsyncIterable<string>), or `client` " +
