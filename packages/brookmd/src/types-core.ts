@@ -544,6 +544,15 @@ export interface ParserConfig {
    */
   dropHtmlTags?: string[];
   /**
+   * Whether the tags the raw-HTML sanitizer renders keep their attributes, minus
+   * the dangerous ones. Default true. With `false`, `<sup class="x">` renders as
+   * `<sup>`. Turn it off for model or user text in an app with utility CSS (such as
+   * Tailwind): `class="fixed inset-0 z-50"` runs no script, but covers the page.
+   * `chatDefaults` does, so set it back to `true` if you extend the preset's
+   * {@link htmlAllowlist} with a tag that needs one, such as `<a href>`.
+   */
+  htmlAttributes?: boolean;
+  /**
    * Extend the safe raw-HTML sanitizer to **block-level** raw HTML, so a model
    * emitting `<details><summary>…</summary>…</details>` on its own lines renders
    * as real elements instead of an escaped code block. Only takes effect when

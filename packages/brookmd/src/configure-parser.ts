@@ -35,6 +35,7 @@ export function configureParser(p: BrookParser, c?: ParserConfig): void {
     c?.htmlAllowlist ?? [],
     c?.dropHtmlTags ?? [],
   );
+  p.setHtmlAttributes(c?.htmlAttributes ?? true);
   p.setBlockHtml(c?.blockHtml ?? false);
   p.setAllowSchemes(c?.allowSchemes ?? []);
   p.setBlockData(c?.blockData ?? false);

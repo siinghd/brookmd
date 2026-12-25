@@ -91,7 +91,7 @@ for you. Check `response.ok` first: any other error body is rendered as the answ
 
 The library's defaults are strict CommonMark. `chatDefaults` (**new**) is a frozen
 `ParserConfig` for model output: `softBreaks`, `cjkFriendly`, `dirAuto`, `a11y`,
-`blockData`, `gfmMath`, and the raw tags `br`, `sub` and `sup`. Extend it with a spread at
+`blockData`, `gfmMath`, and the raw tags `br`, `sub` and `sup` without attributes. Extend it with a spread at
 module scope. In a Server Component import it from `brookmd/server`.
 
 ```tsx
@@ -144,6 +144,7 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 | `softBreaks` | `false` | | `blockData` | `false` |
 | `a11y` | `false` | | `retainCommittedHtml` | `false` (worker path) |
 | `cjkFriendly` (**new**) | `false` | | `footnoteIdPrefix` (**new**) | none |
+| | | | `htmlAttributes` (**new**) | **`true`** |
 
 Config is applied once when the stream's parser is created and is **immutable**
 for that stream's lifetime — `reset()` keeps it; use a new client for different

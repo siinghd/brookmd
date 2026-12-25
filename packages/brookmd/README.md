@@ -212,6 +212,7 @@ The library's own defaults are strict CommonMark. Models write something looser,
 | `blockData` | typed data for overrides: `props.table`, `props.heading`, … |
 | `gfmMath` | `$…$` and `$$…$$` become markup for a typesetter you add |
 | `htmlAllowlist: ["br", "sub", "sup"]`, `blockHtml` | those three tags work, also alone on a line; all others are escaped |
+| `htmlAttributes: false` | those tags lose their attributes, so that a `class` cannot place one over your page |
 
 It is a frozen object. Extend it with a spread, outside the component:
 
@@ -339,7 +340,8 @@ export default async function Page() {
 ```
 
 [`examples/next-app-router`](https://github.com/siinghd/brookmd/tree/main/examples/next-app-router)
-is the whole app. Do not use `fallback` as a loading spinner: an answer that turns out
+is the whole app, with a [URL policy](#images-and-links-can-leak-data--createurlpolicy) on both
+renderers. Do not use `fallback` as a loading spinner: an answer that turns out
 empty keeps it forever.
 
 ### More control
@@ -1080,6 +1082,7 @@ const client = new BrookClient({
     inlineComponentTags: ["tik", "cite"],   // INLINE custom tags (chips/citations) w/ markdown inside (default none)
     htmlAllowlist: ["br", "sub", "sup"],    // safe raw-HTML sanitizer: [] = allow all but dangerous; list = only those (default off)
     dropHtmlTags: [],                        // tags removed entirely (comments always dropped when sanitizing; default off)
+    htmlAttributes: false,                   // rendered raw tags lose their attributes (default true: kept, minus the dangerous ones)
     blockHtml: true,                         // extend the sanitizer to BLOCK raw HTML (<details>…); needs a list above (default false)
     allowSchemes: ["file"],                  // un-block a default-blocked URL scheme (default none — see "Security")
     blockData: true,      // opt-in structured kind.data per block (default false — see "Structured block data")
@@ -1162,6 +1165,8 @@ When to enable each flag:
 - `htmlAllowlist` / `dropHtmlTags` — render a **safe subset of raw HTML** (e.g.
   `<br>`, `<sub>`, `<sup>`) natively without `unsafeHtml`, drop specific tags, and
   drop HTML comments. See [Safe raw HTML](#safe-raw-html).
+- `htmlAttributes: false` — render those tags without attributes. Use it for model or
+  user text in an app with utility CSS (see the same section). `chatDefaults` sets it.
 - `blockHtml: true` — extend that sanitizer to **block-level** raw HTML, so a
   `<details><summary>…</summary>…</details>` block renders as real elements
   instead of an escaped code block. Needs one of the two lists above to be set;
@@ -1180,7 +1185,7 @@ When to enable each flag:
   out of the parser. The server renderers (`renderToString` / `parseToBlocks`) do
   exactly that and pin it on regardless of what you pass.
 
-`cjkFriendly` and `footnoteIdPrefix` exist in the web package only. The native bindings,
+`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes` exist in the web package only. The native bindings,
 React Native included, ignore them without a warning.
 
 **Footnotes** (`gfmFootnotes`) work in streaming with one honest caveat: a
@@ -1739,6 +1744,11 @@ new BrookClient({ config: { htmlAllowlist: [] } });
   in the dangerous set — they are dropped anyway so the policy never depends on
   that coincidence. `class`, `title`, `alt`, `target`, `rel`, `data-*` and
   `aria-*` are unaffected.
+- **`class` is a risk if your app ships utility CSS** such as Tailwind: no script runs, but
+  `<sup class="fixed inset-0 z-50">` covers the page. For model or user text set
+  `htmlAttributes: false`, and allowed tags render without any attribute. `chatDefaults`
+  does. If you add a tag that needs one to the preset's list, such as `<a href>` or
+  `<details open>`, set `htmlAttributes: true` too.
 - **This applies to raw HTML only.** [Component tags](#component-tags) stay
   permissive: their attributes become framework *props* on `components[tag]`, so
   `<Tab id="x">` keeps `id` — the consumer's component decides whether it ever
@@ -2047,7 +2057,9 @@ By design, not yet, or only partially:
 - **Forward link references when streaming** — a `[ref]` used *before* its later
   `[ref]: url` definition can't resolve until the definition arrives; one-shot
   parsing handles it fully. While streaming, a block that has already closed is not
-  revised, so there the reference stays as literal text.
+  revised, so there the reference stays as literal text. A block that closes in the same
+  chunk as a half-received definition waits for the end of that line. A title on a line
+  of its own can still come too late.
 - **Definition lists** — out of scope for v1.
 - **KaTeX and Mermaid** — not included. You install them, and
   [`brookmd/enhance`](#math-diagrams-and-table-buttons--brookmdenhance) runs them.

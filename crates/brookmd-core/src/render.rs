@@ -24,6 +24,10 @@ use crate::url::{escape_attr, escape_html, sanitize_attrs};
 pub struct LinkRef {
     pub url: String,
     pub title: Option<String>,
+    /// The definition reaches into the last, unfinished line of the input, so its
+    /// next bytes may change it, or make it ordinary text (`[note]: This` turning
+    /// into `[note]: This is important.`).
+    pub provisional: bool,
 }
 
 /// Rendering context threaded through every block + inline call. Holds the
@@ -39,6 +43,9 @@ pub struct RenderOpts {
     /// committed first (first-definition-wins), then the tail.
     pub committed_refs: Rc<HashMap<String, LinkRef>>,
     pub tail_refs: HashMap<String, LinkRef>,
+    /// Set when a lookup answers with a [`LinkRef::provisional`] definition. Shared
+    /// by every clone of these options.
+    pub used_provisional_ref: Rc<Cell<bool>>,
     /// Set by the link/image renderer when recursing into link text. While
     /// true, the inline parser will not recognize nested `[...]` links
     /// (CommonMark disallows nested links).
@@ -161,6 +168,9 @@ pub struct RenderOpts {
     pub html_sanitize: bool,
     pub html_allowlist: Vec<Box<str>>,
     pub html_drop: Vec<Box<str>>,
+    /// Tags the sanitizer renders lose their attributes (see
+    /// `StreamParser::set_html_attributes`).
+    pub html_bare_tags: bool,
     /// Extend the safe raw-HTML sanitizer to BLOCK-level raw HTML (see
     /// `StreamParser::set_block_html`). Only takes effect when `html_sanitize` is
     /// also on, and only for CommonMark HTML block types 6 and 7 — types 1–5
@@ -177,7 +187,7 @@ pub struct RenderOpts {
     pub allow_schemes: Vec<Box<str>>,
 }
 
-/// The three configuration lists the raw-HTML sanitizer actually reads,
+/// The configuration the raw-HTML sanitizer actually reads,
 /// projected out of [`RenderOpts`] so the streaming block-HTML cache — which
 /// holds no `RenderOpts` — can drive the SAME decision path
 /// ([`crate::inline::sanitize_html_token`]) from borrowed parser state, with no
@@ -186,6 +196,7 @@ pub struct RenderOpts {
 pub(crate) struct HtmlPolicy<'a> {
     pub allowlist: &'a [Box<str>],
     pub drop: &'a [Box<str>],
+    pub bare_tags: bool,
     pub allow_schemes: &'a [Box<str>],
 }
 
@@ -195,6 +206,7 @@ impl RenderOpts {
         HtmlPolicy {
             allowlist: &self.html_allowlist,
             drop: &self.html_drop,
+            bare_tags: self.html_bare_tags,
             allow_schemes: &self.allow_schemes,
         }
     }
@@ -202,7 +214,11 @@ impl RenderOpts {
     pub fn lookup(&self, label: &str) -> Option<&LinkRef> {
         let key = normalize_label(label);
         // Committed (permanent) definitions win over tail ones — first-wins.
-        self.committed_refs.get(&key).or_else(|| self.tail_refs.get(&key))
+        let found = self.committed_refs.get(&key).or_else(|| self.tail_refs.get(&key))?;
+        if found.provisional {
+            self.used_provisional_ref.set(true);
+        }
+        Some(found)
     }
 
     /// Footnote number for `label`, looked up across both layers (committed

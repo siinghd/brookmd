@@ -174,6 +174,7 @@ for different flags.
 | `htmlAllowlist` | `string[]` | unset = off | Engages the safe raw-HTML sanitizer even when `[]` (= allow all but a dangerous set). A non-empty array renders only those tags. |
 | `dropHtmlTags` | `string[]` | unset = off | Tags removed entirely (inner text stays). Also engages the sanitizer. |
 | `blockHtml` | `boolean` | `false` | Extends the sanitizer to CommonMark HTML block types 6–7. Needs `htmlAllowlist`/`dropHtmlTags` to do anything. |
+| `htmlAttributes` | `boolean` | `true` | **New.** `false` renders the sanitizer's tags without attributes. Off in `chatDefaults`: a `class` from the model can cover the page in an app with utility CSS. |
 | `cjkFriendly` | `boolean` | `false` | **New.** `**`, `*` and `~~` work beside Chinese, Japanese and Korean text, and a bare URL ends at `。`. On in `chatDefaults`. |
 | `footnoteIdPrefix` | `string` | none | **New.** Goes into footnote ids (`fn-m1-1`), so that several documents can share a page. `[A-Za-z0-9_-]`, up to 64 characters. |
 | `allowSchemes` | `string[]` | `[]` | Un-blocklist for overridable-blocked schemes (currently only `file`). Bare names, no colon. |
@@ -182,7 +183,9 @@ for different flags.
 
 `chatDefaults` (**new**) is a frozen `ParserConfig`: `softBreaks`, `cjkFriendly`,
 `dirAuto`, `a11y`, `blockData`, `gfmMath`, `htmlAllowlist: ["br", "sub", "sup"]`,
-`blockHtml`. React Native ignores `cjkFriendly` and `footnoteIdPrefix`.
+`blockHtml`, `htmlAttributes: false`. If you add a tag that needs an attribute, set
+`htmlAttributes: true`. React Native ignores `cjkFriendly`, `footnoteIdPrefix` and
+`htmlAttributes`.
 
 `streamingHighlight` is a **renderer** option (React prop / `MountOptions`), not
 part of `ParserConfig`.

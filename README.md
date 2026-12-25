@@ -126,8 +126,8 @@ vendors its binaries in the npm tarball.
 **What each layer gets.** Everything in the Rust core — byte-exact
 CommonMark/GFM output, the streaming caches and O(new-bytes) guarantees, the
 sanitizers, and the `ParserConfig` features — is identical on **all**
-platforms above, with two exceptions: the native bindings do not expose
-`cjkFriendly` and `footnoteIdPrefix` yet. The client-layer optimizations live in the npm package's
+platforms above, with three exceptions: the native bindings do not expose
+`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes` yet. The client-layer optimizations live in the npm package's
 TS/renderer layer and are **web-path only**: streaming syntax highlighting,
 incremental DOM application, `hydrate()` instant reopen, and the
 `retainCommittedHtml` memory default (native bindings consume `allBlocks()`

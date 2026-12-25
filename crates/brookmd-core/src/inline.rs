@@ -1829,12 +1829,14 @@ pub(crate) fn sanitize_html_token<'a>(
     // entry point (drops `srcdoc`, `id`/`name`, `slot`, the `form*` family, …).
     // Component tags deliberately keep the permissive `sanitize_attrs` — their
     // attributes become framework props the consumer mediates, not DOM.
-    for (k, v) in sanitize_raw_html_attrs(token_str, policy.allow_schemes) {
-        out.push(' ');
-        out.push_str(&k);
-        out.push_str("=\"");
-        escape_attr(&v, out);
-        out.push('"');
+    if !policy.bare_tags {
+        for (k, v) in sanitize_raw_html_attrs(token_str, policy.allow_schemes) {
+            out.push(' ');
+            out.push_str(&k);
+            out.push_str("=\"");
+            escape_attr(&v, out);
+            out.push('"');
+        }
     }
     // Preserve an author's self-closing slash (harmless for void elements; keeps
     // non-void self-closes balanced).

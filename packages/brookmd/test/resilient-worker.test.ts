@@ -188,7 +188,7 @@ console.log("started");`,
     const out = await bundle(nodeEnv);
     mkdirSync(join(dir, sub), { recursive: true });
     const file = join(dir, sub, "worker-fallback.mjs");
-    writeFileSync(file, out.outputFiles[0].text);
+    writeFileSync(file, out.outputFiles![0]!.text);
     const proc = Bun.spawn(["node", file], { stdout: "pipe", stderr: "pipe" });
     const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(stderr).toBe("");

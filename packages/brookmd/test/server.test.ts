@@ -102,6 +102,16 @@ test.skipIf(!haveWasm)("htmlAllowlist renders listed inline tags, escapes the re
   expect(html).toContain("&lt;div&gt;");
 });
 
+test.skipIf(!haveWasm)("htmlAttributes: false strips the attributes of raw HTML only", () => {
+  const md = 'a<sup class="fixed" title="t">1</sup>[^n] <Cite id="7">c</Cite>\n\n[^n]: note\n';
+  const config = { htmlAllowlist: ["sup"], inlineComponentTags: ["Cite"], gfmFootnotes: true };
+  expect(server.renderToString(md, { config })).toContain('<sup class="fixed" title="t">1</sup>');
+  const html = server.renderToString(md, { config: { ...config, htmlAttributes: false } });
+  expect(html).toContain("a<sup>1</sup>");
+  expect(html).toContain('<sup class="footnote-ref">');
+  expect(html).toContain('<Cite id="7">');
+});
+
 test.skipIf(!haveWasm)("empty htmlAllowlist = allow all except dangerous", () => {
   const html = server.renderToString("text <b>x</b> <script>alert(1)</script>\n", {
     config: { htmlAllowlist: [] },

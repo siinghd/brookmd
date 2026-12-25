@@ -75,9 +75,13 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 - **`fallback`** on `<BrookMarkdown>`: shown until the first block arrives, on the server
   too. Give it `<BrookMarkdownStatic>` for server-rendered history.
 - **`chatDefaults`**: a frozen `ParserConfig` for LLM chat.
+- **`htmlAttributes`**: with `false`, the tags of `htmlAllowlist` render without
+  attributes. `chatDefaults` sets it, because `<sup class="fixed inset-0 z-50">` covers the
+  page in an app with utility CSS. The default is `true`, so a list you already use keeps
+  `class` and the other attributes; set `false` if it handles model or user text.
 - **`cjkFriendly`** (on in `chatDefaults`): `**注意：**请` is bold, and bare URLs end at
   CJK punctuation. **`footnoteIdPrefix`**: keeps footnote links of several documents on
-  one page apart. React Native ignores both for now.
+  one page apart. React Native ignores both, and `htmlAttributes`, for now.
 - **`brookmd/stream`**: `textDeltas` reads the text out of OpenAI, Anthropic, Gemini and AI
   SDK event streams, or any other with a function. `smoothStream` and `smoothText` show
   text at an even pace, and `useSmoothText` in `brookmd/stream/react` does it for React.
@@ -119,6 +123,9 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
   a line that was still growing, and a container cut inside a construct of several lines.
 - **`dirAuto` with `blockData`**: an open list has `dir="auto"` on its tags, as it does once
   closed. A right-to-left list streamed from the left.
+- **A half-received line no longer leaves a wrong link.** `[note]: This` looks like a link
+  definition until `is important.` arrives. A paragraph that closed in the same chunk kept
+  a link to `This`, or to half of a real URL. It now waits for the end of that line.
 - **An emoji split between two chunks** is no longer two replacement characters.
 - **React: a finished task stays ticked** when `components`, `urlTransform` or `decorators`
   is in use, and in `<BrookMarkdownStatic>`. `checked=""` was read as false. The same goes
@@ -140,6 +147,9 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 - **Time stays linear** for links with unclosed parentheses or titles, for unterminated
   strings and comments in highlighted code, and for `urlTransform` and `decorators` on open
   tables, lists and quotes.
+- **Long runs of openers that never close, and of bare URLs that are no links, render once
+  in linear time**: `[<!-- `, `<?`, `\(`, `$`, `www.a.b*`, `a_`. 4,000 characters of `[<!-- `
+  in small chunks took over 40 seconds.
 
 ## 0.30.2 — 2026-09-15
 

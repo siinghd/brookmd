@@ -91,6 +91,13 @@ use crate::url::{escape_attr, escape_html, sanitize_attrs};
 /// 256 KB stack; a link reference nested >100 containers deep is meaningless.
 const MAX_REF_DEPTH: usize = 100;
 
+/// Blocks that wait for an unfinished link reference definition are scanned and
+/// rendered again on every append until its line ends. That repeated work may add up
+/// to this many times the input (and to [`MIN_REF_WAIT_BYTES`] at least), so that a
+/// definition line that grows for ever stays linear.
+const MAX_REF_WAIT_FACTOR: usize = 16;
+const MIN_REF_WAIT_BYTES: usize = 64 * 1024;
+
 /// Max recursion depth for the [`ContainerBlockCache`] nested-parser fast path.
 /// Each level owns a real [`StreamParser`] (a heavier stack frame than the
 /// render recursion), so this is set well below [`MAX_REF_DEPTH`]: past it the
@@ -115,7 +122,7 @@ fn collect_refs(
         match &raw.kind {
             RawBlockKind::LinkRefDefinition => {
                 if let Some(((label, url, title), _)) = parse_link_ref_def(bytes, raw.range.start) {
-                    refs.entry(normalize_label(&label)).or_insert(LinkRef { url, title });
+                    refs.entry(normalize_label(&label)).or_insert(LinkRef { url, title, provisional: false });
                 }
             }
             RawBlockKind::Blockquote => {
@@ -351,6 +358,8 @@ pub struct StreamParser {
     html_sanitize: bool,
     html_allowlist: Vec<Box<str>>,
     html_drop: Vec<Box<str>>,
+    /// Render allowed tags without attributes (see [`Self::set_html_attributes`]).
+    html_bare_tags: bool,
     /// Extend the sanitizer to BLOCK-level raw HTML (see
     /// [`StreamParser::set_block_html`]). Only meaningful with `html_sanitize`
     /// on, and only for HTML block types 6/7. Off by default (block raw HTML
@@ -457,6 +466,9 @@ pub struct StreamParser {
     /// mutate between emits. This is the base the next patch's deltas splice
     /// against, and mirrors exactly the state a conforming consumer holds.
     last_wire_active: Vec<(u64, String, usize)>,
+    /// Bytes scanned and rendered again so far because blocks waited for an
+    /// unfinished link reference definition (see [`MAX_REF_WAIT_FACTOR`]).
+    ref_wait_bytes: usize,
 }
 
 #[derive(Default)]
@@ -1837,6 +1849,7 @@ impl StreamParser {
             html_sanitize: false,
             html_allowlist: Vec::new(),
             html_drop: Vec::new(),
+            html_bare_tags: false,
             block_html: false,
             allow_schemes: Vec::new(),
             fence_cache: None,
@@ -1862,6 +1875,7 @@ impl StreamParser {
             mod3_tail_cache: None,
             wire_delta: false,
             last_wire_active: Vec::new(),
+            ref_wait_bytes: 0,
         }
     }
 
@@ -2122,6 +2136,19 @@ impl StreamParser {
 
     pub fn with_html_sanitize(mut self, on: bool, allow: Vec<String>, drop: Vec<String>) -> Self {
         self.set_html_sanitize(on, allow, drop);
+        self
+    }
+
+    /// Whether tags the raw-HTML sanitizer renders keep their (sanitized)
+    /// attributes. On by default. Turn it off for untrusted text in an app with
+    /// utility CSS: `class` is a safe attribute as far as scripts go, but
+    /// `<sup class="fixed inset-0 z-50">` still covers the page.
+    pub fn set_html_attributes(&mut self, on: bool) {
+        self.html_bare_tags = !on;
+    }
+
+    pub fn with_html_attributes(mut self, on: bool) -> Self {
+        self.set_html_attributes(on);
         self
     }
 
@@ -2450,6 +2477,24 @@ impl StreamParser {
         let committed_refs = Rc::clone(&self.committed_refs);
         let mut tail_refs = HashMap::new();
         collect_refs(tail, mid_line, &mut tail_refs, ctx, self.gfm_alerts, 0);
+        // A definition that needs the unfinished last line is a guess: with the next
+        // bytes `[note]: This` can turn out to be a sentence. A block that uses one
+        // may be shown, but must not be committed, because a committed block cannot
+        // take the link back.
+        let last_line = tail.rfind('\n').map_or(0, |i| i + 1);
+        if !finalizing && !tail_refs.is_empty() && last_line < tail.len() {
+            let mut settled = HashMap::new();
+            collect_refs(&tail[..last_line], mid_line, &mut settled, ctx, self.gfm_alerts, 0);
+            for (label, r) in &mut tail_refs {
+                r.provisional = settled.get(label).map_or(true, |s| s.url != r.url || s.title != r.title);
+            }
+            // Out of budget: go on without the guesses. The references stay text, as
+            // they do whenever their definition arrives after the block has closed.
+            if self.ref_wait_bytes > MAX_REF_WAIT_FACTOR * self.buffer.len() + MIN_REF_WAIT_BYTES {
+                tail_refs = settled;
+            }
+        }
+        let used_provisional_ref = Rc::new(Cell::new(false));
 
         // Renderable blocks: skip link-ref defs (no output) and, when footnotes
         // are on, footnote definitions (collected into the section instead).
@@ -2484,6 +2529,7 @@ impl StreamParser {
             unsafe_html: self.unsafe_html,
             committed_refs,
             tail_refs,
+            used_provisional_ref: Rc::clone(&used_provisional_ref),
             in_link: false,
             // Base = false (one-shot CommonMark: incomplete link → literal).
             // Overridden to true PER-BLOCK below, only for the final block when it
@@ -2521,6 +2567,7 @@ impl StreamParser {
             html_sanitize: self.html_sanitize,
             html_allowlist: self.html_allowlist.clone(),
             html_drop: self.html_drop.clone(),
+            html_bare_tags: self.html_bare_tags,
             block_html: self.block_html,
             allow_schemes: self.allow_schemes.clone(),
         };
@@ -2539,6 +2586,8 @@ impl StreamParser {
         let last_idx = renderable.len().wrapping_sub(1);
 
         let mut produced: Vec<Block> = Vec::with_capacity(renderable.len());
+        // The first block that uses a provisional definition.
+        let mut first_waiting: Option<usize> = None;
         for (bi, raw) in renderable.iter().enumerate() {
             let mut kind = classify(
                 &raw.kind,
@@ -2603,6 +2652,9 @@ impl StreamParser {
                     }
                 }
                 None => {}
+            }
+            if used_provisional_ref.get() && first_waiting.is_none() {
+                first_waiting = Some(bi);
             }
             produced.push(Block {
                 id: 0,
@@ -2791,6 +2843,13 @@ impl StreamParser {
             n - 2
         } else {
             produced.len() - 1
+        };
+        let to_commit = match first_waiting {
+            Some(first) if first < to_commit => {
+                self.ref_wait_bytes += tail.len() - renderable[first].range.start;
+                first
+            }
+            _ => to_commit,
         };
 
         for block in &mut produced {
@@ -3033,7 +3092,9 @@ impl StreamParser {
         self.alnum_tail_cache = None;
         self.raw_tag_tail_cache = None;
         self.mod3_tail_cache = None;
-        if !finalizing && new_active.len() == 1 {
+        // (A block that waits for a definition is followed by that definition, so it is
+        // not the entire tail.)
+        if !finalizing && new_active.len() == 1 && first_waiting.is_none() {
             let raw = renderable[to_commit];
             let start = tail_start + raw.range.start;
             let gap_blank = self.buffer.as_bytes()[self.committed_offset..start]
@@ -3639,6 +3700,7 @@ impl StreamParser {
             let policy = HtmlPolicy {
                 allowlist: &self.html_allowlist,
                 drop: &self.html_drop,
+                bare_tags: self.html_bare_tags,
                 allow_schemes: &self.allow_schemes,
             };
             cache.tokens_upto = fold_block_html(
@@ -3721,6 +3783,7 @@ impl StreamParser {
             // refs of its own, so there are no tail refs to layer.
             committed_refs: Rc::clone(&self.committed_refs),
             tail_refs: HashMap::new(),
+            used_provisional_ref: Rc::default(),
             in_link: false,
             // This opts backs the streaming tail caches (paragraph / table /
             // container / list), which render the still-open, abuts-EOF active
@@ -3755,6 +3818,7 @@ impl StreamParser {
             html_sanitize: self.html_sanitize,
             html_allowlist: self.html_allowlist.clone(),
             html_drop: self.html_drop.clone(),
+            html_bare_tags: self.html_bare_tags,
             block_html: self.block_html,
             allow_schemes: self.allow_schemes.clone(),
         }
@@ -5163,6 +5227,7 @@ impl StreamParser {
         inner.html_sanitize = self.html_sanitize;
         inner.html_allowlist = self.html_allowlist.clone();
         inner.html_drop = self.html_drop.clone();
+        inner.html_bare_tags = self.html_bare_tags;
         inner.block_html = self.block_html;
         inner.allow_schemes = self.allow_schemes.clone();
         inner.committed_refs = Rc::new((*self.committed_refs).clone());

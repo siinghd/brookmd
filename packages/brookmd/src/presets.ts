@@ -12,6 +12,8 @@ import type { ParserConfig } from "./types-core";
  * - `gfmMath`: `$…$` and `$$…$$` markup, ready for a typesetter you supply.
  * - `htmlAllowlist` + `blockHtml`: `<br>`, `<sub>` and `<sup>` are real elements,
  *   in table cells and on a line of their own. Every other tag stays escaped.
+ * - `htmlAttributes: false`: those tags lose their attributes, because a `class`
+ *   from the model could place an element over your page.
  *
  * `<details>` is deliberately absent: a blank line ends an HTML block, so the
  * markdown people put inside it would render outside the collapsed element.
@@ -28,5 +30,6 @@ export const chatDefaults: Readonly<ParserConfig> = Object.freeze({
   blockData: true,
   gfmMath: true,
   htmlAllowlist: Object.freeze(["br", "sub", "sup"]) as string[],
+  htmlAttributes: false,
   blockHtml: true,
 });

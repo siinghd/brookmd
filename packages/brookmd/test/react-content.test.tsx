@@ -449,6 +449,20 @@ parserTest("chatDefaults renders <br>, and leaves every other tag inert", async 
   await m.unmount();
 });
 
+parserTest("chatDefaults: a tag cannot bring a class that covers the page", async () => {
+  const content = 'x<sup class="fixed inset-0 z-50" popover tabindex="0">1</sup>\n\n<sub class="fixed inset-0">\n2\n</sub>';
+  for (const streaming of [true, false]) {
+    const m = await mount(el({ content, streaming, config: chatDefaults }));
+    expect(m.host.querySelector("sup")!.attributes).toHaveLength(0);
+    expect(m.host.querySelector("sub")!.attributes).toHaveLength(0);
+    await m.unmount();
+  }
+  // Without the preset, an allowlist keeps the attributes it always kept.
+  const m = await mount(el({ content, streaming: false, config: { ...chatDefaults, htmlAttributes: true } }));
+  expect(m.host.querySelector("sup")!.className).toBe("fixed inset-0 z-50");
+  await m.unmount();
+});
+
 // --------------------------------------------------------------------------
 // no Worker (a consumer's jsdom test)
 // --------------------------------------------------------------------------

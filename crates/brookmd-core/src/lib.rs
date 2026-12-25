@@ -334,6 +334,13 @@ impl BrookParser {
         self.inner.set_html_sanitize(on, allow, drop);
     }
 
+    /// Whether tags the raw-HTML sanitizer renders keep their (sanitized)
+    /// attributes. On by default; off renders `<sup class="…">` as `<sup>`.
+    #[wasm_bindgen(js_name = setHtmlAttributes)]
+    pub fn set_html_attributes(&mut self, on: bool) {
+        self.inner.set_html_attributes(on);
+    }
+
     /// Extend the safe raw-HTML sanitizer to BLOCK-level raw HTML — a
     /// `<details><summary>…` block renders as real elements instead of escaping
     /// into a code block. Takes effect ONLY when the sanitizer is engaged

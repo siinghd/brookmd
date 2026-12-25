@@ -770,3 +770,47 @@ fn block_stream_prefix_no_real_exec() {
         check_block_prefix(md, &["div", "a", "b", "img", "mytag"]);
     }
 }
+
+// ----- `set_html_attributes(false)`: allowed tags without attributes -----
+
+/// Inline, in containers, and as an HTML block, at every two-way split.
+#[test]
+fn bare_tags_keep_no_attribute_anywhere() {
+    let overlay = "x<sup class=\"fixed inset-0 z-50\" popover tabindex=0 title='a'>1</sup> and <br class=\"p-96\"/>";
+    let cases = [
+        format!("{overlay}\n"),
+        format!("- {overlay}\n"),
+        format!("> {overlay}\n"),
+        format!("| h |\n|---|\n| {overlay} |\n"),
+        format!("[{overlay}](https://e.com)\n"),
+        "<sup class=\"fixed inset-0\">1\n</sup>\n".to_string(),
+        "> <sup class=\"fixed inset-0\">\n> 1\n> </sup>\n".to_string(),
+    ];
+    let parser = |attributes: bool| {
+        StreamParser::new()
+            .with_html_sanitize(true, vec!["br".into(), "sup".into()], vec![])
+            .with_block_html(true)
+            .with_html_attributes(attributes)
+    };
+    for md in &cases {
+        for at in 0..=md.len() {
+            let mut p = parser(false);
+            for part in [&md[..at], &md[at..]] {
+                p.append(part);
+                let html = collect(&p);
+                // A half-typed tag in a link label is text for a moment, hence the `<`.
+                assert!(!html.contains("<sup ") && !html.contains("<br c"), "{md:?} split at {at}: {html}");
+            }
+            p.finalize();
+            let html = collect(&p);
+            assert!(html.contains("<sup>"), "{md:?} split at {at}: {html}");
+            for gone in ["class", "popover", "tabindex", "title"] {
+                assert!(!html.contains(gone), "{gone} in {md:?} split at {at}: {html}");
+            }
+        }
+        let mut p = parser(true);
+        p.append(md);
+        p.finalize();
+        assert!(collect(&p).contains("class=\"fixed inset-0"), "attributes stay by default: {md:?}");
+    }
+}
