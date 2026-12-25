@@ -171,8 +171,8 @@ jobs:
             const m = re.exec(src);
             if (!m) { console.error("no CHANGELOG section for " + ver); process.exit(1); }
             const body = m[1].trim();
-            const bold = /\*\*(.+?)\*\*/.exec(body);
-            const headline = (bold ? bold[1] : body.split(".")[0]).replace(/\.$/, "").trim();
+            const bold = /\*\*([\s\S]+?)\*\*/.exec(body); // it can wrap onto a second line
+            const headline = (bold ? bold[1] : body.split(".")[0]).replace(/\s+/g, " ").replace(/\.$/, "").trim();
             fs.writeFileSync("/tmp/reltitle.txt", "brookmd " + ver + " — " + headline);
             process.stdout.write(body + "\n");
           NODE
