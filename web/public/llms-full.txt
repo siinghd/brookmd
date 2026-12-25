@@ -467,32 +467,32 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 <!-- sizes:start (scripts/size.mjs --write) -->
 | | gzip | brotli |
 |---|---|---|
-| `brookmd` | 25.7 kB | 23.1 kB |
-| `brookmd/client` | 7.8 kB | 7.0 kB |
+| `brookmd` | 25.7 kB | 23.0 kB |
+| `brookmd/client` | 7.7 kB | 7.0 kB |
 | `brookmd/react` | 25.3 kB | 22.6 kB |
 | `brookmd/stream` | 4.1 kB | 3.8 kB |
 | `brookmd/stream/react` | 1.4 kB | 1.3 kB |
 | `brookmd/server` | 4.1 kB | 3.7 kB |
-| `brookmd/server/react` | 11.4 kB | 10.1 kB |
-| `brookmd/dom` | 16.6 kB | 14.9 kB |
-| `brookmd/element` | 24.0 kB | 21.5 kB |
-| `brookmd/vue` | 23.3 kB | 20.9 kB |
-| `brookmd/svelte` | 22.8 kB | 20.4 kB |
-| `brookmd/solid` | 23.2 kB | 20.8 kB |
-| `brookmd/standalone` | 164.2 kB | 139.4 kB |
+| `brookmd/server/react` | 11.5 kB | 10.2 kB |
+| `brookmd/dom` | 16.9 kB | 15.1 kB |
+| `brookmd/element` | 24.3 kB | 21.7 kB |
+| `brookmd/vue` | 23.5 kB | 21.1 kB |
+| `brookmd/svelte` | 23.0 kB | 20.6 kB |
+| `brookmd/solid` | 23.4 kB | 21.0 kB |
+| `brookmd/standalone` | 165.0 kB | 140.2 kB |
 | `brookmd/in-process` | 5.4 kB | 4.9 kB |
 | `brookmd/highlight` | 4.9 kB | 4.2 kB |
 | `brookmd/languages` | 7.0 kB | 6.2 kB |
-| `brookmd/html-to-react` | 4.3 kB | 3.8 kB |
+| `brookmd/html-to-react` | 4.3 kB | 3.9 kB |
 | `brookmd/block-props` | 0.8 kB | 0.7 kB |
 | `brookmd/worker-core` | 1.1 kB | 0.9 kB |
-| `brookmd/enhance` | 5.4 kB | 4.9 kB |
+| `brookmd/enhance` | 5.5 kB | 4.9 kB |
 | `brookmd/enhance/react` | 1.7 kB | 1.5 kB |
-| `brookmd/styles.css` | 7.5 kB | 6.4 kB |
+| `brookmd/styles.css` | 7.8 kB | 6.7 kB |
 | worker file | 3.6 kB | 3.3 kB |
-| WASM parser | 100.4 kB | 84.7 kB |
+| WASM parser | 101.0 kB | 85.2 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
-| embedded copy, only if the worker file cannot start | 134.3 kB | 113.3 kB |
+| embedded copy, only if the worker file cannot start | 134.8 kB | 113.8 kB |
 <!-- sizes:end -->
 
 ## Framework bindings

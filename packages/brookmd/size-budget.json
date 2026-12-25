@@ -1,59 +1,59 @@
 {
   "brookmd": {
-    "gzip": 25712,
-    "brotli": 23051
+    "gzip": 25730,
+    "brotli": 23040
   },
   "brookmd/client": {
-    "gzip": 7809,
-    "brotli": 7050
+    "gzip": 7743,
+    "brotli": 6997
   },
   "brookmd/react": {
-    "gzip": 25263,
-    "brotli": 22591
+    "gzip": 25275,
+    "brotli": 22551
   },
   "brookmd/stream": {
-    "gzip": 4124,
-    "brotli": 3772
+    "gzip": 4104,
+    "brotli": 3759
   },
   "brookmd/stream/react": {
     "gzip": 1374,
     "brotli": 1276
   },
   "brookmd/server": {
-    "gzip": 4097,
-    "brotli": 3718
+    "gzip": 4132,
+    "brotli": 3749
   },
   "brookmd/server/react": {
-    "gzip": 11426,
-    "brotli": 10120
+    "gzip": 11523,
+    "brotli": 10202
   },
   "brookmd/dom": {
-    "gzip": 16555,
-    "brotli": 14886
+    "gzip": 16852,
+    "brotli": 15116
   },
   "brookmd/element": {
-    "gzip": 24039,
-    "brotli": 21534
+    "gzip": 24287,
+    "brotli": 21719
   },
   "brookmd/vue": {
-    "gzip": 23328,
-    "brotli": 20934
+    "gzip": 23543,
+    "brotli": 21124
   },
   "brookmd/svelte": {
-    "gzip": 22761,
-    "brotli": 20428
+    "gzip": 22961,
+    "brotli": 20643
   },
   "brookmd/solid": {
-    "gzip": 23198,
-    "brotli": 20815
+    "gzip": 23413,
+    "brotli": 21031
   },
   "brookmd/standalone": {
-    "gzip": 164214,
-    "brotli": 139431
+    "gzip": 164990,
+    "brotli": 140231
   },
   "brookmd/in-process": {
-    "gzip": 5421,
-    "brotli": 4949
+    "gzip": 5393,
+    "brotli": 4923
   },
   "brookmd/highlight": {
     "gzip": 4856,
@@ -64,8 +64,8 @@
     "brotli": 6157
   },
   "brookmd/html-to-react": {
-    "gzip": 4261,
-    "brotli": 3821
+    "gzip": 4334,
+    "brotli": 3892
   },
   "brookmd/block-props": {
     "gzip": 789,
@@ -76,31 +76,31 @@
     "brotli": 950
   },
   "brookmd/enhance": {
-    "gzip": 5416,
-    "brotli": 4875
+    "gzip": 5451,
+    "brotli": 4909
   },
   "brookmd/enhance/react": {
-    "gzip": 1713,
-    "brotli": 1543
+    "gzip": 1694,
+    "brotli": 1531
   },
   "brookmd/styles.css": {
-    "gzip": 7492,
-    "brotli": 6374
+    "gzip": 7841,
+    "brotli": 6705
   },
   "worker file": {
-    "gzip": 3590,
-    "brotli": 3257
+    "gzip": 3612,
+    "brotli": 3276
   },
   "WASM parser": {
-    "gzip": 100447,
-    "brotli": 84711
+    "gzip": 101019,
+    "brotli": 85224
   },
   "event-stream decoder, on demand": {
-    "gzip": 2748,
-    "brotli": 2516
+    "gzip": 2731,
+    "brotli": 2499
   },
   "embedded copy, only if the worker file cannot start": {
-    "gzip": 134309,
-    "brotli": 113296
+    "gzip": 134796,
+    "brotli": 113796
   }
 }
