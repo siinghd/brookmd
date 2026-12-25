@@ -216,6 +216,8 @@ test("self-owned client created with config from tri-state attributes", () => {
   el.setAttribute("gfm-alerts", "false"); // turn OFF a default-on flag
   el.setAttribute("gfm-math", "true");
   el.setAttribute("gfm-tagfilter", "true");
+  el.setAttribute("cjk-friendly", "");
+  el.setAttribute("footnote-id-prefix", "msg-1");
   el.setAttribute("component-tags", "Thinking, Callout");
   el.textContent = "x";
   document.body.appendChild(el);
@@ -229,7 +231,13 @@ test("self-owned client created with config from tri-state attributes", () => {
   expect(first!.config.gfmAlerts).toBe(false);
   expect(first!.config.gfmMath).toBe(true);
   expect(first!.config.gfmTagfilter).toBe(true);
+  expect(first!.config.cjkFriendly).toBe(true);
+  expect(first!.config.footnoteIdPrefix).toBe("msg-1");
   expect(first!.config.componentTags).toEqual(["Thinking", "Callout"]);
+  // Observed too, so a later change is not silently ignored.
+  const { observedAttributes } = el.constructor as unknown as { observedAttributes: string[] };
+  expect(observedAttributes).toContain("cjk-friendly");
+  expect(observedAttributes).toContain("footnote-id-prefix");
 
   el.remove();
 });

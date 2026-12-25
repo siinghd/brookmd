@@ -131,6 +131,37 @@ test.skipIf(!haveWasm)("config.softBreaks: a soft line break becomes <br> (off b
   expect(server.renderToString(md, { config: { softBreaks: true } })).toBe("<p>a<br>\nb</p>\n");
 });
 
+test.skipIf(!haveWasm)("config.cjkFriendly: emphasis and bare URLs next to CJK text (off by default)", () => {
+  const md = "**注意：**请看https://example.com/a。谢谢\n";
+  expect(server.renderToString(md)).toContain("**注意：**请看https://example.com/a。谢谢");
+  const on = server.renderToString(md, { config: { cjkFriendly: true } });
+  expect(on).toContain("<strong>注意：</strong>请看<a href=\"https://example.com/a\"");
+  expect(on).toContain("</a>。谢谢</p>");
+  expect(server.renderToString(md, { config: server.chatDefaults })).toContain("<strong>注意：</strong>");
+});
+
+test.skipIf(!haveWasm)("config.footnoteIdPrefix: two messages on one page share no footnote ids", () => {
+  const md = "a[^x] b[^y] c[^x]\n\n[^x]: X\n\n[^y]: Y\n";
+  const render = (footnoteIdPrefix?: string): string =>
+    server.renderToString(md, { config: { gfmFootnotes: true, footnoteIdPrefix } });
+  const ids = (html: string): string[] => [...html.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]!);
+  expect(ids(render())).toEqual(["fnref-1", "fnref-2", "fnref-1-2", "fn-1", "fn-2"]);
+  expect(render("")).toBe(render());
+
+  const [one, two] = [render("msg_1"), render("msg_2")];
+  expect(ids(one)).toEqual(["fnref-msg_1-1", "fnref-msg_1-2", "fnref-msg_1-1-2", "fn-msg_1-1", "fn-msg_1-2"]);
+  expect(ids(one).filter((id) => ids(two).includes(id))).toEqual([]);
+  // Every footnote link leads to an id in its own message.
+  for (const html of [one, two]) {
+    const targets = [...html.matchAll(/href="#([^"]*)"/g)].map((m) => m[1]!);
+    expect(targets).toHaveLength(6);
+    expect(targets.filter((t) => !ids(html).includes(t))).toEqual([]);
+  }
+
+  // Nothing but [A-Za-z0-9_-] reaches the attribute.
+  expect(render('"><img src=x onerror=alert(1)>')).toBe(render("imgsrcxonerroralert1"));
+});
+
 test.skipIf(!haveWasm)("config.allowSchemes: ['file'] un-blocks file: links; javascript: stays non-overridable", () => {
   const md = "[doc](file:///etc/hosts)\n";
   // Default policy neutralizes the href to "#"…

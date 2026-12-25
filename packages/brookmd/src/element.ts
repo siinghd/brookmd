@@ -40,10 +40,12 @@ const CONFIG_ATTRS = [
   // a change. `gfm-tagfilter` was in the map but not in this list.
   "gfm-tagfilter",
   "gfm-footnotes",
+  "footnote-id-prefix",
   "gfm-math",
   "dir-auto",
   "lenient-lists",
   "soft-breaks",
+  "cjk-friendly",
   "a11y",
   "unsafe-html",
   "block-html",
@@ -278,6 +280,7 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
       set("dir-auto", "dirAuto");
       set("lenient-lists", "lenientLists");
       set("soft-breaks", "softBreaks");
+      set("cjk-friendly", "cjkFriendly");
       set("a11y", "a11y");
       set("unsafe-html", "unsafeHtml");
       // Only meaningful once the safe raw-HTML sanitizer is engaged, i.e. with
@@ -287,6 +290,12 @@ export function defineBrookMarkdown(tag = "brook-markdown"): void {
       // Escape hatch for a host that wants the parser to keep the whole rendered
       // document in WASM; the streaming path drops it by default.
       set("retain-committed-html", "retainCommittedHtml");
+
+      const footnoteIdPrefix = this.getAttribute("footnote-id-prefix");
+      if (footnoteIdPrefix) {
+        cfg.footnoteIdPrefix = footnoteIdPrefix;
+        any = true;
+      }
 
       const tags = this.getAttribute("component-tags");
       if (tags !== null) {
