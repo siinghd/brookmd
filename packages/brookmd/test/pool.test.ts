@@ -524,6 +524,9 @@ test("a fatally-failed worker is terminated and reaped, so repeated failures nev
   for (let i = 0; i < 5; i++) {
     pool.acquire(() => {});
     const w = created[created.length - 1];
+    // It had started: workers that cannot start at all are held back instead (see
+    // the backoff tests), which would leave nothing here to reap.
+    w.fire({ type: "ready" });
     w.fire({ type: "error", streamId: -1, message: "dead", fatal: true });
     expect(w.terminated).toBe(true); // evicted
     expect(pool.workerCount).toBe(0); // reaped — not leaked
@@ -1031,4 +1034,157 @@ test("after recovery a setContent client keeps its diff baseline (unchanged setC
   c.setContent("# A\n\nbody");
   const appendsAfter = b.sent.filter((m) => m.type === "append").length;
   expect(appendsAfter).toBe(appendsBefore);
+});
+
+// ---------------------------------------------------------------------------
+// Workers that cannot START: a factory that throws, and the retry backoff.
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/** A pool whose workers fail to boot while `broken.now` is true, on a hand-driven clock. */
+function makeFlakyPool(cap = 4) {
+  const created: FakeWorker[] = [];
+  const state = { broken: true, now: 0 };
+  const pool = new BrookPool(
+    () => {
+      const w = new FakeWorker();
+      created.push(w);
+      if (state.broken) queueMicrotask(() => w.fireError({ message: "blocked" }));
+      return w;
+    },
+    cap,
+    { bootTimeoutMs: 0, now: () => state.now },
+  );
+  return { pool, created, state };
+}
+
+test("a factory that throws reports a fatal error instead of throwing out of append()", async () => {
+  let calls = 0;
+  const pool = new BrookPool(
+    () => {
+      calls++;
+      throw new Error("no workers here");
+    },
+    4,
+    { bootTimeoutMs: 0 },
+  );
+  const errors: Array<{ message: string; fatal?: boolean }> = [];
+  const c = new BrookClient({ pool, onError: (e) => errors.push(e) });
+  expect(() => c.append("hello")).not.toThrow();
+  const ready = c.whenReady();
+  await expect(ready).rejects.toThrow("no workers here");
+  await tick();
+  expect(errors).toEqual([{ message: "brookmd worker could not be created: no workers here", fatal: true }]);
+  expect(c.failed).not.toBeNull();
+  expect(calls).toBe(2); // the attempt and the client's one retry
+  expect(pool.handlerCount).toBe(0);
+});
+
+test("a worker that never starts is created twice across 200 appends, and reported once", async () => {
+  const { pool, created } = makeFlakyPool();
+  const errors: string[] = [];
+  const c = new BrookClient({ pool, onError: (e) => errors.push(e.message) });
+  for (let i = 0; i < 200; i++) {
+    c.append(`t${i} `);
+    await tick();
+  }
+  expect(created.length).toBe(2);
+  expect(errors).toEqual(["brookmd worker failed to load: blocked"]);
+  // Another stream meanwhile gets the stored error, and no worker.
+  await expect(new BrookClient({ pool, onError: () => {} }).whenReady()).rejects.toThrow("blocked");
+  expect(created.length).toBe(2);
+});
+
+test("after the wait the next append retries with the whole document, not just its chunk", async () => {
+  const { pool, created, state } = makeFlakyPool();
+  const c = new BrookClient({ pool, config: { gfmMath: true }, onError: () => {} });
+  c.append("# Head\n\n");
+  await tick();
+  expect(c.failed).not.toBeNull();
+  c.append("one ");
+  state.broken = false;
+  state.now = 999;
+  c.append("two ");
+  expect(created.length).toBe(2); // still waiting
+
+  state.now = 1000;
+  c.append("three");
+  expect(created.length).toBe(3);
+  const sent = created[2].sent.filter((m) => m.type === "append") as Array<{ chunk: string; config?: unknown }>;
+  expect(sent.map((m) => m.chunk)).toEqual(["# Head\n\none two three"]);
+  expect(sent[0].config).toEqual({ gfmMath: true });
+  expect(c.failed).toBeNull();
+  created[2].fire({ type: "ready" });
+  c.append(" four"); // back to plain appends on the same worker
+  expect(created.length).toBe(3);
+  expect((created[2].sent.at(-1) as { chunk: string }).chunk).toBe(" four");
+});
+
+test("finalize() after the wait retries too, and finalizes the whole document", async () => {
+  const { pool, created, state } = makeFlakyPool();
+  const c = new BrookClient({ pool, onError: () => {} });
+  c.append("doc");
+  await tick();
+  state.broken = false;
+  state.now = 5000;
+  c.finalize();
+  const sent = created[2].sent.filter((m) => m.type !== "reset");
+  expect(sent.map((m) => m.type)).toEqual(["append", "finalize"]);
+});
+
+test("the wait doubles up to 30 s, and one worker that starts clears it", async () => {
+  const { pool, created, state } = makeFlakyPool();
+  const waits: number[] = [];
+  const attempt = async () => {
+    const before = created.length;
+    pool.acquire(() => {});
+    await tick();
+    return created.length > before;
+  };
+  await attempt();
+  await attempt();
+  for (let i = 0; i < 7; i++) {
+    const from = state.now;
+    while (pool.waitingToRetry) state.now += 500;
+    waits.push(state.now - from);
+    expect(await attempt()).toBe(true);
+  }
+  expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+
+  while (pool.waitingToRetry) state.now += 500;
+  state.broken = false;
+  await attempt();
+  created.at(-1)!.fire({ type: "ready" });
+  created.at(-1)!.fireError({ message: "died later" }); // had started: not counted
+  state.broken = true;
+  expect(await attempt()).toBe(true);
+  expect(await attempt()).toBe(true); // two free rounds again
+  expect(await attempt()).toBe(false);
+});
+
+test("streams that start together and fail together each keep their own retry", async () => {
+  const { created, pool, state } = makeFlakyPool(4);
+  const clients = Array.from({ length: 4 }, () => new BrookClient({ pool, onError: () => {} }));
+  for (const c of clients) c.append("x");
+  expect(created.length).toBe(4);
+  state.broken = false; // a blip: only the first four fail
+  await tick();
+  expect(clients.every((c) => c.failed === null)).toBe(true);
+  expect(created.length).toBe(8);
+});
+
+test("warm() is always a real attempt, and a running worker is shared while others fail", async () => {
+  const { pool, created, state } = makeFlakyPool();
+  for (let i = 0; i < 2; i++) await pool.warm().catch(() => {});
+  expect(pool.waitingToRetry).toBe(true);
+  state.broken = false;
+  const warm = pool.warm();
+  expect(created.length).toBe(3);
+  // Not ready yet, so the pool still holds back from starting more.
+  const a = pool.acquire(() => {});
+  const b = pool.acquire(() => {});
+  expect(a.pw).toBe(b.pw);
+  expect(created.length).toBe(3);
+  created[2].fire({ type: "ready" });
+  await warm;
 });

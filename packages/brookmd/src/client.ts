@@ -231,7 +231,20 @@ interface PoolWorker {
    *  Opaque (a `number` in the browser, a `Timeout` in Node/bun, or a test
    *  fake's id) — cleared on ready, on failure, and on pool disposal. */
   bootTimer: unknown;
+  /** Which round of start attempts this worker belongs to (see
+   *  `BrookPool.failedRounds`), or null once its start no longer counts: it has
+   *  answered, or it was never started at all. */
+  bootRound: number | null;
 }
+
+/** Rounds of failed starts allowed back to back before the pool waits. Two: the
+ *  first, and the retry every client makes at once. */
+const FREE_BOOT_ROUNDS = 2;
+const MIN_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 30_000;
+
+/** Stands in for a worker that was never started, until its failure is reported. */
+const NO_WORKER: WorkerLike = { postMessage() {}, addEventListener() {}, terminate() {} };
 
 /**
  * A pool of Web Workers, each multiplexing many `BrookParser`s keyed by stream
@@ -260,6 +273,16 @@ export class BrookPool {
   // Timer machinery, injectable so the deadline is testable with fake timers.
   private startTimer: (fn: () => void, ms: number) => unknown;
   private cancelTimer: (handle: unknown) => void;
+  private now: () => number;
+
+  // Backoff for workers that cannot START. Without it a page whose worker is
+  // blocked creates one per streamed token. `failedRounds` counts consecutive
+  // rounds, not workers: several streams starting together and all failing is one
+  // failure, and each keeps its own immediate retry. Any worker that answers
+  // clears it, and one that dies after that is not counted.
+  private failedRounds = 0;
+  private retryAt = 0;
+  private lastBootError: Error | null = null;
 
   constructor(
     private factory: () => WorkerLike,
@@ -268,8 +291,11 @@ export class BrookPool {
       bootTimeoutMs?: number;
       setTimeout?: (fn: () => void, ms: number) => unknown;
       clearTimeout?: (handle: unknown) => void;
+      /** Clock for the retry backoff, in ms. Injectable for tests. */
+      now?: () => number;
     } = {},
   ) {
+    this.now = options.now ?? (() => Date.now());
     this.bootTimeoutMs = options.bootTimeoutMs ?? 20_000;
     this.startTimer = options.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
     this.cancelTimer =
@@ -328,7 +354,8 @@ export class BrookPool {
    * if one exists; the warm worker is the one the first stream attaches to (it
    * has spare capacity), so the work is not wasted. Resolves when that worker has
    * finished initializing WASM; rejects if init fails fatally. Browser-only (it
-   * constructs a `Worker`).
+   * constructs a `Worker`). An explicit call is always a real attempt, even while
+   * the pool is waiting after failed starts.
    */
   warm(): Promise<void> {
     const live = this.workers.filter((w) => !w.failed);
@@ -348,6 +375,24 @@ export class BrookPool {
     }
     this.workers = [];
     this.handlers.clear();
+    this.clearBackoff();
+  }
+
+  /** True while workers keep failing to start and the pool waits before trying
+   *  again. A new stream then fails with the last error instead of creating a
+   *  worker. The wait is 1 s, doubling to at most 30 s; the first use after it is
+   *  the next attempt. */
+  get waitingToRetry(): boolean {
+    return this.workers.length === 0 && this.backingOff();
+  }
+
+  private backingOff(): boolean {
+    return this.failedRounds >= FREE_BOOT_ROUNDS && this.now() < this.retryAt;
+  }
+
+  private clearBackoff(): void {
+    this.failedRounds = 0;
+    this.lastBootError = null;
   }
 
   get workerCount(): number {
@@ -367,23 +412,53 @@ export class BrookPool {
   // retained only to reject outstanding whenWorkerReady waiters.
   private pick(): PoolWorker {
     const live = this.workers.filter((w) => !w.failed);
-    if (this.workers.length < this.cap && live.every((w) => w.streamCount > 0)) {
+    const backingOff = this.backingOff();
+    if (live.length === 0) return backingOff ? this.refuse() : this.create();
+    // While starts fail, share the workers that do run instead of adding one.
+    if (!backingOff && this.workers.length < this.cap && live.every((w) => w.streamCount > 0)) {
       return this.create();
     }
-    if (live.length === 0) return this.create();
     return live.reduce((a, b) => (b.streamCount < a.streamCount ? b : a));
   }
 
-  private create(): PoolWorker {
-    const pw: PoolWorker = {
-      worker: this.factory(),
+  private slot(worker: WorkerLike, bootRound: number | null): PoolWorker {
+    return {
+      worker,
       ready: false,
       failed: null,
       streamCount: 0,
       streamIds: new Set(),
       readyWaiters: [],
       bootTimer: null,
+      bootRound,
     };
+  }
+
+  // Report `err` like any other failed worker, but later: the caller still has to
+  // register its stream, and append() must not throw.
+  private failSoon(pw: PoolWorker, err: Error): PoolWorker {
+    queueMicrotask(() => this.fail(pw, err));
+    return pw;
+  }
+
+  // The stand-in handed out while backing off. Never listed in `workers`, so it
+  // takes no slot and no later stream is attached to it.
+  private refuse(): PoolWorker {
+    return this.failSoon(this.slot(NO_WORKER, null), this.lastBootError!);
+  }
+
+  private create(): PoolWorker {
+    let worker: WorkerLike;
+    try {
+      worker = this.factory();
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      return this.failSoon(
+        this.slot(NO_WORKER, this.failedRounds),
+        new Error(`brookmd worker could not be created: ${reason}`),
+      );
+    }
+    const pw = this.slot(worker, this.failedRounds);
     // Detect a worker that dies BEFORE it can post anything back in-band: a
     // browser fires a DOM `error` on the Worker object when the script 404s (a
     // stale hashed URL after a redeploy) and a `messageerror` when a posted
@@ -444,6 +519,7 @@ export class BrookPool {
   private onMessage(pw: PoolWorker, msg: FromWorker): void {
     if (msg.type === "ready") {
       pw.ready = true;
+      this.answered(pw);
       this.clearBootTimer(pw);
       const waiters = pw.readyWaiters;
       pw.readyWaiters = [];
@@ -457,7 +533,15 @@ export class BrookPool {
       this.fail(pw, new Error(msg.message));
       return;
     }
+    this.answered(pw);
     this.dispatch(msg.streamId, msg);
+  }
+
+  // This worker started, so workers can start here.
+  private answered(pw: PoolWorker): void {
+    if (pw.bootRound === null) return;
+    pw.bootRound = null;
+    this.clearBackoff();
   }
 
   /**
@@ -478,6 +562,15 @@ export class BrookPool {
     if (pw.failed) return; // idempotent — first cause wins
     pw.failed = err;
     this.clearBootTimer(pw);
+    if (pw.bootRound !== null) {
+      this.lastBootError = err;
+      // The first of its round to fail decides; its siblings add nothing.
+      if (pw.bootRound === this.failedRounds) {
+        this.failedRounds++;
+        const waits = this.failedRounds - FREE_BOOT_ROUNDS;
+        this.retryAt = this.now() + Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS * 2 ** Math.max(0, waits));
+      }
+    }
     const waiters = pw.readyWaiters;
     pw.readyWaiters = [];
     for (const w of waiters) {
@@ -879,10 +972,37 @@ export class BrookClient {
     return this.config;
   }
 
+  /**
+   * This stream's worker never started, and that has been reported. The next one
+   * will have seen none of the document, so it must be given everything rather
+   * than the latest chunk alone, which would render an answer without its
+   * beginning. (A worker that DID start and then died is not included: its
+   * document may be what killed it, so feeding it back per token would not end.)
+   */
+  private get stranded(): boolean {
+    return this.recovery && this.attached && this.failedError !== null && this.pw?.failed != null && !this.pw.ready;
+  }
+
+  /** Try again on a new worker, keeping the view on screen. While the pool waits
+   *  before its next attempt this does nothing: the document is still collected. */
+  private retryStranded(): void {
+    if (this.pool.waitingToRetry) return;
+    this.failedError = null;
+    // This is the attempt; if it fails too, report it rather than repeat it.
+    this.recoveryAttempted = true;
+    this.recover();
+  }
+
   append(chunk: string) {
     // First content-bearing op on a hydrated thread: rebuild the parser state
     // that could not be serialized, in the background, before this chunk.
     if (this.hydrationPending) this.beginResume();
+    if (this.stranded) {
+      this.recoveryBuffer += chunk;
+      this.appendedAny = true;
+      this.retryStranded();
+      return;
+    }
     const pw = this.ensureAcquired();
     this.settleRebind();
     if (this.firstAppendMs === 0) this.firstAppendMs = performance.now();
@@ -911,6 +1031,11 @@ export class BrookClient {
       // Otherwise resume first, so the finalize below lands on a parser that has
       // been given the history (queued ahead of it by postMessage's FIFO order).
       this.beginResume();
+    }
+    if (this.stranded) {
+      this.contentDone = true;
+      this.retryStranded();
+      return;
     }
     const pw = this.ensureAcquired();
     this.settleRebind();
