@@ -1,3 +1,4 @@
+import type * as React from "react";
 import type { BrookMarkdownElement } from "./element";
 
 // Types only. Kept out of `brookmd/element` so that importing the element never
@@ -46,7 +47,7 @@ type ElementProperties = Partial<
 declare module "react" {
   namespace JSX {
     interface IntrinsicElements {
-      "brook-markdown": DetailedHTMLProps<HTMLAttributes<BrookMarkdownElement>, BrookMarkdownElement> &
+      "brook-markdown": React.DetailedHTMLProps<React.HTMLAttributes<BrookMarkdownElement>, BrookMarkdownElement> &
         BrookMarkdownAttributes &
         // React 18 writes `className` on a custom element literally; `class` works in both.
         ElementProperties & { class?: string };
