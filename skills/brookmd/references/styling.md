@@ -74,7 +74,7 @@ Core-emitted markup you can also target: `code.language-X[data-lang="X"]`,
 `section.footnotes[role="doc-endnotes"]` with `sup.footnote-ref`, and
 `a[data-brook-pending]` for a streaming link whose URL has not arrived yet.
 
-What `brookmd/enhance` draws (new after 0.30.2) has `brook-enhanced`, plus
+What `brookmd/enhance` draws (since 0.31.0) has `brook-enhanced`, plus
 `brook-math-output`, `brook-math-output-display`, `brook-mermaid-output`,
 `brook-mermaid-error` or `brook-table-toolbar`.
 

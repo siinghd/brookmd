@@ -7,7 +7,7 @@ render busts the per-block memo and re-renders the whole document per patch.
 Typechecked files: [../assets/examples/](../assets/examples/tsconfig.json). Whole apps:
 [examples/](https://github.com/siinghd/brookmd/tree/main/examples) in the repository.
 
-**New** marks what needs a release after 0.30.2.
+**Since 0.31.0** marks what needs that release or later.
 
 ---
 
@@ -68,7 +68,7 @@ Full file: [ai-sdk-chat.tsx](../assets/examples/ai-sdk-chat.tsx).
 
 ## An LLM event stream without an SDK
 
-**New.** Pass the `Response` and brookmd decodes it, if its type is `text/event-stream`:
+**Since 0.31.0.** Pass the `Response` and brookmd decodes it, if its type is `text/event-stream`:
 
 ```tsx
 const [answer, setAnswer] = useState<Response | null>(null);
@@ -100,7 +100,7 @@ textDeltas(response, { format: ({ json }) => (json as { chunk?: string })?.chunk
 
 ## Show text at an even pace
 
-**New.** Tokens arrive in bursts. In React:
+**Since 0.31.0.** Tokens arrive in bursts. In React:
 
 ```tsx
 import { useSmoothText } from "brookmd/stream/react";
@@ -116,7 +116,7 @@ Elsewhere, `smoothText((text, done) => client.setContent(text, { done }))` and c
 
 ## Saved messages in the server's HTML
 
-**New.** `fallback` shows until the first block arrives, on the server too:
+**Since 0.31.0.** `fallback` shows until the first block arrives, on the server too:
 
 ```tsx
 <BrookMarkdown
@@ -138,7 +138,7 @@ In Next.js render `<BrookMarkdownStatic>` in the Server Component, after
 ## KaTeX
 
 With `gfmMath: true` (on in `chatDefaults`) brookmd marks math up and leaves the drawing to
-KaTeX. `brookmd/enhance` (**new**) typesets each formula once its block has closed, on
+KaTeX. `brookmd/enhance` (**since 0.31.0**) typesets each formula once its block has closed, on
 whatever renderer produced it:
 
 ```tsx
@@ -179,7 +179,7 @@ const MathBlock = memo((props: BlockComponentProps) => {
 
 ## Mermaid
 
-**New.** Same wrapper. Mermaid 10 or later is loaded when the first diagram closes:
+**Since 0.31.0.** Same wrapper. Mermaid 10 or later is loaded when the first diagram closes:
 
 ```tsx
 import { mermaidEnhancer } from "brookmd/enhance";
@@ -283,7 +283,7 @@ language, or code longer than 50 000 characters, renders as plain escaped text.
 
 ## Copy and download buttons on tables
 
-**New.** `tableToolbar()` adds them to every top-level table, as CSV and Markdown:
+**Since 0.31.0.** `tableToolbar()` adds them to every top-level table, as CSV and Markdown:
 
 ```tsx
 import { tableToolbar } from "brookmd/enhance";
@@ -365,7 +365,7 @@ is what you want for screen readers.
 
 ## Limit where images load from
 
-**New.** See [security.md](security.md#1-url-policy) for what it does not cover:
+**Since 0.31.0.** See [security.md](security.md#1-url-policy) for what it does not cover:
 
 ```tsx
 const urlTransform = createUrlPolicy({ images: ["https://cdn.example.com"] });

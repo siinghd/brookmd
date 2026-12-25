@@ -51,7 +51,7 @@ stream must be created in client code (a `Response`/`ReadableStream` is not
 serializable across the RSC boundary).
 
 **No build step:** `brookmd/standalone` is one file that registers `<brook-markdown>`.
-It, and everything below marked **new**, needs a release after 0.30.2.
+It, and everything below marked **since 0.31.0**, needs that release or later.
 
 ## Basic usage
 
@@ -89,7 +89,7 @@ for you. Check `response.ok` first: any other error body is rendered as the answ
 
 ## Chat UI defaults
 
-The library's defaults are strict CommonMark. `chatDefaults` (**new**) is a frozen
+The library's defaults are strict CommonMark. `chatDefaults` (**since 0.31.0**) is a frozen
 `ParserConfig` for model output: `softBreaks`, `cjkFriendly`, `dirAuto`, `a11y`,
 `blockData`, `gfmMath`, and the raw tags `br`, `sub` and `sup` without attributes. Extend it with a spread at
 module scope. In a Server Component import it from `brookmd/server`.
@@ -110,17 +110,17 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
-| `content` or children | `string \| null` | — | **New.** The whole text so far. |
-| `streaming` | `boolean` | open | **New.** `false` finalizes `content`. |
+| `content` or children | `string \| null` | — | **Since 0.31.0.** The whole text so far. |
+| `streaming` | `boolean` | open | **Since 0.31.0.** `false` finalizes `content`. |
 | `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response \| null` | — | One of `client`, `stream`, `content` is required; the first given wins. |
 | `client` | `BrookClient` | — | A client you own. |
 | `config` (alias `streamConfig`) | `ParserConfig` | — | For `content` and `stream`; read once at mount. |
-| `fallback` | `ReactNode` | — | **New.** Shown until the first block, on the server too. |
+| `fallback` | `ReactNode` | — | **Since 0.31.0.** Shown until the first block, on the server too. |
 | `onError` (alias `onStreamError`) | `(err) => void` | `console.error` | Pipe errors; worker fatals carry `err.fatal`. |
 | `components` | `Components` | — | Overrides. **Two prop contracts** — see below. |
 | `sanitize` | `(html: string) => string` | — | Runs before every injection **including the open tail**. |
 | `decorators` | `Decorator[]` | — | Inline TEXT-node matcher. Output is **trusted**. |
-| `urlTransform` | `UrlTransform` | — | Rewrites every URL; output is re-sanitized. `createUrlPolicy()` (**new**) makes one that limits image and link origins. |
+| `urlTransform` | `UrlTransform` | — | Rewrites every URL; output is re-sanitized. `createUrlPolicy()` (**since 0.31.0**) makes one that limits image and link origins. |
 | `onLinkClick` | `(event, { href, text, element }) => void` | — | *Since 0.30.0.* One delegated listener on the root; `preventDefault()` cancels. |
 | `virtualize` | `boolean` | `false` | `content-visibility: auto` on **closed** blocks. |
 | `stickToBottom` | `boolean` | `false` | Emits a snap sentinel; you add `scroll-snap-type: y proximity`. |
@@ -143,8 +143,8 @@ useEffect(() => { getDefaultPool().warm(); }, []);
 | `lenientLists` | `false` | | `allowSchemes` | `[]` |
 | `softBreaks` | `false` | | `blockData` | `false` |
 | `a11y` | `false` | | `retainCommittedHtml` | `false` (worker path) |
-| `cjkFriendly` (**new**) | `false` | | `footnoteIdPrefix` (**new**) | none |
-| | | | `htmlAttributes` (**new**) | **`true`** |
+| `cjkFriendly` (**since 0.31.0**) | `false` | | `footnoteIdPrefix` (**since 0.31.0**) | none |
+| | | | `htmlAttributes` (**since 0.31.0**) | **`true`** |
 
 Config is applied once when the stream's parser is created and is **immutable**
 for that stream's lifetime — `reset()` keeps it; use a new client for different

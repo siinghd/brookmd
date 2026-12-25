@@ -6,7 +6,7 @@ Symptom → cause → fix.
 
 ## The container is empty: `<div class="brook-md">` with nothing in it and no console output
 
-**Cause.** The parser could not start. After 0.30.2, a worker file that is missing or on
+**Cause.** The parser could not start. Since 0.31.0, a worker file that is missing or on
 another origin is replaced by a copy embedded in the package, and only a failure of both
 leaves the page blank: usually a Content-Security-Policy (see below), or a tab from before a
 deploy whose files are all gone. On 0.30.2 and older, any 404 of the worker does it.
@@ -174,7 +174,7 @@ returns the text of one event.
 ## Prices show as math, or math shows as text
 
 **Cause.** `gfmMath` is on (`chatDefaults` turns it on). Prices such as `$5 and $6` are
-recognised, better after 0.30.2, but telling a price from a formula is a guess.
+recognised, better since 0.31.0, but telling a price from a formula is a guess.
 
 **Fix.** Escape a literal dollar as `\$`, or use `\(…\)` for math. Turn it off with
 `{ ...chatDefaults, gfmMath: false }`.

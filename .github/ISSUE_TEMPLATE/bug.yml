@@ -28,7 +28,7 @@ body:
     id: version
     attributes:
       label: Package and version
-      placeholder: brookmd 0.30.2
+      placeholder: brookmd 0.31.0
     validations:
       required: true
   - type: dropdown

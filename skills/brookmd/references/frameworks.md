@@ -1,7 +1,7 @@
 # brookmd — framework bindings & bundler setup
 
 One Rust→WASM core, one framework-neutral DOM renderer, thin bindings on top.
-Entries labelled **since 0.30.0** are new in that release. **New** marks what needs a release after 0.30.2.
+Entries labelled **since 0.30.0** or **since 0.31.0** are new in that release.
 
 ---
 
@@ -102,8 +102,8 @@ default-on flag.
 |---|---|
 | Content | `markdown`, `src` |
 | Lists | `component-tags`, `allow-schemes` |
-| Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html`, `cjk-friendly` (**new**) |
-| Text | `footnote-id-prefix` (**new**) |
+| Parser flags | `gfm-autolinks`, `gfm-alerts`, `gfm-tagfilter`, `gfm-footnotes`, `gfm-math`, `dir-auto`, `lenient-lists`, `soft-breaks`, `a11y`, `unsafe-html`, `block-html`, `retain-committed-html`, `cjk-friendly` (**since 0.31.0**) |
+| Text | `footnote-id-prefix` (**since 0.31.0**) |
 | Renderer flags | `stick-to-bottom`, `virtualize` (both **since 0.30.0**), `highlight-code`, `streaming-highlight` (also `wavefront` / `eager`), `batch`, `morph-open-blocks` |
 
 There is no attribute for `inline-component-tags`, `html-allowlist`,
@@ -118,7 +118,7 @@ A self-owned element (`src` / `markdown` / inline text / `append()`) destroys it
 client on disconnect; a caller-supplied `client` is left alone. `src` reads plain markdown,
 not an LLM event stream: for that, `el.client.pipeFrom(response)`.
 
-In React TSX, `import type {} from "brookmd/element/jsx"` (**new**) types the element.
+In React TSX, `import type {} from "brookmd/element/jsx"` (**since 0.31.0**) types the element.
 
 Angular consumes the same element — add `CUSTOM_ELEMENTS_SCHEMA` and call
 `defineBrookMarkdown()` once at bootstrap.
@@ -229,7 +229,7 @@ pool is acquired lazily on the first worker-bound operation. Every entrypoint
 cold-imports on a server with `window`/`document`/`navigator`/`Worker` deleted,
 and the controlled-string helpers never feed the parser on the server. `BrookMarkdown`
 does not hydrate `BrookMarkdownStatic`'s markup. To show saved messages in the server's
-HTML, pass the static one as `<BrookMarkdown fallback={…}>` (**new**).
+HTML, pass the static one as `<BrookMarkdown fallback={…}>` (**since 0.31.0**).
 
 Example: [server-render.ts](../assets/examples/server-render.ts).
 
@@ -286,9 +286,8 @@ Vite and Node ESM/RSC are.
 
 ### Plain ESM / CDN, no bundler
 
-`brookmd/standalone` (**new**) is one file with the worker and the WASM inside. Loading it
-registers `<brook-markdown>`. These URLs work once a release after 0.30.2 is on npm; pin
-the version in production:
+`brookmd/standalone` (**since 0.31.0**) is one file with the worker and the WASM inside. Loading it
+registers `<brook-markdown>`. Pin the version in production:
 
 ```html
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/brookmd/dist/styles.css">

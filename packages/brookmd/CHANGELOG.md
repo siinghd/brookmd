@@ -4,7 +4,7 @@ Notable changes to brookmd (formerly `flux-md`). Format based on
 [Keep a Changelog](https://keepachangelog.com/); this project aims to follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.31.0 — 2026-12-25
 
 **String and stream input for chat, a URL policy, math and diagrams, and a worker that
 starts from any origin.** Needs the matching `brookmd-core` changes. The wire contract is

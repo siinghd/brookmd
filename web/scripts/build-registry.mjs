@@ -5,7 +5,7 @@
  * `node web/scripts/build-registry.mjs`.
  *
  * It is reachable only after the site is deployed, and the component needs a brookmd
- * release that has `content` and `chatDefaults` (after 0.30.2). Release first.
+ * release that has `content` and `chatDefaults` (0.31.0 or later).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

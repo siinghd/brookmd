@@ -76,8 +76,7 @@ no colours. See [Styling](#styling).
 ### Plain HTML, no build step
 
 `brookmd/standalone` is one file with the parser inside. Loading it registers
-`<brook-markdown>`. It is new in the release after 0.30.2, so these URLs work once
-that release is on npm:
+`<brook-markdown>` *(since 0.31.0)*:
 
 ```html
 <!doctype html>
