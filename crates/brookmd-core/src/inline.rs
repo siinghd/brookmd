@@ -2356,8 +2356,10 @@ fn try_footnote_ref(bytes: &[u8], start: usize, opts: &RenderOpts, out: &mut Str
     let num = opts.footnote_num(label)?;
     let n = num.to_string();
     out.push_str("<sup class=\"footnote-ref\"><a href=\"#fn-");
+    out.push_str(&opts.footnote_id_prefix);
     out.push_str(&n);
     out.push_str("\" id=\"fnref-");
+    out.push_str(&opts.footnote_id_prefix);
     // Placeholder mode (streaming caches): emit an occurrence-INDEPENDENT
     // sentinel token for the `fnref-…` suffix instead of computing it now (and
     // do NOT advance the per-label occurrence counter). A later

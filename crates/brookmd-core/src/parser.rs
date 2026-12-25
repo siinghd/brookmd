@@ -12,7 +12,7 @@ use crate::render::{
     is_footnote_def_block, item_body, item_directly_loose, last_footnote_def_opener,
     fence_indent, fold_block_html, html_block_sanitizes, normalize_label, parse_alignments,
     push_code_fence_open, push_html_closers, push_table_cell,
-    push_lazy_line, push_table_cell_open, push_tagfiltered, render_block, render_footnote_section,
+    push_lazy_line, push_table_cell_open, push_tagfiltered, footnote_id_prefix, render_block, render_footnote_section,
     render_item_body, resolve_footnote_ids, resolve_footnote_ids_overlay, split_cols,
     split_table_cells,
     trim_trailing_newlines, Enrichment, HtmlPolicy, LinkRef, RenderOpts,
@@ -322,6 +322,8 @@ pub struct StreamParser {
     /// Render a soft line break as `<br>` (the "GitHub comment" convention). Off by
     /// default (strict CommonMark: a soft break is whitespace).
     soft_breaks: bool,
+    /// See [`Self::with_footnote_id_prefix`]. Already sanitized.
+    footnote_id_prefix: Rc<str>,
     a11y: bool,
     /// Opt-in structured `kind.data` channel for Table blocks (`setBlockData`).
     /// Off by default — when off, Table serializes as `{"type":"Table"}` (no
@@ -1824,6 +1826,7 @@ impl StreamParser {
             dir_auto: false,
             lenient_lists: false,
             soft_breaks: false,
+            footnote_id_prefix: Rc::from(""),
             a11y: false,
             block_data: false,
             component_tags: Vec::new(),
@@ -1977,6 +1980,22 @@ impl StreamParser {
 
     pub fn set_soft_breaks(&mut self, on: bool) {
         self.soft_breaks = on;
+    }
+
+    /// Put `prefix` in every footnote id and link (`fn-<prefix>-1`,
+    /// `fnref-<prefix>-1`), so that documents on one page do not link into each
+    /// other. Give each document its own, such as a message id. Empty (the default)
+    /// keeps the plain `fn-1` / `fnref-1`.
+    ///
+    /// Only `[A-Za-z0-9_-]` is kept, up to 64 characters, and a `-` is added unless
+    /// the prefix ends in one. Set it before the first append.
+    pub fn with_footnote_id_prefix(mut self, prefix: &str) -> Self {
+        self.set_footnote_id_prefix(prefix);
+        self
+    }
+
+    pub fn set_footnote_id_prefix(&mut self, prefix: &str) {
+        self.footnote_id_prefix = footnote_id_prefix(prefix);
     }
 
     /// Opt-in accessibility markup that deviates from strict GFM byte-output:
@@ -2454,6 +2473,7 @@ impl StreamParser {
             dir_auto: self.dir_auto,
             lenient_lists: self.lenient_lists,
             soft_breaks: self.soft_breaks,
+            footnote_id_prefix: Rc::clone(&self.footnote_id_prefix),
             a11y: self.a11y,
             block_data: self.block_data,
             gfm_footnotes,
@@ -2918,7 +2938,7 @@ impl StreamParser {
             for (k, v) in fn_tail.iter() {
                 fn_nums.insert(k.clone(), *v);
             }
-            let section = render_footnote_section(&fn_nums, &fn_defs, &total_occ, opts.dir());
+            let section = render_footnote_section(&fn_nums, &fn_defs, &total_occ, &opts);
             if !section.is_empty() {
                 let id = self.next_id;
                 self.next_id += 1;
@@ -3687,6 +3707,7 @@ impl StreamParser {
             dir_auto: self.dir_auto,
             lenient_lists: self.lenient_lists,
             soft_breaks: self.soft_breaks,
+            footnote_id_prefix: Rc::clone(&self.footnote_id_prefix),
             a11y: self.a11y,
             block_data: self.block_data,
             gfm_footnotes: self.gfm_footnotes,

@@ -240,6 +240,15 @@ impl BrookParser {
         self.inner.set_soft_breaks(on);
     }
 
+    /// Put `prefix` in every footnote id and link (`fn-<prefix>-1`,
+    /// `fnref-<prefix>-1`), so that documents on one page do not link into each
+    /// other. Empty (the default) keeps the plain ids. Only `[A-Za-z0-9_-]` is
+    /// kept, up to 64 characters, and a `-` is added unless it ends in one.
+    #[wasm_bindgen(js_name = setFootnoteIdPrefix)]
+    pub fn set_footnote_id_prefix(&mut self, prefix: &str) {
+        self.inner.set_footnote_id_prefix(prefix);
+    }
+
     /// Opt-in accessibility markup that deviates from strict GFM byte-output:
     /// `<label>`-wrap a task-list checkbox with its text, and add `scope="col"`
     /// to table header cells. Off by default (conformance output unchanged).

@@ -156,3 +156,77 @@ fn adjacent_definitions_without_blank_lines() {
     assert_eq!(out.matches("class=\"footnote-ref\"").count(), 2, "exactly 2 refs: {out}");
     assert_eq!(render_streamed(md), out, "streaming diverged");
 }
+
+/// Every place a footnote id or link can come from: paragraph, heading, list item,
+/// table cell, quote, the section, a definition that refers to another note.
+const EVERYWHERE: &str = "# H[^a]\n\nText [^a] and [^b], *again [^a]*.\n\n- item [^b]\n- two [^c]\n\n\
+    | h [^a] | k |\n|---|---|\n| c [^c] | [^b] |\n\n> quote [^d]\n\n\
+    [^a]: see [^b]\n\n[^b]: B\n\n[^c]: C\n\n[^d]: D\n";
+
+fn render_prefixed(md: &str, prefix: &str, chunk: usize) -> String {
+    let mut p = StreamParser::new().with_gfm_footnotes(true).with_footnote_id_prefix(prefix);
+    let chars: Vec<char> = md.chars().collect();
+    for c in chars.chunks(chunk) {
+        p.append(&c.iter().collect::<String>());
+    }
+    p.finalize();
+    collect(&p)
+}
+
+/// The values of every `id` in `html`, and the targets of every `href="#…"`.
+fn ids_and_targets(html: &str) -> (Vec<&str>, Vec<&str>) {
+    let values = |start: &str| -> Vec<&str> {
+        html.split(start).skip(1).map(|rest| rest.split('"').next().unwrap()).collect()
+    };
+    (values(" id=\""), values(" href=\"#"))
+}
+
+#[test]
+fn id_prefix_goes_into_every_id_and_link_and_nowhere_else() {
+    let want = render(EVERYWHERE).replace("fn-", "fn-m1-").replace("fnref-", "fnref-m1-");
+    assert!(want.contains("id=\"fnref-m1-1-3\"") && want.contains("href=\"#fn-m1-4\""), "{want}");
+    for chunk in [1, 2, 7, usize::MAX] {
+        assert_eq!(render_prefixed(EVERYWHERE, "m1-", chunk), want, "chunk {chunk}");
+        assert_eq!(render_prefixed(EVERYWHERE, "m1", chunk), want, "a missing `-` is added");
+        assert_eq!(render_prefixed(EVERYWHERE, "", chunk), render(EVERYWHERE), "chunk {chunk}");
+    }
+}
+
+#[test]
+fn documents_with_different_prefixes_share_no_ids() {
+    // `m1`/`m11` and `1`/`11` would meet at `m111` without a separator.
+    let many: String = (1..=12).map(|i| format!("[^n{i}] ")).collect();
+    let docs = ["m1-", "m2-", "m11", "1", "11", ""].map(|p| render_prefixed(&many, p, 3));
+    let mut seen = std::collections::HashSet::new();
+    for html in &docs {
+        let (ids, targets) = ids_and_targets(html);
+        assert_eq!(ids.len(), 24, "{html}");
+        for id in &ids {
+            assert!(seen.insert(id.to_string()), "id {id} is used twice");
+        }
+        for target in targets {
+            assert!(ids.contains(&target), "#{target} leads nowhere in its own document");
+        }
+    }
+}
+
+#[test]
+fn hostile_id_prefixes_cannot_leave_the_attribute() {
+    for (raw, kept) in [
+        ("\"><script>alert(1)</script>", "scriptalert1script-"),
+        ("' onclick='x", "onclickx-"),
+        ("a b\tc\nd", "abcd-"),
+        ("&quot;&#34;", "quot34-"),
+        ("\u{0}F\u{1}9\u{1}a\u{0}", "F9a-"),
+        ("m\u{441}\u{1F600}\u{202E}/..?#%22:", "m22-"),
+        ("\"<>&", ""),
+        ("--", "--"),
+    ] {
+        let want = render(EVERYWHERE)
+            .replace("fn-", &format!("fn-{kept}"))
+            .replace("fnref-", &format!("fnref-{kept}"));
+        assert_eq!(render_prefixed(EVERYWHERE, raw, 5), want, "prefix {raw:?}");
+    }
+    let long = render_prefixed("x[^1]", &"ab".repeat(5_000), 1);
+    assert!(long.contains(&format!("href=\"#fn-{}-1\"", "ab".repeat(32))), "{long}");
+}

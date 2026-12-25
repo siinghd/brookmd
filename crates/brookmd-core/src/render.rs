@@ -117,6 +117,10 @@ pub struct RenderOpts {
     /// empty unless `gfm_footnotes` is on.
     pub footnotes: Rc<HashMap<String, usize>>,
     pub tail_footnotes: Rc<HashMap<String, usize>>,
+    /// Goes between `fn-`/`fnref-` and the number in every footnote id and link, so
+    /// that several documents can share a page. Empty by default. Written into the
+    /// HTML unescaped: only ever set it to the result of [`footnote_id_prefix`].
+    pub footnote_id_prefix: Rc<str>,
     /// Per-label occurrence counter, mutated as `[^label]` references render
     /// (in document order) so the Kth reference to a label gets a unique id
     /// (`fnref-N`, `fnref-N-2`, …). Interior-mutable because emitting unique
@@ -1551,6 +1555,22 @@ fn utf8_char_len(b: u8) -> usize {
     }
 }
 
+/// A caller's footnote id prefix, made safe to write into an `id` or `href`: only
+/// `[A-Za-z0-9_-]` survives, at most 64 of them. A `-` is added when it does not end
+/// in one, or note 1 of message `m1` and note 11 of message `m` would share an id.
+pub(crate) fn footnote_id_prefix(raw: &str) -> Rc<str> {
+    const MAX_LEN: usize = 64;
+    let mut prefix: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .take(MAX_LEN)
+        .collect();
+    if !prefix.is_empty() && !prefix.ends_with('-') {
+        prefix.push('-');
+    }
+    prefix.into()
+}
+
 /// The footnote section, emitted once at finalize, in reference-number order.
 /// `occ` gives the number of references per label so each gets its own backref
 /// (`fnref-N`, `fnref-N-2`, …). Referenced-but-undefined labels render an empty
@@ -1559,7 +1579,7 @@ pub(crate) fn render_footnote_section(
     nums: &HashMap<String, usize>,
     defs: &HashMap<String, String>,
     occ: &HashMap<String, usize>,
-    dir: &str,
+    opts: &RenderOpts,
 ) -> String {
     if nums.is_empty() {
         return String::new();
@@ -1569,12 +1589,15 @@ pub(crate) fn render_footnote_section(
     // std's driftsort out of the WASM binary.
     let order = crate::sort::stable_order(&ordered, |a, b| *a.1 <= *b.1);
     let mut out = String::from("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol");
+    let dir = opts.dir();
+    let prefix = &*opts.footnote_id_prefix;
     out.push_str(dir);
     out.push_str(">\n");
     for &oi in &order {
         let (label, num) = ordered[oi];
         let n = num.to_string();
         out.push_str("<li id=\"fn-");
+        out.push_str(prefix);
         out.push_str(&n);
         out.push('"');
         out.push_str(dir);
@@ -1589,6 +1612,7 @@ pub(crate) fn render_footnote_section(
         for k in 0..count {
             let target = if k == 0 { n.clone() } else { format!("{n}-{}", k + 1) };
             out.push_str(" <a href=\"#fnref-");
+            out.push_str(prefix);
             out.push_str(&target);
             out.push_str("\" class=\"footnote-backref\" aria-label=\"Back to reference ");
             out.push_str(&n);
