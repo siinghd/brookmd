@@ -59,7 +59,7 @@ pub enum RawBlockKind {
     /// An opt-in custom component container (`<Tag …>…</Tag>`) whose name is in
     /// `ScanCtx::component_tags`. The slice spans the open tag through the
     /// matching close tag; the body is rendered as markdown. `terminated` is true
-    /// once the matching `</Tag>` line is seen (an open one stays speculative
+    /// once the matching `</Tag>` is seen (an open one stays speculative
     /// while streaming, like a code fence). Self-closing `<Tag/>` is terminated.
     ComponentBlock { tag: String, terminated: bool },
     /// Code block formed by 4+ space indentation, no fence markers.
@@ -89,6 +89,16 @@ pub struct RawBlock {
 }
 
 pub fn scan(input: &str, ctx: ScanCtx<'_>) -> Vec<RawBlock> {
+    scan_from(input, ctx, false)
+}
+
+/// [`scan`], where `mid_line` says that `input` starts in the middle of a line,
+/// right after a block that ended there.
+///
+/// Display math and components end at their closer, and text may follow it
+/// (`$$ where $m$ is mass.`). That text is always a paragraph: it is not at a line
+/// start, so `$$ - 1` or `</think># 1` must not open a list or a heading.
+pub(crate) fn scan_from(input: &str, ctx: ScanCtx<'_>, mut mid_line: bool) -> Vec<RawBlock> {
     let bytes = input.as_bytes();
     let mut pos = 0;
     let mut blocks = Vec::new();
@@ -97,6 +107,15 @@ pub fn scan(input: &str, ctx: ScanCtx<'_>) -> Vec<RawBlock> {
         // Skip blank lines between blocks.
         if is_blank_line(bytes, pos) {
             pos = line_end(bytes, pos);
+            mid_line = false;
+            continue;
+        }
+        if mid_line {
+            mid_line = false;
+            pos += bytes[pos..].iter().take_while(|&&b| matches!(b, b' ' | b'\t')).count();
+            let p = scan_paragraph(bytes, pos, ctx);
+            pos = p.range.end;
+            blocks.push(p);
             continue;
         }
 
@@ -107,6 +126,7 @@ pub fn scan(input: &str, ctx: ScanCtx<'_>) -> Vec<RawBlock> {
         if ctx.math {
             if let Some(b) = scan_math_block(bytes, pos) {
                 pos = b.range.end;
+                mid_line = bytes[pos - 1] != b'\n';
                 blocks.push(b);
                 continue;
             }
@@ -122,6 +142,7 @@ pub fn scan(input: &str, ctx: ScanCtx<'_>) -> Vec<RawBlock> {
         if !ctx.component_tags.is_empty() {
             if let Some(b) = scan_component_block(bytes, pos, ctx) {
                 pos = b.range.end;
+                mid_line = bytes[pos - 1] != b'\n';
                 blocks.push(b);
                 continue;
             }
@@ -334,14 +355,24 @@ fn scan_math_block(bytes: &[u8], start: usize) -> Option<RawBlock> {
     let mut terminated = false;
     while pos < bytes.len() {
         let l = line_slice(bytes, pos);
-        if find_subslice(l, close).is_some() {
-            pos = line_end(bytes, pos);
+        if let Some(rel) = find_subslice(l, close) {
+            pos = end_after_closer(bytes, pos + rel + close.len());
             terminated = true;
             break;
         }
         pos = line_end(bytes, pos);
     }
     Some(RawBlock { kind: RawBlockKind::MathFence { terminated }, range: start..pos })
+}
+
+/// Where a block ends whose closer ends at `end`: the end of the line, unless
+/// text follows, which then belongs to the next block (see [`scan_from`]).
+fn end_after_closer(bytes: &[u8], end: usize) -> usize {
+    if is_blank_line(bytes, end) {
+        line_end(bytes, end)
+    } else {
+        end
+    }
 }
 
 fn scan_hr(bytes: &[u8], start: usize) -> Option<RawBlock> {
@@ -1658,9 +1689,10 @@ impl ComponentLines {
     /// Classify one line of the body. Returns the `(start, end)` of the close tag
     /// within `line` if it ends the block.
     ///
-    /// `</name>` counts as a close at the end of a line, alone on it or after text
-    /// (`…so the answer is 4.</think>`). Anywhere else, in a code span, or paired
-    /// with an open tag on the same line, it is content.
+    /// `</name>` counts as a close at the start of a line, whatever follows
+    /// (`</think>The answer is 4.`), and at the end of one (`…so 4.</think>`).
+    /// Anywhere else, in a code span, or paired with an open tag on the same line,
+    /// it is content.
     pub(crate) fn step(&mut self, line: &[u8], name: &[u8], ctx: ScanCtx<'_>) -> Option<(usize, usize)> {
         use crate::inline::{backtick_run_len, inline_open_same, is_inline_close_tag, matching_backtick_close};
         let (_, body) = strip_indent(line, 3);
@@ -1687,7 +1719,7 @@ impl ComponentLines {
                     let end = i + close_tag_len(name);
                     if pending > 0 {
                         pending -= 1;
-                    } else if is_blank_line(&body[end..], 0) {
+                    } else if i == 0 || is_blank_line(&body[end..], 0) {
                         self.depth -= 1;
                         if self.depth == 0 {
                             return Some((base + i, base + end));
@@ -1736,8 +1768,9 @@ fn scan_component_block(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> Option<
     }
     while !terminated && pos < bytes.len() {
         let next = line_end(bytes, pos);
-        terminated = lines.step(&bytes[pos..next], name, ctx).is_some();
-        pos = next;
+        let close = lines.step(&bytes[pos..next], name, ctx);
+        terminated = close.is_some();
+        pos = close.map_or(next, |(_, end)| end_after_closer(bytes, pos + end));
     }
     let tag = String::from_utf8_lossy(name).into_owned();
     Some(RawBlock { kind: RawBlockKind::ComponentBlock { tag, terminated }, range: start..pos })

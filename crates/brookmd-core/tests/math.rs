@@ -462,3 +462,79 @@ fn dollars_that_open_nothing_leave_a_following_block_alone() {
     let html = check("- a $$\n\n  b\n$$\nx\n$$\n");
     assert!(html.ends_with(block), "{html}");
 }
+
+// --------------------------------------------------------------------------
+// Text after the closer of a multi-line display block
+// --------------------------------------------------------------------------
+
+fn display_block(body: &str) -> String {
+    format!("<div class=\"math math-display\">{body}</div>")
+}
+
+#[test]
+fn text_after_a_multi_line_closer_is_kept() {
+    let m = inline("m");
+    assert_eq!(
+        check("$$\nE = mc^2\n$$ where $m$ is mass.\n\nNext\n"),
+        format!("{}<p>where {m} is mass.</p><p>Next</p>", display_block("E = mc^2"))
+    );
+    assert_eq!(
+        check("\\[\nE\n\\] where $m$ is\nmass.\n# H\n"),
+        format!("{}<p>where {m} is\nmass.</p><h1>H</h1>", display_block("E"))
+    );
+    assert_eq!(check("$$\nE$$, so\n"), format!("{}<p>, so</p>", display_block("E")));
+    // The first closer ends the block; a later `$$` belongs to what follows.
+    assert_eq!(
+        check("$$\na\n$$ and $$\nb\n$$ too\n"),
+        format!("{}<p>and <span class=\"math math-display\">\nb\n</span> too</p>", display_block("a"))
+    );
+    // Only whitespace after the closer: as before.
+    assert_eq!(check("$$\nE\n$$  \nword\n"), format!("{}<p>word</p>", display_block("E")));
+}
+
+#[test]
+fn text_after_a_closer_is_always_a_paragraph() {
+    for (tail, html) in [
+        ("- 1", "- 1"),
+        ("# x", "# x"),
+        ("(1)", "(1)"),
+        ("> q", "&gt; q"),
+        ("1. one", "1. one"),
+        ("    four", "four"),
+        ("***", "***"),
+        ("```", "```"),
+        ("[a]: /b", "[a]: /b"),
+        ("| a | b |\n|---|---|\n| c | d |", "| a | b |\n|---|---|\n| c | d |"),
+        ("# a long enough line to freeze\nand *more* of it", "# a long enough line to freeze\nand <em>more</em> of it"),
+        ("- a long line, then\n|---|", "- a long line, then\n|---|"),
+    ] {
+        let md = format!("$$\nE\n$$ {tail}\n");
+        assert_eq!(check(&md), format!("{}<p>{html}</p>", display_block("E")), "{md:?}");
+    }
+    // Later lines of that paragraph follow the usual rules.
+    assert_eq!(
+        check("$$\nE\n$$ so\n- a\n"),
+        format!("{}<p>so</p><ul>\n<li>a</li>\n</ul>", display_block("E"))
+    );
+}
+
+#[test]
+fn text_after_a_closer_inside_containers() {
+    let e = display_block("E");
+    assert_eq!(
+        check("> $$\n> E\n> $$ where\n> it is\n\nA\n"),
+        format!("<blockquote>\n{e}\n<p>where\nit is</p>\n</blockquote><p>A</p>")
+    );
+    let html = check("- $$\n  E\n  $$ where\n- b\n");
+    assert!(html.contains(&e) && html.contains("where") && html.contains("<li>b</li>"), "{html}");
+}
+
+/// A definition in the text after a closer is text, both when it is rendered and
+/// when definitions are collected.
+#[test]
+fn text_after_a_closer_defines_no_links() {
+    assert_eq!(
+        check("$$\nE\n$$ [a]: /b\n\n[a]\n"),
+        format!("{}<p>[a]: /b</p><p>[a]</p>", display_block("E"))
+    );
+}

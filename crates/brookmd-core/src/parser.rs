@@ -20,7 +20,7 @@ use crate::blocks::{BlockKind, ContainerData, ListItemData, NestedBlock, TableCe
 use crate::scanner::{
     close_tag_len, component_inner_range, count_table_columns, detect_html_block_open,
     html_block_line_closes, indent_cols, is_blank_line, is_setext_underline,
-    is_table_delimiter_row, line_end, line_slice, parse_link_ref_def, scan, scan_marker,
+    is_table_delimiter_row, line_end, line_slice, parse_link_ref_def, scan_from, scan_marker,
     strip_indent, would_start_other_block, ComponentLines, MarkerScan, OpenDollars, RawBlock, RawBlockKind, ScanCtx,
 };
 
@@ -99,6 +99,7 @@ const MAX_CONTAINER_DEPTH: usize = 24;
 
 fn collect_refs(
     text: &str,
+    mid_line: bool,
     refs: &mut HashMap<String, LinkRef>,
     ctx: ScanCtx,
     alerts: bool,
@@ -108,7 +109,7 @@ fn collect_refs(
         return;
     }
     let bytes = text.as_bytes();
-    for raw in scan(text, ctx) {
+    for raw in scan_from(text, ctx, mid_line) {
         match &raw.kind {
             RawBlockKind::LinkRefDefinition => {
                 if let Some(((label, url, title), _)) = parse_link_ref_def(bytes, raw.range.start) {
@@ -131,14 +132,14 @@ fn collect_refs(
                 } else {
                     &inner[..]
                 };
-                collect_refs(inner_body, refs, ctx, alerts, depth + 1);
+                collect_refs(inner_body, false, refs, ctx, alerts, depth + 1);
             }
             RawBlockKind::List { .. } => {
                 // Re-split the list into items and recurse into each body.
                 let slice = &text[raw.range.clone()];
                 for item in split_list_items(slice, ctx) {
                     if let Some(body) = item_body(item.as_bytes(), ctx) {
-                        collect_refs(&body, refs, ctx, alerts, depth + 1);
+                        collect_refs(&body, false, refs, ctx, alerts, depth + 1);
                     }
                 }
             }
@@ -2305,6 +2306,8 @@ impl StreamParser {
 
         let tail_start = self.committed_offset;
         let tail = &self.buffer[tail_start..];
+        // The last committed block may have ended at a closer with text after it.
+        let mid_line = starts_mid_line(self.buffer.as_bytes(), tail_start);
 
         // Deterministic complexity probe (feature `perf_counters` only; compiled
         // out of every real build). The fast paths above returned early, so every
@@ -2319,7 +2322,7 @@ impl StreamParser {
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
         };
-        let raw_blocks = scan(tail, ctx);
+        let raw_blocks = scan_from(tail, ctx, mid_line);
 
         // Pre-pass: build the ref table for this render. The committed table is
         // shared into opts by an O(1) `Rc` clone (never copied per append);
@@ -2328,7 +2331,7 @@ impl StreamParser {
         // lookup time (first-definition-wins).
         let committed_refs = Rc::clone(&self.committed_refs);
         let mut tail_refs = HashMap::new();
-        collect_refs(tail, &mut tail_refs, ctx, self.gfm_alerts, 0);
+        collect_refs(tail, mid_line, &mut tail_refs, ctx, self.gfm_alerts, 0);
 
         // Renderable blocks: skip link-ref defs (no output) and, when footnotes
         // are on, footnote definitions (collected into the section instead).
@@ -2536,7 +2539,7 @@ impl StreamParser {
                 footnote_occ: std::cell::RefCell::new(total_occ.clone()),
                 ..opts.clone()
             };
-            collect_footnote_defs(tail, &mut fn_defs, &defs_opts);
+            collect_footnote_defs(tail, mid_line, &mut fn_defs, &defs_opts);
         }
 
         // `buffer_ends_blank` is computed above (for the per-block open_tail gate).
@@ -2822,6 +2825,7 @@ impl StreamParser {
                     };
                     collect_footnote_defs(
                         committed_slice,
+                        mid_line,
                         Rc::make_mut(&mut self.committed_footnote_defs),
                         &commit_defs_opts,
                     );
@@ -3123,6 +3127,7 @@ impl StreamParser {
             debug_assert_eq!(Rc::strong_count(&self.committed_refs), 1);
             collect_refs(
                 committed_slice,
+                mid_line,
                 Rc::make_mut(&mut self.committed_refs),
                 ctx,
                 self.gfm_alerts,
@@ -3659,7 +3664,7 @@ impl StreamParser {
         // path produces.
         let mut suspended = false;
         let mut block_end = len;
-        match paragraph_end(bytes, cache.cut, &mut cache.dollars, ctx) {
+        match paragraph_end(bytes, cache.start, cache.cut, &mut cache.dollars, ctx) {
             ParaEnd::No => {}
             ParaEnd::OpenBlank(s) => {
                 suspended = true;
@@ -7864,7 +7869,7 @@ enum ParaEnd {
     OpenBlank(usize),
 }
 
-/// Where the open paragraph beginning before `cut` ends, if it ends in
+/// Where the open paragraph beginning at `start`, before `cut`, ends, if it ends in
 /// `[cut, EOF)`. The line containing `cut` is a continuation (it began as
 /// paragraph text), so it is only re-examined once it has completed.
 ///
@@ -7876,18 +7881,23 @@ enum ParaEnd {
 /// holding `cut` and no further, since the walk restarts from there next time.
 fn paragraph_end(
     bytes: &[u8],
+    start: usize,
     cut: usize,
     dollars: &mut OpenDollars,
     ctx: ScanCtx,
 ) -> ParaEnd {
     let len = bytes.len();
+    // A paragraph that starts mid-line is one whatever it looks like, so its first
+    // line can neither turn into another block nor head a table.
+    let forced_line = starts_mid_line(bytes, start).then_some(start);
+    let line_before = |pos: usize| prev_line_start(bytes, pos).max(start);
     let mut walk: Option<OpenDollars> = None;
     let mut interrupts = |pos: usize| {
         would_start_other_block(bytes, pos, ctx)
             && !walk
                 .get_or_insert_with(|| {
                     if ctx.math {
-                        let line = if bytes[cut - 1] == b'\n' { cut } else { prev_line_start(bytes, cut) };
+                        let line = if bytes[cut - 1] == b'\n' { cut } else { line_before(cut) };
                         dollars.advance(bytes, line);
                     }
                     *dollars
@@ -7898,13 +7908,9 @@ fn paragraph_end(
     // Phase 1: re-check the line containing `cut` if it has just completed.
     if cut < len && cut > 0 && bytes[cut - 1] != b'\n' {
         if bytes[cut..len].contains(&b'\n') {
-            let mut s = cut - 1;
-            while s > 0 && bytes[s - 1] != b'\n' {
-                s -= 1;
-            }
-            let cur_line_start = s;
+            let cur_line_start = line_before(cut);
             let next = line_end(bytes, cur_line_start);
-            if next > cur_line_start && bytes[next - 1] == b'\n' {
+            if forced_line != Some(cur_line_start) && bytes[next - 1] == b'\n' {
                 if is_blank_line(bytes, cur_line_start)
                     || is_setext_underline(bytes, cur_line_start).is_some()
                     || interrupts(cur_line_start)
@@ -7912,8 +7918,9 @@ fn paragraph_end(
                     return ParaEnd::Settled;
                 }
                 if is_table_delimiter_row(line_slice(bytes, cur_line_start)) {
-                    let prev = prev_line_start(bytes, cur_line_start);
+                    let prev = line_before(cur_line_start);
                     if prev != cur_line_start
+                        && forced_line != Some(prev)
                         && forms_table_header(bytes, prev, cur_line_start)
                     {
                         return ParaEnd::Settled;
@@ -7958,8 +7965,8 @@ fn paragraph_end(
             return ParaEnd::Settled;
         }
         if is_table_delimiter_row(&bytes[pos..end]) {
-            let header = prev.unwrap_or_else(|| prev_line_start(bytes, pos));
-            if header != pos && forms_table_header(bytes, header, pos) {
+            let header = prev.unwrap_or_else(|| line_before(pos));
+            if header != pos && forced_line != Some(header) && forms_table_header(bytes, header, pos) {
                 return ParaEnd::Settled;
             }
         }
@@ -7967,6 +7974,11 @@ fn paragraph_end(
         pos = end;
     }
     ParaEnd::No
+}
+
+/// Is `pos` in the middle of a line, rather than at the start of one?
+fn starts_mid_line(bytes: &[u8], pos: usize) -> bool {
+    pos > 0 && bytes[pos - 1] != b'\n'
 }
 
 /// Start of the line immediately before `pos` (which must be a line start), or 0.

@@ -151,6 +151,33 @@ fn inside_containers() {
     );
 }
 
+#[test]
+fn text_right_after_a_close_tag_is_kept() {
+    let block = "<think>\n<p>r</p>\n</think>";
+    for (md, rest) in [
+        ("<think>\nr\n</think>Answer\n", "<p>Answer</p>"),
+        ("<think>r\n</think> Answer **x**\nmore\n\n# H\n", "<p>Answer <strong>x</strong>\nmore</p><h1>H</h1>"),
+        ("<think>\nr\n</think># Not a heading\n", "<p># Not a heading</p>"),
+        ("<think>\nr\n</think><Card>\nc\n", "<p>&lt;Card&gt;\nc</p>"),
+    ] {
+        assert_eq!(check(md), format!("{block}{rest}"), "{md:?}");
+    }
+    // Settled only: a half-typed `</th` is a raw HTML line for a moment, which a component inside a quote shows without its trailing newline.
+    for chunk in [1, 3, usize::MAX] {
+        let md = "> <think>\n> r\n> </think>Answer\n";
+        let mut p = parser();
+        for part in md.as_bytes().chunks(chunk) {
+            p.append(std::str::from_utf8(part).unwrap());
+        }
+        p.finalize();
+        assert_eq!(
+            collect(&p),
+            format!("<blockquote>\n{block}\n<p>Answer</p>\n</blockquote>"),
+            "chunk {chunk}"
+        );
+    }
+}
+
 /// Every split and every prefix of random tag soup agrees with a one-shot parse.
 #[test]
 fn random_component_streaming_matches_oneshot() {
@@ -159,6 +186,7 @@ fn random_component_streaming_matches_oneshot() {
         "the </think> tag", "`</think>` q", "```", "~~~", "text **b**", "- item", "- x</think>", "> q",
         "# H", "", "", "<Card>", "</Card>", "<Card>c</Card>", "c</Card>", "<think/>", "    </think>", "| a | b |",
         "|---|---|",
+        "</think>Answer", "</think># A", "</Card> - x",
     ];
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = |n: usize| {

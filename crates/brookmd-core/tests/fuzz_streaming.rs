@@ -351,5 +351,34 @@ fn random_math_streaming_matches_oneshot() {
         once.append(&doc);
         once.finalize();
         assert_eq!(collect(&p), collect(&once), "settled (seed {seed}): {doc:?}");
+        assert_words_kept(&doc, &collect(&p));
+    }
+}
+
+/// Every word of `doc` is in the visible text of `html`, as often as it was written.
+fn assert_words_kept(doc: &str, html: &str) {
+    let count = |text: &str| {
+        let mut words = std::collections::HashMap::<String, usize>::new();
+        for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+            *words.entry(w.to_string()).or_default() += 1;
+        }
+        words
+    };
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                text.push(' ');
+            }
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let shown = count(&text);
+    for (word, n) in count(doc) {
+        assert!(shown.get(&word).is_some_and(|&m| m >= n), "lost {word:?} from {doc:?}: {html}");
     }
 }

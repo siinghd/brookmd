@@ -16,7 +16,7 @@ use crate::inline::{
 };
 use crate::scanner::{
     component_inner_range, detect_html_block_open, indent_cols, is_blank_line, line_end,
-    line_slice, scan, scan_marker, RawBlock, RawBlockKind, ScanCtx,
+    line_slice, scan, scan_from, scan_marker, RawBlock, RawBlockKind, ScanCtx,
 };
 use crate::url::{escape_attr, escape_html, sanitize_attrs};
 
@@ -834,7 +834,7 @@ fn render_math_block(slice: &str, terminated: bool, opts: &RenderOpts, out: &mut
     };
     let after_open = &s[open.len().min(s.len())..];
     let content = if terminated && !close.is_empty() {
-        match after_open.rfind(close) {
+        match after_open.find(close) {
             Some(idx) => &after_open[..idx],
             None => after_open,
         }
@@ -1388,8 +1388,13 @@ pub(crate) fn extend_footnote_refs(
 
 /// Collect footnote definitions (label → rendered-inline HTML) from `text`.
 /// First definition wins.
-pub(crate) fn collect_footnote_defs(text: &str, defs: &mut HashMap<String, String>, opts: &RenderOpts) {
-    for raw in scan(text, opts.scan_ctx()) {
+pub(crate) fn collect_footnote_defs(
+    text: &str,
+    mid_line: bool,
+    defs: &mut HashMap<String, String>,
+    opts: &RenderOpts,
+) {
+    for raw in scan_from(text, opts.scan_ctx(), mid_line) {
         let slice = &text[raw.range.clone()];
         if !is_footnote_def_block(slice) {
             continue;
