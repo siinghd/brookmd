@@ -1128,14 +1128,15 @@ export class BrookClient {
   /**
    * Pipe a source straight in: read it to completion, `append()` each chunk,
    * then `finalize()`. The LLM-native path — e.g.
-   * `await client.pipeFrom(await fetch("/api/chat"))`. Accepts:
+   * `await client.pipeFrom(response)`. Accepts:
    *   - a `Response` or its `ReadableStream<Uint8Array>` body (bytes; decoded
    *     with `TextDecoder({ stream: true })` so a multibyte sequence straddling
    *     a chunk boundary carries into the next read). A `Response` whose content
    *     type is `text/event-stream` is read as an LLM event stream: its text is
    *     appended, and an error event or a status that is not ok rejects. The
    *     decoder is loaded on demand; `textDeltas` in brookmd/stream has its
-   *     options. Pass `response.body` to append the raw bytes instead. Or
+   *     options. Pass `response.body` to append the raw bytes instead. Any other
+   *     body is rendered whatever its status, so check `response.ok` first. Or
    *   - an `AsyncIterable<string>` (e.g. an SSE delta generator) — string chunks
    *     appended verbatim.
    *

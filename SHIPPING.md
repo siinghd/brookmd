@@ -30,7 +30,9 @@ registry item all need the package to be on npm first.
 - [ ] "Covered releases" in `crates/brookmd-core/WIRE.md`.
 - [ ] `packages/brookmd/CHANGELOG.md`: rename "Unreleased" to `X.Y.Z — date`. The first
       bold phrase becomes the title of the GitHub Release.
-- [ ] Remove the "after 0.30.2" notes: `rg "0\.30\.2" -g '!CHANGELOG.md' -g '!web/public'`.
+- [ ] Remove the "after 0.30.2" notes, and the **New** labels in the agent skill that they
+      explain: `rg -i '0\.30\.2|\*\*new\b' -g '!CHANGELOG.md' -g '!web/public'`. When it finds
+      only the version fields, nothing is left.
 - [ ] `node web/scripts/build-llms.mjs`.
 
 ### 3. Check

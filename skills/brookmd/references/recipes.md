@@ -72,10 +72,17 @@ Full file: [ai-sdk-chat.tsx](../assets/examples/ai-sdk-chat.tsx).
 
 ```tsx
 const [answer, setAnswer] = useState<Response | null>(null);
-const ask = async () => setAnswer(await fetch("/api/chat", { method: "POST" }));
+const ask = async () => {
+  const response = await fetch("/api/chat", { method: "POST" });
+  if (response.ok) setAnswer(response);
+  else setError(`HTTP ${response.status}`);
+};
 
-<BrookMarkdown stream={answer} config={chatDefaults} />;
+<BrookMarkdown stream={answer} config={chatDefaults} onError={(e) => setError(e.message)} />;
 ```
+
+**Keep the `ok` check.** Only an event stream with a failed status reaches `onError`. A JSON
+or HTML error body is rendered as the answer.
 
 To keep the text, or for a format of your own, read it with `textDeltas`:
 
@@ -112,8 +119,16 @@ Elsewhere, `smoothText((text, done) => client.setContent(text, { done }))` and c
 **New.** `fallback` shows until the first block arrives, on the server too:
 
 ```tsx
-<BrookMarkdown content={text} fallback={<BrookMarkdownStatic content={text} config={chatDefaults} />} />
+<BrookMarkdown
+  content={text}
+  streaming={false}
+  config={chatDefaults}
+  fallback={<BrookMarkdownStatic content={text} config={chatDefaults} />}
+/>
 ```
+
+Give both the same `config`, or the text changes when the live one takes over. Without
+`streaming={false}` a saved message stays open.
 
 In Next.js render `<BrookMarkdownStatic>` in the Server Component, after
 `await initBrook()`, and pass it down as a prop.

@@ -60,7 +60,9 @@ export async function renderChat(container: HTMLElement, url: string): Promise<M
   // AsyncIterable<string>. It decodes an event-stream Response, and calls finalize() at
   // the end (an abort does not).
   const ac = new AbortController();
-  await client.pipeFrom(await fetch(url, { signal: ac.signal }), { signal: ac.signal });
+  const response = await fetch(url, { signal: ac.signal });
+  if (response.ok) await client.pipeFrom(response, { signal: ac.signal });
+  else container.textContent = `The request failed with status ${response.status}.`; // not its body
 
   return {
     destroy() {

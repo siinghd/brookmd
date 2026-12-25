@@ -29,7 +29,7 @@ const COMPONENTS: Components = {};
 
 export default function Answer({ endpoint, prompt }: { endpoint: string; prompt: string }) {
   const [stream, setStream] = useState<Response | null>(null);
-  const [dead, setDead] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     // Browser-only; safe here because effects never run on the server.
@@ -37,16 +37,19 @@ export default function Answer({ endpoint, prompt }: { endpoint: string; prompt:
   }, []);
 
   const start = useCallback(async () => {
-    setDead(false);
+    setError("");
+    const response = await fetch(endpoint, { method: "POST", body: JSON.stringify({ prompt }) });
     // The whole Response, not its body: its type says whether it is an event stream.
-    setStream(await fetch(endpoint, { method: "POST", body: JSON.stringify({ prompt }) }));
+    if (response.ok) setStream(response);
+    // brookmd would render the body of a failed request as the answer.
+    else setError(`The request failed with status ${response.status}.`);
   }, [endpoint, prompt]);
 
   useEffect(() => {
     void start();
   }, [start]);
 
-  if (dead) return <p>Rendering failed. Reload the page.</p>;
+  if (error) return <p role="alert">{error}</p>;
 
   return (
     <BrookMarkdown
@@ -58,7 +61,7 @@ export default function Answer({ endpoint, prompt }: { endpoint: string; prompt:
       onError={(err) => {
         // `fatal` marks a dead worker (view frozen); a transient death heals
         // invisibly via the client's `recovery` option and never lands here.
-        if (err.fatal) setDead(true);
+        setError(err.fatal ? "Rendering failed. Reload the page." : err.message);
       }}
     />
   );

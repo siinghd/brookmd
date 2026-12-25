@@ -24,10 +24,11 @@ const PKG = JSON.parse(readFileSync(path.join(ROOT, "packages/brookmd/package.js
   exports: Record<string, unknown>;
 };
 
-function walk(dir: string, out: string[] = []): string[] {
+function walk(dir: string, out: string[] = [], skip?: RegExp): string[] {
   for (const name of readdirSync(dir)) {
+    if (skip?.test(name)) continue;
     const full = path.join(dir, name);
-    if (statSync(full).isDirectory()) walk(full, out);
+    if (statSync(full).isDirectory()) walk(full, out, skip);
     else out.push(full);
   }
   return out;
@@ -183,5 +184,35 @@ describe("skills/brookmd — installable agent skill", () => {
     expect(p.name).toBe("brookmd");
     const m = JSON.parse(readFileSync(market, "utf8")) as { plugins: Array<{ source: string }> };
     expect(m.plugins[0].source).toBe("./skills");
+  });
+});
+
+describe("examples that people copy", () => {
+  const files = [
+    ...skillFiles,
+    ...["README.md", "packages/brookmd/README.md", "llms.txt"].map((f) => path.join(ROOT, f)),
+    ...walk(path.join(ROOT, "examples"), [], /^(?:node_modules|\.next|dist|rn-e2e)$/),
+  ].filter((f) => /\.(?:md|txt|tsx?|html)$/.test(f));
+  const matches = (pattern: RegExp) =>
+    files.flatMap((f) => [...readFileSync(f, "utf8").matchAll(pattern)].map((m) => `${path.relative(ROOT, f)}: ${m[0]}`));
+
+  test("none renders a fetch response without looking at its status", () => {
+    // `stream` and `pipeFrom` render any body that is not an event stream, errors included.
+    expect(matches(/\b(?:pipeFrom|set[A-Z]\w*)\(\s*await fetch\b|\.then\(set[A-Z]\w*/g)).toEqual([]);
+  });
+
+  test("a live message with a static fallback is finished and has the same config", () => {
+    const live = matches(/<BrookMarkdown\s[^<]*?fallback=\{</g);
+    expect(live.length).toBeGreaterThan(0);
+    expect(live.filter((tag) => !/streaming=/.test(tag) || !/config=/.test(tag))).toEqual([]);
+  });
+
+  test("a page that labels something new says what new means", () => {
+    // Releasing removes both. Removing only the explanation leaves labels nobody can read.
+    const unexplained = skillMarkdown.filter((f) => {
+      const text = readFileSync(f, "utf8");
+      return /\*\*new\b/i.test(text) && !/\*\*new\*\*,? (?:marks what )?needs a release after/i.test(text);
+    });
+    expect(unexplained.map((f) => path.relative(ROOT, f))).toEqual([]);
   });
 });

@@ -75,7 +75,7 @@ unmount:
 ```
 
 A `text/event-stream` `Response` from OpenAI, Anthropic, Gemini or the AI SDK is decoded
-for you. Keep `stream` in state: a new identity replaces the document.
+for you. Check `response.ok` first: any other error body is rendered as the answer. Keep `stream` in state: a new identity replaces the document.
 
 **When you need the client** (`outline()`, `getMetrics()`):
 `useBrookStream(stream, options)` or `useBrookMarkdownString(text, options)`, then

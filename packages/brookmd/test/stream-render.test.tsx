@@ -135,6 +135,16 @@ describe.skipIf(!haveWasm)("pipeFrom", () => {
     await expect(newClient().pipeFrom(respond("{}", { status: 503 }))).rejects.toThrow("503");
   });
 
+  test("only an event stream rejects for its status: another body renders, and `textDeltas` rejects", async () => {
+    // The README tells people to check `response.ok` because of this.
+    const limited = () => respond('{"error":"rate limited"}', { status: 429 }, "application/json");
+    const c = newClient();
+    await c.pipeFrom(limited());
+    await wait(0);
+    expect(html(c)).toContain("rate limited");
+    await expect(newClient().pipeFrom(textDeltas(limited()))).rejects.toMatchObject({ status: 429 });
+  });
+
   test("a block that starts after a tool call is parsed as one, and a stream it cannot read rejects", async () => {
     const parts = [
       { type: "text-start", id: "1" }, { type: "text-delta", id: "1", delta: "Let me check." }, { type: "text-end", id: "1" },

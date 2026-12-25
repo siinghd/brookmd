@@ -52,7 +52,7 @@ Naming none throws. `content`, `streaming`, `config`, `onError` and `fallback` a
 | Prop | Type | Default | Meaning |
 |---|---|---|---|
 | `client` | `BrookClient` | — | Caller-owned client. The component never destroys it. |
-| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response \| null` | — | The component owns a client and reads the stream. Keep its identity stable. A `text/event-stream` `Response` is decoded. `null` stops reading and keeps the text. |
+| `stream` | `AsyncIterable<string> \| ReadableStream<Uint8Array> \| Response \| null` | — | The component owns a client and reads the stream. Keep its identity stable. A `text/event-stream` `Response` is decoded. Check `response.ok` first: any other error body is rendered. `null` stops reading and keeps the text. |
 | `content` | `string \| null` | — | The whole text so far; only the added part is parsed. Children (text only) are the same, and `content` wins. |
 | `streaming` | `boolean` | — | With `content`: `false` finalizes. Never inferred. |
 | `config` | `ParserConfig` | — | For `stream` and `content`, read once at mount. Alias `streamConfig`. |
@@ -319,7 +319,8 @@ useSmoothText(text, { streaming, ...options }): { content, streaming } // brookm
 ```
 
 `textDeltas` throws a `StreamError` (`status?`, `type?`) for an error event, a status that is
-not ok, or a stream with no text it can find. Reasoning and tool calls are skipped.
+not ok, or a stream with no text it can find. `stream` and `pipeFrom` do so only for a
+`text/event-stream` `Response`; another body is rendered whatever its status. Reasoning and tool calls are skipped.
 
 ```ts
 import { enhance, katexEnhancer, mermaidEnhancer, tableToolbar } from "brookmd/enhance";

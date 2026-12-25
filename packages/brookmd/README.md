@@ -32,18 +32,29 @@ import "brookmd/styles.css";
 
 function Chat() {
   const [answer, setAnswer] = useState<Response | null>(null);
-  const ask = async () => setAnswer(await fetch("/api/chat", { method: "POST" }));
+  const [error, setError] = useState("");
+
+  async function ask() {
+    setError("");
+    const response = await fetch("/api/chat", { method: "POST" });
+    if (response.ok) setAnswer(response);
+    else setError(`The request failed with status ${response.status}.`);
+  }
 
   return (
     <main>
       <button onClick={ask}>Ask</button>
-      <BrookMarkdown stream={answer} config={chatDefaults} />
+      <BrookMarkdown stream={answer} config={chatDefaults} onError={(e) => setError(e.message)} />
+      {error && <p role="alert">{error}</p>}
     </main>
   );
 }
 
 createRoot(document.getElementById("root")!).render(<Chat />);
 ```
+
+Keep the `response.ok` check: brookmd renders the body it is given, and the JSON or HTML
+body of a failed request would show as the answer.
 
 If your app already keeps the message as a string that grows, pass that instead:
 
@@ -269,7 +280,10 @@ export async function readAnswer(prompt: string, onText: (text: string) => void,
   that returns the text of one event. The function sees error events too: throw to
   report one.
 - An error event, a status that is not `ok`, or a stream it cannot find text in throws
-  a `StreamError` (an `Error` with `status?` and `type?`). In React it reaches `onError`.
+  a `StreamError` (an `Error` with `status?` and `type?`).
+- `stream` and `pipeFrom` report the same errors, to `onError` and as a rejection, **but only
+  for a `Response` whose type is `text/event-stream`**. Any other body is rendered as
+  markdown whatever its status, so check `response.ok` first or pass `textDeltas(response)`.
 - Text that resumes after a tool call or reasoning starts after a blank line, so that its
   markdown is a block of its own. A `format` function gets no such separators.
 - `textDeltas(response)` can be written inline in JSX: the same response gives the same
@@ -313,7 +327,9 @@ renderer and saved messages are in the page's HTML before any script runs:
 // page.tsx, a Server Component
 import { chatDefaults, initBrook } from "brookmd/server";
 import { BrookMarkdownStatic } from "brookmd/server/react";
-import { Answer } from "./answer"; // "use client", renders <BrookMarkdown fallback={fallback} …>
+// "use client". Renders <BrookMarkdown content={text} streaming={false}
+//   config={chatDefaults} fallback={fallback} />, with the same config as below.
+import { Answer } from "./answer";
 
 export default async function Page() {
   await initBrook();
@@ -493,7 +509,9 @@ const handle = mountBrookMarkdown(client, document.getElementById("out")!, {
 });
 
 // Text, an LLM event stream, a ReadableStream or an async iterable of strings:
-await client.pipeFrom(await fetch("/api/chat"));
+const response = await fetch("/api/chat");
+if (!response.ok) throw new Error(`HTTP ${response.status}`); // or its body is rendered
+await client.pipeFrom(response);
 // …or by hand: client.append(delta) as text arrives, then client.finalize().
 
 // Teardown: destroy BOTH — the renderer and the client you created.
@@ -995,7 +1013,9 @@ event stream is [decoded to its text](#llm-event-streams):
 
 ```ts
 const client = new BrookClient();
-await client.pipeFrom(await fetch("/api/chat")); // streams the body in, then finalizes
+const response = await fetch("/api/chat");
+if (!response.ok) throw new Error(`HTTP ${response.status}`); // or its body is rendered
+await client.pipeFrom(response); // streams the body in, then finalizes
 ```
 
 Pass `onError` to be notified of worker/parse errors and a fatal WASM-init
@@ -2102,7 +2122,7 @@ A `done: false` snapshot was captured mid-stream. Pass the original markdown as
 
 ```ts
 client.hydrate(snapshot, { source: markdownSoFar });
-client.append(nextDelta); // or client.pipeFrom(await fetch("/api/chat"))
+client.append(nextDelta); // or client.pipeFrom(response)
 ```
 
 The parser's internal state cannot be serialized (it is an `Rc` graph, not
@@ -2148,8 +2168,9 @@ brookmd is XSS-safe by default — its HTML output is meant to be injected via
   brookmd's own generated ids (footnote `fn-N`/`fnref-N`, heading slugs) are
   emitted by the renderer and never pass through the sanitizer, so they are
   unaffected. Component-tag props are exempt (see that section).
-- **Images keep `data:image/…` URLs, SVG included**, because a browser does not run
-  scripts in an SVG loaded through `<img>`. The same URL as a link becomes `#`.
+- **Markdown images keep `data:image/…` URLs, SVG included**, because a browser does not
+  run scripts in an SVG loaded through `<img>`. An SVG URL on a link, or on an `<img>`
+  written as raw HTML, becomes `#`.
 - **`htmlToReact` defends in depth**: it drops inline `on*` event-handler
   attributes and runs URL attributes through the same scheme filter. It's
   intended for brookmd's own (already-sanitized) HTML; if you hand it arbitrary
@@ -2232,7 +2253,9 @@ const client = new BrookClient({ config: { allowSchemes: ["file"] } });
 - The **script-executing tier is non-overridable**: `javascript:`, `vbscript:`,
   `data:text/html`, `data:text/javascript`, and the scriptable `data:` media
   types (`data:image/svg`, `data:application/xhtml`, `data:text/xml`, …) stay
-  blocked no matter what you list. Naming one is a silent no-op — the same rule
+  blocked no matter what you list. (One exception, which this setting does not change:
+  a markdown image may be a `data:image/svg` URL, where it runs no script.) Naming one is
+  a silent no-op — the same rule
   as `htmlAllowlist`, where allowlisting `<script>` still cannot re-enable it.
 - Applies uniformly to links, URI autolinks, images, and sanitized URL
   attributes.
@@ -2313,7 +2336,8 @@ brookmd ships **zero runtime dependencies** — `dependencies` and
 `optionalDependencies` in `package.json` are both empty. The parsing core is Rust
 compiled to WebAssembly, reproducibly buildable from `crates/brookmd-core/` via
 `bun run build:wasm`. The package publishes **compiled, non-minified ESM**
-(`dist/*.js` + `.d.ts`); it does not ship raw `.ts`/`.tsx` source.
+(`dist/*.js` + `.d.ts`), with one exception: `dist/standalone.js`, the single file that
+`unpkg` and `jsdelivr` serve, is bundled and minified. No raw `.ts`/`.tsx` source ships.
 
 **Frameworks are optional peers, by design.** `react`, `vue`, `svelte`, and
 `solid-js` are declared as `peerDependencies` with

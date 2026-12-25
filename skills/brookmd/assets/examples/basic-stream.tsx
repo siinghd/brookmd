@@ -28,7 +28,15 @@ export function Answer({ prompt }: { prompt: string }) {
       method: "POST",
       body: JSON.stringify({ prompt }),
       signal: ac.signal,
-    }).then(setStream, () => {});
+    })
+      .then((response) => {
+        // brookmd renders the body it is given, an error page included.
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        setStream(response);
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted) console.error(e); // show it to the reader in a real app
+      });
     return () => ac.abort();
   }, [prompt]);
 

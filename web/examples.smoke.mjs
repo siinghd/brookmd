@@ -78,7 +78,8 @@ async function serving(cwd, bin, args, use) {
 
 const browser = await launchChromium();
 
-async function withPage(label, use) {
+/** `expected` matches the console messages that the case causes on purpose. */
+async function withPage(label, use, expected) {
   const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
   const problems = [];
   page.on("pageerror", (e) => problems.push(e.message));
@@ -87,7 +88,7 @@ async function withPage(label, use) {
   page.on("request", (r) => requests.push(r.url()));
   try {
     await use(page, requests);
-    assert.deepEqual(problems, [], `${label}: the console is not clean`);
+    assert.deepEqual(problems.filter((p) => !expected?.test(p)), [], `${label}: the console is not clean`);
   } finally {
     if (process.env.SCREENSHOTS) {
       mkdirSync(process.env.SCREENSHOTS, { recursive: true });
@@ -163,6 +164,12 @@ const CASES = {
     await serving(dir, "vite", ["preview"], (url) =>
       withPage("README React", async (page, requests) => {
         await page.goto(url);
+        // A failed request is reported, and its body is not rendered as the answer.
+        await page.route("**/api/chat", (route) => route.fulfill({ status: 500, json: { secret: "trace" } }), { times: 1 });
+        await page.click("button:text-is('Ask')");
+        await page.waitForSelector("[role=alert]:has-text('500')");
+        assert.equal(await page.locator("text=trace").count(), 0);
+
         await page.click("button:text-is('Ask')");
         await streams(page);
         await page.waitForSelector(".brook-code-copy", { timeout: 60_000 });
@@ -171,7 +178,7 @@ const CASES = {
         assert.equal(await page.locator(".brook-md tbody tr").count(), 2);
         assert.equal(await css(page, ".brook-md h2", "borderBottomStyle"), "solid", "the theme did not load");
         usesOwnWorker(requests);
-      }),
+      }, /status of 500/),
     );
   },
 

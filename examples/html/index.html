@@ -25,8 +25,10 @@
       // Images may only load from this page's origin. See the README's Security section.
       answer.urlTransform = createUrlPolicy();
 
-      // Stands in for a model. With a real endpoint, set `src` to its URL, or
-      // read the response yourself and call `append` with each piece of text.
+      // Stands in for a model. With a real endpoint, `fetch` it and loop over
+      // `textDeltas(response)` in the same way. Import that from
+      // https://cdn.jsdelivr.net/npm/brookmd/dist/stream.js. (The `src` attribute is for
+      // a markdown file: it does not read an LLM event stream.)
       async function* mockAnswer() {
         const text = [
           "# Hello from a stream",

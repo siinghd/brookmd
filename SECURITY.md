@@ -26,7 +26,8 @@ These hold for untrusted markdown, such as model output, with the default config
 A way around any of them is a vulnerability:
 
 - the rendered HTML runs no script and has no event handler
-- `javascript:`, `vbscript:` and scriptable `data:` URLs do not reach a link or an image
+- `javascript:` and `vbscript:` URLs do not reach a link or an image, and neither do `data:`
+  URLs that could run a script there
 - nothing in the markdown makes the parser read outside its memory or crash the page
 
 So is a way around a policy you set with `createUrlPolicy`, `htmlAllowlist`,
@@ -38,6 +39,8 @@ size.
 These are documented behaviour, not vulnerabilities:
 
 - `unsafeHtml: true` lets HTML through. It is for text you trust.
+- A markdown image may be a `data:image/svg+xml` URL. A browser runs no script in an SVG
+  loaded through `<img>`. The same URL on a link becomes `#`.
 - Remote images load, unless you use `createUrlPolicy` or a Content-Security-Policy.
 - What your own `components`, `decorators` or `sanitize` functions return is trusted.
 
