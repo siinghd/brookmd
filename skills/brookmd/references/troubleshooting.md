@@ -1,6 +1,6 @@
 # brookmd — troubleshooting
 
-Symptom → cause → fix.
+Each heading is a symptom, followed by its cause and fix.
 
 ---
 
@@ -12,9 +12,9 @@ leaves the page blank: usually a Content-Security-Policy (see below), or a tab f
 deploy whose files are all gone. On 0.30.2 and older, any 404 of the worker does it.
 
 **Fix.**
-- Be on ≥ 0.24.0, where the client registers `error` / `messageerror` listeners
-  on the worker and enforces a per-worker **boot deadline (default 20 000 ms)**.
-- Render a fallback off the failure signals:
+- Use 0.24.0 or later. The client then listens for `error` / `messageerror` on the worker
+  and gives each worker a **boot deadline (default 20 000 ms)**.
+- Render a fallback when the client reports a failure:
 
 ```ts
 const client = new BrookClient({
@@ -24,23 +24,24 @@ const client = new BrookClient({
 if (client.failed) showReloadPrompt();
 ```
 
-- `recovery` defaults to **true**: the first fatal worker death is healed
-  invisibly by re-feeding the buffered document, `failed` stays `null`, and
-  `onError` does **not** fire. A *second* death is terminal — that is when
-  `failed` is set and `onError` fires. Long-lived tabs should prompt a reload.
+- `recovery` defaults to **true**: the first fatal worker death is repaired invisibly, by
+  feeding the buffered document to a new worker. `failed` stays `null` and `onError` does
+  **not** fire.
+  A *second* death is terminal: `failed` is set and `onError` fires. Long-lived tabs should
+  prompt a reload.
 - Tune or disable the boot deadline with `new BrookPool(factory, cap, { bootTimeoutMs })`
   (`0` disables it) and pass the pool as `new BrookClient({ pool })`.
-- With `recovery: false` you save the buffer on giant documents, but
-  `getPersistable()` then throws unless you pass the source explicitly, and a
-  worker death restarts the document with a dev warning instead of healing.
+- `recovery: false` saves the memory of the buffer on very large documents. In return,
+  `getPersistable()` throws unless you pass the source explicitly, and a worker death
+  restarts the document with a dev warning instead of recovering it.
 
 ---
 
 ## Vite dev: WASM 404, "magic word", or a warning about the embedded copy
 
 **Cause.** Vite 5 to 7 pre-bundle dependencies into `.vite/deps/` in development, and the
-worker cannot find its WASM from there. brookmd then runs the worker embedded in the package, so markdown still
-renders, after a failed request and an extra download.
+worker cannot find its WASM from there. brookmd then runs the worker embedded in the
+package, so markdown still renders, after a failed request and an extra download.
 
 **Fix.**
 
@@ -77,39 +78,38 @@ asset/loader config, and the Vite `optimizeDeps` workaround does not apply.
 **Cause.** The root's `className` / `role` / `aria-live` / `aria-atomic` / `id`
 differ between the server markup and the client render.
 
-**Fix.** Pass identical root a11y props on both sides. Also: do not SSR
-`<BrookMarkdownStatic>` and hydrate with `<BrookMarkdown>` — the client
-renderer's markup (Copy button, math and Mermaid slots) does not hydrate the
-static renderer's. Pass the static one as `fallback` to `<BrookMarkdown>` instead.
+**Fix.** Pass identical root a11y props on both sides. Do not server-render
+`<BrookMarkdownStatic>` and hydrate it with `<BrookMarkdown>`: the client renderer's markup
+(Copy button, math and Mermaid slots) does not match the static renderer's. Pass the static
+one as `fallback` to `<BrookMarkdown>` instead.
 
 ---
 
 ## Everything re-renders on every patch
 
-**Cause.** An inline object/array/function identity for `components`,
-`decorators`, `urlTransform`, `sanitize` or `onBlockError`. A fresh identity
-busts the per-block memo, so every committed block re-renders per patch —
-quadratic over a stream.
+**Cause.** `components`, `decorators`, `urlTransform`, `sanitize` or `onBlockError` is
+written inline, so it is a new object, array or function on every render. That defeats the
+per-block memo: every committed block re-renders on every patch, which is quadratic over a
+stream.
 
 **Fix.** Define them at module scope, or `useMemo`/`useCallback` with a stable
 dependency list. In development brookmd emits a one-shot warning when
-`decorators` or `urlTransform` change identity. `onLinkClick` is exempt: it is
-delegated to the root, so a fresh closure re-renders nothing.
+`decorators` or `urlTransform` change identity. `onLinkClick` can be inline: it is
+delegated to the root, so a new closure re-renders nothing.
 
-Confirm with `onRenderMetrics` — a committed block whose `renderCount` keeps
-climbing is the smoking gun.
+To confirm, use `onRenderMetrics`: with this problem, the `renderCount` of a committed block
+keeps climbing.
 
 ---
 
 ## `can't access property "kind", block is undefined` and the page blanks
 
-**Cause.** The `components` **two-contract collision**. The same key is served by
-two dispatchers: the block dispatcher passes `BlockComponentProps` (with
-`block`), the element dispatcher passes attributes + `children` only (**no
-`block`**). A component registered for a name that can appear in both positions
-read `props.block` unconditionally.
+**Cause.** The `components` **two-contract collision**: a component read `props.block`
+without checking it, and its name can appear in two positions. As a block it receives
+`BlockComponentProps` (with `block`). As an element it receives attributes + `children`
+only (**no `block`**).
 
-**Fix.** Guard:
+**Fix.** Check `block` first:
 
 ```tsx
 const Thinking = ({ block, children }: any) =>
@@ -118,8 +118,8 @@ const Thinking = ({ block, children }: any) =>
 
 Type block-kind keys to `BlockComponentProps` (the `Components` mapped type does
 this for you, so the mismatch becomes a compile error), and never read
-`props.block` on an element-path override. The per-block error boundary contains
-the crash to one block; wire `onBlockError` to see it.
+`props.block` in an override for an element. The per-block error boundary limits the crash
+to one block; pass `onBlockError` to see it.
 
 ---
 
@@ -128,12 +128,12 @@ the crash to one block; wire `onBlockError` to see it.
 **Cause.** `brookmd/styles.css` was not imported. The highlighter emits
 `<span class="t-…">` and ships no colours of its own.
 
-**Fix.** `import "brookmd/styles.css";` — or define the `--brook-t-*` variables /
+**Fix.** `import "brookmd/styles.css";`, or define the `--brook-t-*` variables /
 `.t-*` rules yourself if you bring your own theme.
 
-Related: a big fence can render unhighlighted for a beat because close-time
-highlighting is sliced across tasks. The settled markup is byte-identical to a
-direct `highlight()` call.
+A big fence can also render unhighlighted for a moment after it closes, because the
+highlighting is split across tasks. The final markup is byte-identical to a direct
+`highlight()` call.
 
 ---
 
@@ -141,17 +141,17 @@ direct `highlight()` call.
 
 **Cause.** The stream was never finalized. With `useBrookMarkdownString` /
 `brookMarkdownString` / `useBrookMarkdown`-string helpers, omitting `streaming`
-(or leaving it `true`) keeps the stream OPEN forever.
+(or leaving it `true`) keeps the stream open forever.
 
-**Fix.** Pass `streaming: false` when the content is final — or call
+**Fix.** Pass `streaming: false` when the content is final, or call
 `client.finalize()` / `client.setContent(text, { done: true })` directly.
 
 ---
 
 ## Math is not typeset while streaming
 
-**Cause.** By design. An open block holds partial LaTeX, and KaTeX throws on it
-on essentially every patch.
+**Cause.** This is by design. An open block holds partial LaTeX, and KaTeX throws on it
+on almost every patch.
 
 **Fix.** Use `katexEnhancer` and `mermaidEnhancer` from `brookmd/enhance`, which wait for the
 block to close. In your own component, gate on `!props.open`. A formula that stays raw
@@ -195,15 +195,15 @@ recognised, better since 0.31.0, but telling a price from a formula is a guess.
 rebound to a new worker. Fixed in 0.24.0 / 0.25.0.
 
 **Fix.** Upgrade. Remember that `ParserConfig` is applied once and is
-**immutable** for a stream's lifetime — `reset()` keeps it; use a new client for
+**immutable** for a stream's lifetime. `reset()` keeps it, so use a new client for
 different flags.
 
 ---
 
 ## Duplicate React keys, or the document shrinks after an error
 
-**Cause.** Two parser generations merged under colliding block ids after a
-worker restart. Fixed: a restart now starts a clean generation and warns.
+**Cause.** After a worker restart, blocks from the old and the new parser were merged under
+the same ids. Fixed: a restart now starts the document clean and warns.
 
 **Fix.** Upgrade. In development you will see "the parser was rebuilt on a new
 worker … document restarted".
@@ -212,10 +212,10 @@ worker … document restarted".
 
 ## A missed final render, or a frame-late "done"
 
-**Cause.** rAF coalescing (`coalesce: true` on the React hooks' internal client,
-`batch: true` on the DOM mount).
+**Cause.** Updates are grouped into one per animation frame (`coalesce: true` on the React
+hooks' internal client, `batch: true` on the DOM mount).
 
-**Fix.** Nothing — the finalize patch always flushes **synchronously**, and
+**Fix.** None needed: the finalize patch always flushes **synchronously**, and
 `reset()` cancels the pending frame. If you own the client and need every patch
 synchronously, construct it with `coalesce: false` (the constructor default).
 
@@ -223,9 +223,9 @@ synchronously, construct it with `coalesce: false` (the constructor default).
 
 ## First-token latency spike
 
-**Cause.** WASM init is on the critical path for the first stream.
+**Cause.** The first stream has to wait for the WASM to initialize.
 
-**Fix.** Warm the pool on route entry:
+**Fix.** Warm the pool when the user enters the route:
 
 ```tsx
 useEffect(() => { getDefaultPool().warm(); }, []);
@@ -251,7 +251,7 @@ Checked in Chromium by `web/delivery.smoke.mjs`:
 ## React Native: "use the brookmd-react-native package"
 
 **Cause.** Metro resolved `brookmd`'s `react-native` field, which maps the asset
-resolver to a shim that throws — the Web Worker path cannot work on Hermes.
+resolver to a shim that throws, because the Web Worker path cannot work on Hermes.
 
 **Fix.** Install **`brookmd-react-native`**, which runs the same Rust core
 natively over JSI (RN ≥ 0.76, new architecture).
@@ -265,9 +265,9 @@ natively over JSI (RN ≥ 0.76, new architecture).
   Turn it on only if you need the parser to still hold the whole document.
   The server renderers pin it on regardless.
 - `virtualize` applies `content-visibility: auto` to **closed** blocks (hundreds
-  of blocks and up). It never defers the tail. Beware `flex`/`grid` parents.
-- `stickToBottom` is CSS-only: it emits a snap sentinel, and you must add
+  of blocks and up). It never defers the tail. Be careful with `flex`/`grid` parents.
+- `stickToBottom` is CSS-only: it renders a snap target, and you must add
   `scroll-snap-type: y proximity` to your scroll container. Safari re-snap is
   best-effort.
-- Read `getMetrics().retainedBytes` / `wasmMemoryBytes` to confirm — but note
-  worker-level numbers are shared by every stream multiplexed onto that worker.
+- To confirm, read `getMetrics().retainedBytes` / `wasmMemoryBytes`. Worker-level numbers
+  are shared by every stream on that worker.

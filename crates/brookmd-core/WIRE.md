@@ -3,18 +3,17 @@
 **Wire contract version: 1.3.0**
 
 This document specifies the JSON wire format produced by `brookmd-core` and
-consumed by any renderer. It is the stable, versioned boundary between the
+consumed by any renderer. The format is the stable, versioned boundary between the
 parser core (Rust → WebAssembly, or a future native embedding) and a rendering
-layer in any language. The current JavaScript renderer is one consumer; native
+layer in any language. The current JavaScript renderer is one consumer. Native
 consumers (for example a React Native, Swift, or Kotlin binding) can implement
 against this document alone.
 
 Covered releases: **npm `brookmd` 0.31.0** and **crate `brookmd-core` 0.28.0**.
 
-The contract version tracks the *wire shape*, not the library version. It changes
-independently: a library release that leaves every shape below byte-identical
-keeps the wire version unchanged. See [Stability policy](#stability-policy) for what a
-version bump means.
+The contract version tracks the *wire shape*, not the library version, and changes
+independently of it. A library release that leaves every shape below
+byte-identical keeps the wire version unchanged. See [Stability policy](#stability-policy) for what a version bump means.
 
 All line references in this document point at the source as of the commit that
 introduced it (crate version 0.20.3).
@@ -33,8 +32,8 @@ consumer parses it once (`JSON.parse`, or any JSON decoder):
 | `finalize()` | a `Patch` object | `src/lib.rs:139-143` |
 | `allBlocks()` | a `Block[]` array | `src/lib.rs:155-159` |
 
-All three serialize through `serde_json::to_string`. There is no binary or
-`serde_wasm_bindgen` object path on the live boundary. Field order in every
+All three serialize through `serde_json::to_string`. The live boundary has no
+binary or `serde_wasm_bindgen` object path. Field order in every
 object below is the serializer's declaration order and is stable.
 
 The same bytes are available without the `wasm` feature: the pure `wire`
@@ -61,14 +60,14 @@ thin wrapper over it.
 
 Both keys are always present; either array may be empty.
 
-- **`newly_committed`** — blocks that just became permanent on this call. They
+- **`newly_committed`**: blocks that just became permanent on this call. They
   are final: `open = false`, `speculative = false`, and they will **never be
   emitted again** by any later `append`/`finalize`. A consumer appends them to
   its committed history and never revisits them.
-- **`active`** — the blocks still being built at the document tail. On every
+- **`active`**: the blocks still being built at the document tail. On every
   `append` the parser re-emits the **full** current state of each active block
   (including its complete, growing `html`). A consumer **replaces its entire
-  active region wholesale** with this array on each patch; it must not attempt to
+  active region** with this array on each patch; it must not attempt to
   diff or merge into the previous `active` array positionally.
 
 At `finalize`, any remaining active blocks are emitted with `open = false` and
@@ -77,8 +76,8 @@ consumer treats the final patch's `active` blocks as committed.
 
 ### Re-emit floor (complexity)
 
-Re-emitting each active block's full `html` every `append` is an intentional part
-of the contract, not an implementation detail. Its cost is
+Re-emitting each active block's full `html` on every `append` is an intentional
+part of the contract, not an implementation detail. Its cost is
 `O(size-of-active-block)` per `append`. For a single very large block that stays
 open across many chunks (for example one giant fenced code block streamed in
 small pieces), the total emitted bytes are therefore `O(n²/chunk)` in the block's
@@ -137,9 +136,9 @@ to render as raw HTML (`src/blocks.rs:16-19`). Raw-HTML pass-through is off by
 default; see the `setUnsafeHtml` / `setHtmlSanitize` / `setBlockHtml`
 configuration in `src/lib.rs`.
 
-`html` carries **no trailing newline** — the line terminator that follows a
-top-level block belongs to the document, not to the block. Concatenating blocks
-into one document string therefore has a defined rule; see §12.
+`html` carries **no trailing newline**: the line terminator that follows a
+top-level block belongs to the document, not to the block. To concatenate blocks
+into one document string, follow the rule in §12.
 
 ---
 
@@ -210,7 +209,7 @@ The twelve tags and their `data` shapes:
 | `type` | `data` (default, `setBlockData` off) | `data` (`setBlockData` on) | Source |
 | --- | --- | --- | --- |
 | `Paragraph` | *(no `data` key)* | *(unchanged)* | `blocks.rs:214-217` |
-| `Heading` | integer level `1`–`6` | `{ level, text, id }` — **polymorphic** | `blocks.rs:59,221-224,273-277` |
+| `Heading` | integer level `1` to `6` | `{ level, text, id }` (**polymorphic**) | `blocks.rs:59,221-224,273-277` |
 | `CodeBlock` | `{ lang, meta? }` (`lang` string or `null`) | `{ lang, meta?, code }` (`code` = decoded source) | `blocks.rs:86,160-172,246-248` |
 | `MathBlock` | *(no `data` key)* | `{ latex }` (decoded LaTeX source) | `blocks.rs:82,253-256,291-293` |
 | `Mermaid` | *(no `data` key)* | *(unchanged)* | `blocks.rs:83,214-217` |
@@ -251,7 +250,7 @@ Two facts a consumer must handle:
 1. **`Heading` is polymorphic.** With the channel off, `Heading.data` is a bare
    integer (the level). With it on, `Heading.data` is an object
    `{ level, text, id }`. A consumer **must branch on the JSON type of
-   `Heading.data`** (number vs. object) — never assume one form.
+   `Heading.data`** (number vs. object) and never assume one form.
    (`src/blocks.rs:221-224`.)
 2. **Absence of the `data` key is meaningful.** For `MathBlock`, `Blockquote`, and
    `Table`, "no `data` key" is exactly how the off-mode is expressed. A consumer
@@ -265,35 +264,36 @@ Payload shapes when the channel is on:
   anchor slug of `text`.
 - **`CodeBlock.data`** (`src/blocks.rs:160-172`): `{ lang: string|null, meta?:
   string, code?: string }`. `lang` is the info string's first word; `meta` is the
-  trimmed REMAINDER of the same info string (```` ```ts title="x.ts" ````), raw
-  (undecoded) like `lang`, always-on but **omitted entirely** when the fence
-  carried none — so a fence without meta is byte-identical to before. `code`
-  (decoded source) is present only when the channel is on and is omitted
-  otherwise. `meta` has no HTML counterpart (there is no `data-meta` attribute).
-  Streaming timing: `meta` appears once it can no longer change — when the
+  trimmed remainder of the same info string (```` ```ts title="x.ts" ````), raw
+  (undecoded) like `lang`. It does not depend on the channel, but is **omitted
+  entirely** when the fence carried none, so a fence without meta is
+  byte-identical to before. `code` (decoded source) is present only when the
+  channel is on and is omitted otherwise. `meta` has no HTML counterpart (there
+  is no `data-meta` attribute).
+  During streaming, `meta` appears once it can no longer change: when the
   opening fence line is terminated by a newline, or at `finalize` (which settles
   a document that ends mid-opener-line). `lang`, the first word, needs no such
   wait. Both the full path and the streaming caches apply the same rule, so an
   open block's `data` matches the one-shot parse of the same prefix.
-  `code` is the body as RENDERED, not the verbatim source slice: it is exactly
+  `code` is the body as rendered, not the verbatim source slice: it is exactly
   `decodeCodeText(block.html)`, so an indented opening fence (```` ```` ```` at
-  1–3 columns) has already shed that indent from every line, per CommonMark
-  §4.5, and an indented code block has already shed its 4 columns. That is what
-  makes it correct to paste — a copy button emitting the raw slice would carry
+  1 to 3 columns) has already shed that indent from every line, per CommonMark
+  §4.5, and an indented code block has already shed its 4 columns. This
+  makes it correct to paste: a copy button emitting the raw slice would carry
   the container's indentation back in.
-- **`MathBlockData`** (`src/blocks.rs:291-293`): `{ latex: string }` — the decoded
+- **`MathBlockData`** (`src/blocks.rs:291-293`): `{ latex: string }`, the decoded
   LaTeX source.
 - **`ListData`** (`src/blocks.rs:156-167`): `{ ordered: bool, start?: number,
   items?: [{ html }, …] }`. `start` is the ordered-list start number; `items`
   carries each `<li>`'s inner HTML. Both are omitted when empty/off. An item
-  bearing any BLOCK child (a loose paragraph, a nested list, a fence, a quote)
-  brackets that child with a newline, so its `html` both starts and ENDS with
+  bearing any block child (a loose paragraph, a nested list, a fence, a quote)
+  brackets that child with a newline, so its `html` both starts and ends with
   `\n` (`"\n<p>a</p>\n"`); a tight single-paragraph item stays bare (`"first"`).
 - **`TableData`** (`src/blocks.rs:312-326`): `{ headers: [{ text, html }, …], rows:
   [[{ text, html }, …], …], aligns: (string|null)[] }`. Each `aligns` entry is
   `"left"`, `"center"`, `"right"`, or `null`.
 - **`ContainerData`** (blockquote `nested`, and alert `nested`)
-  (`src/blocks.rs:355-365`): `{ nested: [{ html }, …] }` — the pre-rendered HTML of
+  (`src/blocks.rs:355-365`): `{ nested: [{ html }, …] }`, the pre-rendered HTML of
   each inner sub-block. The wrapper element itself is not in `nested`.
 
 ---
@@ -302,7 +302,7 @@ Payload shapes when the channel is on:
 
 Every `kind` example below is byte-exact against the golden regression strings in
 `tests/block_kind_serde_golden.rs` (verified passing at commit `bf308d3`). Whole
-`Block`/`Patch` envelopes wrap these `kind` bytes in the field order of §2–§3.
+`Block`/`Patch` envelopes wrap these `kind` bytes in the field order of §2 and §3.
 
 **Unit kinds (no `data`):**
 
@@ -316,7 +316,7 @@ Every `kind` example below is byte-exact against the golden regression strings i
 {"type":"Table"}
 ```
 
-**Heading — polymorphic:**
+**Heading (polymorphic):**
 
 ```json
 {"type":"Heading","data":2}
@@ -411,7 +411,7 @@ rule keeps a consumer forward-compatible across additive changes.
   `speculative`, or any `data` field).
 - Changing the JSON type of any field.
 - Changing the `Patch` envelope shape (`newly_committed` / `active`).
-- Changing id semantics (§4) or commit semantics (§5) — for example making a
+- Changing id semantics (§4) or commit semantics (§5), for example making a
   committed block re-emit, or making ids non-monotonic.
 - Changing the polymorphism of `Heading.data`, or which kinds carry / omit the
   `data` key.
@@ -421,22 +421,22 @@ out in release notes.
 
 **Version history:**
 
-- **1.3.0, clarified** — a block may start or end in the middle of a line (§3). No
+- **1.3.0, clarified**: a block may start or end in the middle of a line (§3). No
   field or type changed, so the version did not either.
-- **1.3.0** — additive optional `data` fields: `CodeBlockData.meta` (always-on
+- **1.3.0**: additive optional `data` fields: `CodeBlockData.meta` (always-on
   fence info-string remainder; key absent when the fence has none) and
   `ListItemData.start` (absolute source byte offset per item, present only
   under `blockData`; absent for nested items). With neither feature exercised
   the wire is byte-identical to 1.2.0; consumers that ignore unknown keys are
   unaffected either way.
-- **1.2.0** — opt-in **wire delta mode** (§11): with `setWireDelta(true)`,
+- **1.2.0**: opt-in **wire delta mode** (§11): with `setWireDelta(true)`,
   active blocks re-emitted across appends may carry `html_delta` (a verified
   splice against their previous emit) instead of full `html`, retiring the §2
   re-emit floor. Additive: with the mode off (default) the wire is
   byte-identical to 1.1.0, and consumers that never enable it are unaffected.
-- **1.1.0** — rendered-HTML pending-link marker renamed `data-flux-pending` →
+- **1.1.0**: rendered-HTML pending-link marker renamed `data-flux-pending` →
   `data-brook-pending` with the project rename; envelope structure unchanged.
-- **1.0.0** — initial published wire contract.
+- **1.0.0**: initial published wire contract.
 
 ---
 
@@ -446,9 +446,9 @@ A renderer implemented against this contract should:
 
 - [ ] Parse `append`/`finalize` output as a `Patch`; parse `allBlocks()` output as
       a `Block[]`.
-- [ ] Treat `newly_committed` blocks as **immutable** — append to history, never
+- [ ] Treat `newly_committed` blocks as **immutable**: append to history, never
       revisit or re-render them.
-- [ ] Replace the **entire** active region wholesale from each patch's `active`
+- [ ] Replace the **entire** active region from each patch's `active`
       array; do not diff into the prior `active` positionally.
 - [ ] Key rendering on `id` (stable, monotonic per parser instance) so committed
       blocks reconcile in place, and skip re-rendering a committed block whose
@@ -477,7 +477,7 @@ A renderer implemented against this contract should:
 the §2 re-emit floor: an `active` block that was present (same `id`) in the
 **immediately preceding patch's `active` array** may serialize as a **splice**
 against that previous emit instead of carrying its full `html`. Everything else
-is unchanged — `newly_committed` blocks always carry full `html`, `allBlocks()`
+is unchanged: `newly_committed` blocks always carry full `html`, `allBlocks()`
 always returns full `html`, and with the mode off (the default) the wire is
 byte-identical to contract v1.1.0.
 
@@ -509,9 +509,9 @@ where `previous_html` is the block's html as of the previous patch (whether that
 arrived full or was itself reconstructed from a delta), and `keep` is expressed
 twice so every language slices in its native unit:
 
-- **`keep_bytes`** — prefix length in **UTF-8 bytes** (Rust/C/byte-oriented
+- **`keep_bytes`**: prefix length in **UTF-8 bytes** (Rust/C/byte-oriented
   consumers).
-- **`keep_units`** — the same prefix in **UTF-16 code units** (JavaScript,
+- **`keep_units`**: the same prefix in **UTF-16 code units** (JavaScript,
   Kotlin/JVM, and other UTF-16-string consumers: `previous.slice(0, keep_units)
   + append`).
 
@@ -530,15 +530,15 @@ The parser emits a delta for an active entry **iff** all of:
 
 Otherwise the entry carries full `html`. The kept prefix is established by
 **byte comparison against the previously emitted html**, never by structural
-inference — a delta can therefore never reconstruct bytes that differ from the
+inference, so a delta can never reconstruct bytes that differ from the
 parser's own state. An unchanged re-emit serializes as a delta with
 `append: ""`.
 
 ### 11.3 Consumer obligations
 
 - Maintain the active region's reconstructed `html` per block id between
-  patches (the §2 rule — replace the active region wholesale — still applies;
-  "wholesale" now means "after reconstruction").
+  patches (the §2 rule still applies: replace the entire active region, now after
+  reconstruction).
 - Treat a delta whose base id is missing as a hard protocol error (it cannot
   occur under rule 2 unless patches were dropped or applied out of order).
 - A consumer that never calls `setWireDelta(true)` needs none of this and
@@ -553,17 +553,17 @@ across any number of appends are `O(n)`: the growth arrives once through
 long-block shapes (open fence, list, table, blockquote, paragraph runs). For
 content whose already-emitted prefix legitimately rewrites mid-stream (late
 delimiter resolution rewriting early bytes), rule 3 degrades that patch to a
-full re-emit — correctness always wins over compression.
+full re-emit, because correctness always takes priority over compression.
 
 ---
 
 ## 12. Document assembly (the `cr()` join)
 
-brookmd's product is a **per-block** wire: a consumer stamps one DOM node (or one
-framework element) per `Block` and never needs a whole-document string. "The
-document as one string" exists only at an *assembly point* — `renderToString`,
-a static-site build step, a spec harness. This section defines that join, so
-every assembly point produces the same bytes.
+The wire is **per-block**: a consumer stamps one DOM node (or one framework
+element) per `Block` and never needs a whole-document string. The document exists
+as one string only at an *assembly point*, such as `renderToString`, a static-site
+build step, or a spec harness. This section defines that join, so every assembly
+point produces the same bytes.
 
 **Invariant.** A `Block.html` never ends with a newline. The newline that a
 reference CommonMark/GFM renderer emits after each top-level block is a
@@ -591,15 +591,15 @@ if out and not out.endswith("\n"): out += "\n"
 newline-free at the end in practice: a raw HTML block (`setUnsafeHtml(true)`,
 or a sanitized type-6/7 block under `setBlockHtml(true)`) serializes its own
 trailing newline as part of its content. An unconditional
-join would double it and diverge from the reference — CommonMark 0.31 examples
-148, 152, 167, 188 and 191 are precisely that case. The conditional test costs
+join would double it and diverge from the reference. CommonMark 0.31 examples
+148, 152, 167, 188 and 191 are exactly that case. The conditional test costs
 one byte comparison at a push that already happens.
 
 **Assembly points that implement this rule:** `renderToString` in the npm
 package (`packages/brookmd/src/server.tsx`), and the `join_document` helper in
-both spec harnesses (`tests/cmark_spec.rs`, `tests/gfm_spec.rs`) — which is why
-the byte-exact tallies (652/652 CommonMark, 24/24 GFM extensions) measure real
-public behaviour. The DOM and React renderers stamp one node per block and never
+both spec harnesses (`tests/cmark_spec.rs`, `tests/gfm_spec.rs`). The byte-exact
+tallies (652/652 CommonMark, 24/24 GFM extensions) therefore measure real public
+behaviour. The DOM and React renderers stamp one node per block and never
 build a document string, so the rule does not apply to them.
 
 ---
@@ -607,7 +607,7 @@ build a document string, so the rule does not apply to them.
 ## Appendix: informative, not contractual
 
 The following are **not** part of the core wire contract. They are documented so
-native binding authors know where the boundary lies. They may change without a
+native binding authors know where the boundary is. They may change without a
 wire contract version bump.
 
 ### A. JavaScript worker transport envelope
@@ -620,9 +620,9 @@ a transport message (`FromWorker`, `src/types-core.ts:435-457`):
   appendedBytes, parseMicros, retainedBytes, wasmMemoryBytes, final?, epoch? }
 ```
 
-Only the `patch` string's contents are the core wire contract (§2–§8). The
-surrounding fields — `streamId`, byte/timing/memory telemetry, `final`, and the
-reset-generation `epoch` — are a transport concern of the JavaScript client and
+Only the `patch` string's contents are the core wire contract (§2 to §8). The
+surrounding fields (`streamId`, byte/timing/memory telemetry, `final`, and the
+reset-generation `epoch`) are a transport concern of the JavaScript client and
 are versioned separately from this document. A native embedding that calls the
 parser directly never sees this envelope.
 
@@ -631,7 +631,7 @@ parser directly never sees this envelope.
 When the JavaScript client reprocesses a diverged prefix, it applies its own id
 policy on top of the parser's ids (`src/client.ts:811-853`): a changed block that
 positionally replaces an old one **adopts the old position's id** (so a stateful
-override — a paginated table, an expanded `<details>` — keeps its DOM/component
+override, such as a paginated table or an expanded `<details>`, keeps its DOM/component
 instance across the swap), and a net-new position offsets the raw parser id by an
 `idNamespace` stride to avoid collision.
 

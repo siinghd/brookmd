@@ -1,15 +1,15 @@
 # brookmd-core
 
-An incremental, streaming-aware CommonMark + GFM parser core. It is the Rust
-engine behind the [`brookmd`](https://www.npmjs.com/package/brookmd) npm package,
-exposed here as a standalone crate for native Rust consumers.
+An incremental, streaming-aware CommonMark + GFM parser core, published as a
+standalone crate for native Rust consumers. It is the Rust engine behind the
+[`brookmd`](https://www.npmjs.com/package/brookmd) npm package.
 
 Feed the document in chunks as they arrive. Each `append` returns a `Patch`
 describing which blocks just became permanent ("committed") and which are still
 being built ("active"). Committed blocks never change again; active blocks may
 flicker as more input arrives. Every block carries a stable, monotonic ID so a UI
 layer can reconcile in place. Block scanning, inline tokenizing, and safe HTML
-rendering are all in-house — there are no other parser dependencies.
+rendering are all in-house, so there are no other parser dependencies.
 
 ## Example
 
@@ -42,9 +42,9 @@ enabled per parser through builder methods, e.g.
 
 ## Feature flags
 
-- `wasm` (default) — compiles the wasm-bindgen `BrookParser` glue used by the
+- `wasm` (default): compiles the wasm-bindgen `BrookParser` glue used by the
   `brookmd` JS package.
-- `perf_counters` — deterministic work counters used by the complexity-scaling
+- `perf_counters`: deterministic work counters used by the complexity-scaling
   tests. Off by default.
 
 Native Rust consumers who only need the `StreamParser` API can skip wasm-bindgen
@@ -57,15 +57,15 @@ brookmd-core = { version = "0.25", default-features = false }
 
 ## Wire format
 
-Blocks and patches serialize to a stable, language-agnostic JSON wire format —
-see [WIRE.md](WIRE.md) (wire contract v1.3.0). Native consumers can produce the
+Blocks and patches serialize to a stable, language-agnostic JSON wire format.
+See [WIRE.md](WIRE.md) (wire contract v1.3.0). Native consumers can produce the
 same bytes as the WASM/JS boundary via `wire::patch_to_json` / `wire::blocks_to_json`.
 
 Contract v1.2.0 adds the opt-in **wire delta mode**
 (`StreamParser::set_wire_delta`): active blocks re-emitted across appends
 serialize as verified `html_delta` splices against their previous emit instead
-of full `html`, making total emitted bytes O(n) for a block that grows across
-many appends (WIRE.md §11). Off by default — the default wire stays
+of full `html`. This makes total emitted bytes O(n) for a block that grows across
+many appends (WIRE.md §11). The mode is off by default, and the default wire stays
 byte-identical to v1.1.0. A consumer that enables it reconstructs
 `prev[..keep] + append` per patch; the npm and React Native packages do this
 transparently.
