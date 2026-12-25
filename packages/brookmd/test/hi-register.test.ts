@@ -370,3 +370,47 @@ test("no built-in pattern can match the empty string", () => {
     expect(st.pos).toBe(1);
   }
 });
+
+// ---------------------------------------------------------------------------
+// `lineSafe`
+
+import { streamAndCheck } from "./hi-stream";
+
+const NOTES: LanguageDef = {
+  pats: [
+    ["com", /\/\*[\s\S]*?(?:\*\/|$)/y],
+    ["str", /"(?:\\.|[^"\\\n])*"?/y],
+    ["ident", /[A-Za-z_]\w*/y],
+    ["pun", /[<>/*=]/y],
+    ["ws", /\s+/y],
+  ],
+  lineSafe: true,
+};
+const NOTES_SRC = 'a = "b"\n/* open\n"still" > open\n*/\nc = "d\n<e> = f\ng = h\n';
+
+test("a lineSafe language keeps its finished lines while it streams", () => {
+  try {
+    registerLanguage("brooknotes", NOTES);
+    for (let seed = 1; seed <= 30; seed++) {
+      const st = streamAndCheck("brooknotes", NOTES_SRC, seed, 1 + (seed % 9));
+      expect(st.freeze).toBe(true);
+      expect(st.c).toBeGreaterThan(NOTES_SRC.length / 2);
+    }
+    // Nothing inside a comment that is still open is settled.
+    const st = createInc("brooknotes")!;
+    incHighlight(st, "a\n/* b\nc\nd\ne\n");
+    expect(st.c).toBe(2);
+  } finally {
+    __resetLanguages();
+  }
+});
+
+test("a lineSafe table under the name html is cut at line ends, not after `>`", () => {
+  try {
+    registerLanguage("html", { ...NOTES, pats: [["str", />+=?/y], ...NOTES.pats] });
+    // `>` then `>`: a cut between them would split one token in two.
+    for (let seed = 1; seed <= 30; seed++) streamAndCheck("html", "a >>>>>= b\n>>>> c\nd >>\n", seed, 2);
+  } finally {
+    __resetLanguages();
+  }
+});

@@ -279,11 +279,12 @@ const yamlPats: Pat[] = [
 ];
 
 // toml. `[table]` / `[[array]]` headers are `sel` and only at the start of a
-// line (`^` under `m` reads bytes BEHIND the cursor, which are always settled);
+// line (`^` under `m` reads bytes BEHIND the cursor, which are always settled, and
+// also matches after \r, U+2028 and U+2029, so the header has to stop there too);
 // `key =` is `attr` through a lookahead of at most three characters.
 const tomlPats: Pat[] = [
   ["com", /#[^\n]*/y],
-  ["sel", /^\[\[?[^\]\n]*\]\]?/my],
+  ["sel", /^\[\[?[^\]\n\r\u2028\u2029]*\]\]?/my],
   ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
   ["str", /'[^'\n]*'/y],
   ["lt", /\b(?:true|false)\b/y],
@@ -328,6 +329,8 @@ const dockerPats: Pat[] = [
 interface LangEntry {
   pats: Pat[];
   kw?: Set<string>;
+  /** Only ever set by {@link registerLanguage}; see {@link LanguageDef.lineSafe}. */
+  lineSafe?: boolean;
 }
 
 /**
@@ -380,7 +383,6 @@ export function __builtinLangs(): string[] {
   return BUILTIN.slice();
 }
 
-/** @internal Whether `lang` has a tokenizer table (built-in or registered). */
 /**
  * Whether `lang` currently resolves to a table supplied through
  * {@link registerLanguage} — including a built-in name the caller replaced. The
@@ -391,6 +393,11 @@ export function isRegisteredLang(lang: string): boolean {
   return REGISTERED.has(lang.toLowerCase());
 }
 
+/** @internal Whether `lang` was registered with {@link LanguageDef.lineSafe}. */
+export function isLineSafe(lang: string): boolean {
+  return LANGS[lang.toLowerCase()]?.lineSafe === true;
+}
+
 /** @internal Test-only: restore the built-in tables and forget registrations. */
 export function __resetLanguages(): void {
   for (const k of Object.keys(LANGS)) delete LANGS[k];
@@ -398,6 +405,7 @@ export function __resetLanguages(): void {
   REGISTERED.clear();
 }
 
+/** @internal Whether `lang` has a tokenizer table (built-in or registered). */
 export function hasLang(lang: string): boolean {
   return LANGS[lang.toLowerCase()] !== undefined;
 }
@@ -596,6 +604,20 @@ export interface LanguageDef {
   pats: Array<[token: string, re: RegExp]>;
   /** Words an `ident` token is promoted to `kw` for. Stored as a `Set`. */
   kw?: Iterable<string>;
+  /**
+   * Your promise that a finished line keeps its tokens whatever follows it, so a
+   * streaming block can keep the lines it has highlighted instead of redoing the
+   * whole block on every patch. It holds when:
+   *
+   * - `ws` matches every newline that is not inside another token, and no other
+   *   pattern starts on whitespace;
+   * - a form that can cross a newline (a block comment, a multi-line string) also
+   *   matches when its terminator is missing, up to the end of the input;
+   * - no lookahead reads past the end of its line.
+   *
+   * A wrong promise leaves wrong colours in the block. Defaults to `false`.
+   */
+  lineSafe?: boolean;
 }
 
 /**
@@ -604,7 +626,7 @@ export interface LanguageDef {
  *     registerLanguage(["hcl", "tf"], {
  *       pats: [
  *         ["com", /#.+/y],
- *         ["str", /"(?:\\.|[^"\\\n])*("|)/y, true],
+ *         ["str", /"(?:\\.|[^"\\\n])*"?/y],
  *         ["num", /\b\d+(?:\.\d+)?/y],
  *         ["ident", /\w+/y],
  *         ["pun", /[=[\]{}(),.]/y],
@@ -622,10 +644,10 @@ export interface LanguageDef {
  *
  * A registered language highlights exactly like a built-in one when its block
  * closes. While the block is still STREAMING it is re-tokenized from the top on
- * each patch instead of growing a frozen prefix: the frozen-prefix rule needs to
- * know which of a table's forms can run past a newline (a block comment, a
- * multi-line string), and a caller-supplied table does not say. The size cap in
- * the streaming path bounds that work; nothing about the settled markup differs.
+ * each patch instead of growing a frozen prefix, and shows plain text past 8 KB:
+ * the frozen-prefix rule needs to know which of a table's forms can run past a
+ * newline (a block comment, a multi-line string), and a table does not say unless
+ * it sets {@link LanguageDef.lineSafe}. The settled markup is the same either way.
  *
  * Highlighting runs on whatever code the document contains, and on a server it
  * runs to completion in one go. A form that scans ahead for a terminator, such as
@@ -679,7 +701,7 @@ export function registerLanguage(names: string | string[], def_: LanguageDef): v
   }
   const kw = def_.kw === undefined ? undefined : new Set(def_.kw);
   // One entry shared by every alias, exactly as the built-in table does it.
-  const entry: LangEntry = kw === undefined ? { pats } : { pats, kw };
+  const entry: LangEntry = { pats, kw, lineSafe: def_.lineSafe === true };
   for (const name of list) {
     const key = name.toLowerCase();
     LANGS[key] = entry;

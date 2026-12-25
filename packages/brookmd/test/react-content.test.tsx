@@ -317,7 +317,10 @@ parserTest("fallback: server HTML hydrates without a warning, then gives way to 
     expect(host.innerHTML).toContain("live <strong>text</strong>");
     expect(host.innerHTML).not.toContain("history");
     expect(recoverable).toEqual([]);
-    expect(consoleError.mock.calls).toEqual([]);
+    // Other suites leave never-ready fake workers behind, whose 20 s timers may log
+    // during this test. This one's worker is known to be ready: it rendered above.
+    const ours = consoleError.mock.calls.filter((args: unknown[]) => !args.some((a) => /worker did not become ready/.test(String(a))));
+    expect(ours).toEqual([]);
     await act(async () => root.unmount());
   } finally {
     consoleError.mockRestore();

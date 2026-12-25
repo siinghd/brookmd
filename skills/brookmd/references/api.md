@@ -31,6 +31,7 @@ is no default export; import from the narrowest subpath you need.
 | `brookmd/svelte` | `brookMarkdown`, `tailBlockId`, `brookMarkdownString` | yes |
 | `brookmd/solid` | `BrookMarkdown`, `mountSolid`, `setupTailBlockId`, `createTailBlockId`, `setupBrookMarkdownString`, `createBrookMarkdownString` | yes |
 | `brookmd/highlight` | `highlight`, `supportedLangs`, `escapeHtml`, `stepHighlight`, `registerLanguage` (**since 0.30.0**) | yes (pure strings) |
+| `brookmd/languages` (**new**) | 18 `LanguageDef` tables for `registerLanguage`: `dart`, `elixir`, `graphql`, `haskell`, `hcl`, `ini`, `lua`, `makefile`, `nix`, `perl`, `powershell`, `protobuf`, `r`, `scala`, `scss`, `svelte`, `vue`, `zig`; `registerAllLanguages()` registers them all with their usual aliases | yes |
 | `brookmd/html-to-react` | `htmlToReact`, `parseTrustedHtml`, `wrapLink`, `safeUrl`, `decodeEntities` | yes |
 | `brookmd/block-props` | `blockProps`, `extractLang`, `htmlAttrs` | yes |
 | `brookmd/worker-core` | `WorkerCore`; types `ParserLike`, `WorkerCoreDeps` | yes |

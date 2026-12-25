@@ -1,4 +1,4 @@
-import { escapeHtml, hasLang, isRegisteredLang, stepHighlight, type HighlightState, type TokenSink } from "./hi";
+import { escapeHtml, hasLang, isLineSafe, isRegisteredLang, stepHighlight, type HighlightState, type TokenSink } from "./hi";
 
 /**
  * Incremental syntax highlighting for an OPEN (streaming) code block.
@@ -230,9 +230,6 @@ const OPENERS: Record<string, Opener[]> = {
   dockerfile: NO_OPENERS,
 };
 
-/** Languages whose checkpoint goes after a `>` instead of after a `\n` (no `ws` pattern). */
-const GT_CHECKPOINT = new Set(["html", "xml"]);
-
 /** Per-block incremental state. Create with {@link createInc}, feed {@link incHighlight}. */
 export interface IncState {
   /** The language key this state's tables were chosen for. */
@@ -242,12 +239,15 @@ export interface IncState {
   /**
    * May this state freeze a prefix at all?
    *
-   * False for a language added through `registerLanguage`: the checkpoint rule
-   * is derived from knowing which of a table's forms can run past a newline, and
-   * a caller-supplied table does not say. Such a block is re-tokenized from the
-   * top on each patch (the {@link CAP} bound still applies) and freezes nothing,
-   * which is the one setting that is safe for ANY pattern list — with `c` at 0
-   * there is no frozen byte to be wrong, and the close-time run is unseeded.
+   * False for a language added through `registerLanguage` without `lineSafe`: the
+   * checkpoint rule is derived from knowing which of a table's forms can run past
+   * a newline, and such a table does not say. A `lineSafe` one has no opener to
+   * watch: its forms match to EOF when unterminated, so no `ws` token, and hence
+   * no checkpoint, can lie inside one. Without the promise a block is
+   * re-tokenized from the top on each patch (the {@link CAP} bound still applies)
+   * and freezes nothing, which is the one setting that is safe for ANY pattern
+   * list — with `c` at 0 there is no frozen byte to be wrong, and the close-time
+   * run is unseeded.
    */
   readonly freeze: boolean;
   /** Settled through here: `[0, c)` of the source will never re-tokenize. */
@@ -325,14 +325,14 @@ export function createInc(lang: string): IncState | null {
   // unbounded forms, and freezing on it against a different table would pin
   // wrong markup for the rest of the stream.
   const known = Object.prototype.hasOwnProperty.call(OPENERS, key) && !isRegisteredLang(key);
-  // A registered language has a tokenizer table but no opener table, so it runs
-  // in the conservative never-freeze mode above. A language with neither has no
+  // A registered language has a tokenizer table but no opener table, so unless it
+  // is `lineSafe` it runs in the conservative never-freeze mode above. A language with neither has no
   // token boundaries at all and opts out entirely.
   if (!known && !hasLang(key)) return null;
   return {
     lang: key,
     openers: known ? OPENERS[key] : NO_OPENERS,
-    freeze: known,
+    freeze: known || isLineSafe(key),
     c: 0,
     frozenHtml: "",
     frozenRev: 0,
@@ -536,7 +536,10 @@ function plainTail(st: IncState, text: string): string {
  */
 function rescan(st: IncState, text: string): string {
   const openers = st.openers;
-  const gt = GT_CHECKPOINT.has(st.lang);
+  // The built-in html/xml table has no `ws` pattern, so its checkpoint goes after a
+  // `>` instead of a `\n`. Asked of the opener table, not of the name, because a
+  // registered table may have replaced it.
+  const gt = openers === HTML_OPENERS;
   const limit = text.length - GAP;
   // The best checkpoint so far, and the tail-output length that goes with it.
   let cp = -1;

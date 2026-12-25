@@ -1,15 +1,15 @@
 {
   "brookmd": {
-    "gzip": 25692,
-    "brotli": 22984
+    "gzip": 25712,
+    "brotli": 23051
   },
   "brookmd/client": {
     "gzip": 7809,
     "brotli": 7050
   },
   "brookmd/react": {
-    "gzip": 25231,
-    "brotli": 22558
+    "gzip": 25263,
+    "brotli": 22591
   },
   "brookmd/stream": {
     "gzip": 4124,
@@ -24,40 +24,44 @@
     "brotli": 3718
   },
   "brookmd/server/react": {
-    "gzip": 11415,
-    "brotli": 10090
+    "gzip": 11426,
+    "brotli": 10120
   },
   "brookmd/dom": {
-    "gzip": 16540,
-    "brotli": 14838
+    "gzip": 16555,
+    "brotli": 14886
   },
   "brookmd/element": {
-    "gzip": 24024,
-    "brotli": 21483
+    "gzip": 24039,
+    "brotli": 21534
   },
   "brookmd/vue": {
-    "gzip": 23311,
-    "brotli": 20942
+    "gzip": 23328,
+    "brotli": 20934
   },
   "brookmd/svelte": {
-    "gzip": 22747,
-    "brotli": 20452
+    "gzip": 22761,
+    "brotli": 20428
   },
   "brookmd/solid": {
-    "gzip": 23191,
-    "brotli": 20806
+    "gzip": 23198,
+    "brotli": 20815
   },
   "brookmd/standalone": {
-    "gzip": 164193,
-    "brotli": 139373
+    "gzip": 164214,
+    "brotli": 139431
   },
   "brookmd/in-process": {
     "gzip": 5421,
     "brotli": 4949
   },
   "brookmd/highlight": {
-    "gzip": 4818,
-    "brotli": 4192
+    "gzip": 4856,
+    "brotli": 4214
+  },
+  "brookmd/languages": {
+    "gzip": 6996,
+    "brotli": 6157
   },
   "brookmd/html-to-react": {
     "gzip": 4261,

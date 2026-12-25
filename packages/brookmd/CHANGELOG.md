@@ -81,6 +81,11 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 - **`<BrookMarkdownStatic>` takes `urlTransform` and `decorators`.**
 - **`examples/`** in the repository: a React chat on Vite, a Next.js App Router app and a
   single HTML file.
+- **`brookmd/languages`**: 18 more languages for the highlighter (Dart, Elixir,
+  GraphQL, Haskell, HCL, INI, Lua, Makefile, Nix, Perl, PowerShell, Protobuf, R,
+  Scala, SCSS, Svelte, Vue, Zig), one by one or with `registerAllLanguages()`. A
+  table passed to `registerLanguage` can now set `lineSafe: true` to stream like a
+  built-in language.
 
 ### Fixed
 

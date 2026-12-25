@@ -25,6 +25,7 @@
     "./standalone": { "types": "./dist/standalone.d.ts", "import": "./dist/standalone.js", "default": "./dist/standalone.js" },
     "./in-process": { "types": "./dist/in-process.d.ts", "import": "./dist/in-process.js", "default": "./dist/in-process.js" },
     "./highlight": { "types": "./dist/hi.d.ts", "import": "./dist/hi.js", "default": "./dist/hi.js" },
+    "./languages": { "types": "./dist/languages.d.ts", "import": "./dist/languages.js", "default": "./dist/languages.js" },
     "./html-to-react": { "types": "./dist/html-to-react.d.ts", "import": "./dist/html-to-react.js", "default": "./dist/html-to-react.js" },
     "./block-props": { "types": "./dist/block-props.d.ts", "import": "./dist/block-props.js", "default": "./dist/block-props.js" },
     "./worker-core": { "types": "./dist/worker-core.d.ts", "import": "./dist/worker-core.js", "default": "./dist/worker-core.js" },

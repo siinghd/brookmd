@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { __resetLanguages, highlight, registerLanguage, supportedLangs } from "../src/hi";
+import { costRatio, scaling, SCALING_LIMIT } from "./hi-cost";
 
 // Regression: the JS/TS `rx` and bash `str` patterns used to backtrack
 // quadratically on adversarial input (a `/` followed by thousands of `[`, or a
@@ -85,26 +86,41 @@ test("every supported language tokenizes adversarial input inside the budget", (
 }, 30_000);
 
 // Wall-clock budgets are generous by design, so a merely-quadratic pattern can
-// hide under one at 12 KB. This pins the SHAPE instead: quadrupling the input
-// must cost well under 16x (quadratic) — 4x is linear. Retry once on a noisy
-// box before believing a failure.
+// hide under one at 12 KB. This pins the SHAPE instead (see `scaling`).
+const hexRun = (n: number) => "0x" + "d".repeat(n) + "g";
+
 test("every supported language scales linearly on a hex run", () => {
-  const shape = (n: number) => "0x" + "d".repeat(n) + "g";
-  const time = (lang: string, n: number) => {
-    const t0 = performance.now();
-    highlight(shape(n), lang);
-    return performance.now() - t0;
-  };
   for (const lang of supportedLangs()) {
-    let ratio = Infinity;
-    for (let attempt = 0; attempt < 2 && ratio >= 8; attempt++) {
-      const small = Math.max(time(lang, 6_000), 0.05);
-      const large = time(lang, 24_000);
-      ratio = large / small;
+    const ratio = scaling(lang, hexRun);
+    if (ratio >= SCALING_LIMIT) {
+      throw new Error(`highlight(${lang}) costs ${ratio.toFixed(1)}x as much on one long hex run as on short ones`);
     }
-    if (ratio >= 8) throw new Error(`highlight(${lang}) scales ${ratio.toFixed(1)}x on a 4x larger hex run`);
   }
-});
+}, 60_000);
+
+// `^` under the `m` flag matches after `\r`, U+2028 and U+2029 too, so a pattern that
+// starts with it and only stops at `\n` is retried on every such "line" (toml was).
+test("every supported language scales linearly on lines that end without a newline", () => {
+  for (const lang of supportedLangs()) {
+    for (const unit of ["a\r", "a\u2028", "[\r", "[\u2028", "[\u2029", "[[\u2028", "+\u2028", "@@\u2028"]) {
+      const ratio = scaling(lang, (n) => unit.repeat(n / unit.length), 12_000);
+      if (ratio >= SCALING_LIMIT) throw new Error(`highlight(${lang}) costs ${ratio.toFixed(1)}x on lines of ${JSON.stringify(unit)}`);
+    }
+  }
+}, 60_000);
+
+test("the scaling check does catch a quadratic table", () => {
+  try {
+    // The shape 0.30.0 fixed: a suffix class that overlaps the hex digits.
+    registerLanguage("quadratic", { pats: [["num", /\b0x[\da-fA-F_]+[lLfFdDuU]*\b/y], ["ident", /\w+/y]] });
+    expect(scaling("quadratic", hexRun, 8_000)).toBeGreaterThan(SCALING_LIMIT * 2);
+    // The shape c1f8f1b fixed: a failed scan repeated from every opener.
+    registerLanguage("rescan", { pats: [["com", /\/\*[\s\S]*?\*\//y], ["pun", /[/*{]/y]] });
+    expect(scaling("rescan", (n) => "{/*".repeat(n / 3), 8_000)).toBeGreaterThan(SCALING_LIMIT * 2);
+  } finally {
+    __resetLanguages();
+  }
+}, 60_000);
 
 // A form whose terminator never arrives must not be rescanned from every opener.
 // Each unit below repeats one such opener. This matters most on a server, where
@@ -122,11 +138,6 @@ const UNTERMINATED: Array<[langs: string, unit: string]> = [
 ];
 
 test("an unterminated form costs linear time however often it is reopened", () => {
-  const time = (lang: string, code: string) => {
-    const t0 = performance.now();
-    highlight(code, lang);
-    return performance.now() - t0;
-  };
   // Judged against ordinary punctuation of the same length, timed alongside it:
   // rescanning costs 25x to 300x that at this size and one pass about 1x to 3x.
   const n = 40_000;
@@ -134,15 +145,7 @@ test("an unterminated form costs linear time however often it is reopened", () =
   for (const [langs, unit] of UNTERMINATED) {
     const evil = unit.repeat(Math.floor(n / unit.length));
     for (const lang of langs.split(" ")) {
-      let ratio = Infinity;
-      let bestControl = Infinity;
-      let bestEvil = Infinity;
-      // Best times, so a busy machine that slows one run does not decide it.
-      for (let attempt = 0; attempt < 6 && ratio >= 10; attempt++) {
-        bestControl = Math.min(bestControl, time("js", control));
-        bestEvil = Math.min(bestEvil, time(lang, evil));
-        ratio = bestEvil / bestControl;
-      }
+      const ratio = costRatio(() => highlight(evil, lang), () => highlight(control, "js"), 10);
       if (ratio >= 10) throw new Error(`highlight(${lang}) costs ${ratio.toFixed(0)}x ordinary code on ${JSON.stringify(unit)}`);
     }
   }
