@@ -110,6 +110,10 @@ unchanged at v1.3.0. Rendered HTML changes only where listed under "Changed" and
 
 ### Fixed
 
+- **A finished answer replaced by a streaming one no longer stays on screen.** With
+  `content`, `useBrookMarkdownString` or `setContent`, a regenerated answer appeared only
+  once its first block closed, and the end of the old answer stayed below it until the
+  stream finished. The old text now goes as soon as the new text has been parsed.
 - **A worker file that cannot start no longer leaves the page blank**: another origin, a
   CDN, a moved file, or Vite's pre-bundled dependencies. brookmd starts a copy embedded in
   the package, or parses on the current thread where there is no `Worker`. Failed starts

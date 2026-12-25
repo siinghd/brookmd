@@ -825,6 +825,12 @@ export class BrookClient {
   // padding with the old document's tail, so a shorter replacement trims to the
   // new length on that very notify.
   private staleTrimmed = false;
+  // Length of the text re-fed behind the preserved view. Once the parser has read
+  // that much of a stream that is still going, the new document is what there is to
+  // show, and the old one lets go: a regenerated answer must not sit behind the
+  // previous one until its first block closes. `finalize()` sets Infinity, because
+  // the terminal patch follows and swaps everything in one step.
+  private staleUntil = Infinity;
   // Id offset applied to non-adopted new blocks in a merged view. A divergence
   // reparse restarts core block ids at 0 (fresh parser), and streamed ids are
   // chunk-dependent (tail reparses burn ids) — so a changed block's new id can
@@ -1125,6 +1131,7 @@ export class BrookClient {
     // The terminal patch this triggers must reach subscribers synchronously, not
     // a frame late — mark it so the next emit flushes now even under coalescing.
     this.finalizePending = true;
+    this.staleUntil = Infinity;
     // Record finalized state so append/pipeFrom-mode recovery re-finalizes the
     // re-fed document (setContent already tracked this itself; resetParser clears
     // it). Safe under the documented "drive with append() OR setContent, not
@@ -1291,7 +1298,7 @@ export class BrookClient {
           // a divergence swap in disguise: preserve the displayed view and let
           // the merge adopt identical blocks (an unchanged re-feed re-renders
           // nothing at all).
-          this.softReset(this.getSnapshot());
+          this.softReset(this.getSnapshot(), content.length);
           // `lastContent` was empty, so the append below carries the WHOLE
           // document. A hydrated client therefore needs no resume re-feed — this
           // append IS the re-parse, over the very view softReset just preserved.
@@ -1315,7 +1322,7 @@ export class BrookClient {
         // unchanged blocks keep their identity. An explicit clear (empty new
         // content) stays a hard, immediate reset.
         const displayed = this.getSnapshot();
-        if (content.length > 0 && displayed.length > 0) this.softReset(displayed);
+        if (content.length > 0 && displayed.length > 0) this.softReset(displayed, content.length);
         else this.reset();
         // Same as the whole-document prefix case above: the caller supplied the
         // entire document, so a hydrated client's resume re-feed is redundant
@@ -1558,7 +1565,7 @@ export class BrookClient {
     // Keep the hydrated view on screen across the rebuild, exactly as a
     // setContent divergence swap does — this IS that swap, with the "old"
     // document restored from JSON instead of parsed.
-    this.softReset(this.getSnapshot());
+    this.softReset(this.getSnapshot(), source.length);
     this.append(source);
   }
 
@@ -1612,9 +1619,10 @@ export class BrookClient {
    * the swap is seamless: no empty frame, no container collapse, no scroll
    * clamp, and blocks whose content survives the reprocess never re-render.
    */
-  private softReset(preserve: Block[]) {
+  private softReset(preserve: Block[], length: number) {
     this.staleSnapshot = preserve;
     this.staleTrimmed = false;
+    this.staleUntil = length;
     this.idNamespace += ID_NAMESPACE_STRIDE;
     this.resetParser();
     // Seed the merge cache with the captured view keyed to the fresh (empty)
@@ -1767,8 +1775,9 @@ export class BrookClient {
    *   - still-open block over old content → the old block (never a shrinking
    *     partial where complete content was already on screen); past the old
    *     document's end the live tail streams in as-is;
-   *   - position the reparse hasn't reached → the old block, until the terminal
-   *     patch sets `staleTrimmed` and the view clamps to the new length.
+   *   - position the reparse hasn't reached → the old block, until the reparse has
+   *     caught up or the terminal patch lands: either sets `staleTrimmed`, and the
+   *     view clamps to the new length and shows the open tail.
    *
    * LINEARITY: committed blocks are reference-stable across patches (the store
    * contract), so a base entry pointer-equal to the previous merge's reproduces
@@ -1964,6 +1973,14 @@ export class BrookClient {
           this.mergeCache = null;
           this.collapseStale();
         }
+        // One short of the length: the worker holds back a trailing half surrogate pair.
+        else if (
+          this.staleSnapshot && !this.staleTrimmed && this.store.snapshot.length > 0 &&
+          msg.appendedBytes > 0 && msg.appendedBytes >= this.staleUntil - 1
+        ) {
+          this.staleTrimmed = true;
+          this.mergeCache = null;
+        }
         this.appendedBytes = msg.appendedBytes;
         this.totalParseMicros += msg.parseMicros;
         this.retainedBytes = msg.retainedBytes;
@@ -2077,7 +2094,7 @@ export class BrookClient {
    */
   private refeed(doc: string, done: boolean): void {
     const displayed = this.getSnapshot();
-    if (displayed.length > 0) this.softReset(displayed);
+    if (displayed.length > 0) this.softReset(displayed, doc.length);
     else this.resetParser();
     // The reset above IS the new generation (softReset even preserves the view
     // across it), so the pending-rebind restart must not fire again inside the

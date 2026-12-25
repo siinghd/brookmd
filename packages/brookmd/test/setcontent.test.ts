@@ -163,7 +163,7 @@ function blk(id: number, html: string, open = false): Block {
 function firePatch(
   w: FakeWorker,
   patch: { newly_committed: Block[]; active: Block[] },
-  opts: { final?: boolean } = {},
+  opts: { final?: boolean; appendedBytes?: number } = {},
 ) {
   const sid = (w.sent[0] as { streamId: number }).streamId;
   const epochs = w.sent
@@ -173,7 +173,7 @@ function firePatch(
     type: "patch",
     streamId: sid,
     patch: JSON.stringify(patch),
-    appendedBytes: 0,
+    appendedBytes: opts.appendedBytes ?? 0,
     parseMicros: 0,
     retainedBytes: 0,
     wasmMemoryBytes: 0,
@@ -445,4 +445,40 @@ test("public reset() still hard-clears even while a preserved view is live", () 
   client.reset();
   expect(notifies).toBe(before + 1); // displayed view counted as content → clear notify
   expect(client.getSnapshot()).toEqual([]);
+});
+
+test("a finished answer replaced by a streaming one gives way once the parser has caught up", () => {
+  const { client, created } = setup();
+  client.setContent("v1", { done: true });
+  const w = created[0];
+  const gen0 = committedGen0(client, w); // 3 blocks
+
+  // "Regenerate": the new answer is one paragraph that stays open for a while.
+  client.setContent("New ans");
+  expect(client.getSnapshot()).toBe(gen0); // nothing parsed yet: no blank frame
+  firePatch(w, { newly_committed: [], active: [blk(0, "<p>New", true)] }, { appendedBytes: 3 });
+  expect(client.getSnapshot().map((b) => b.html)).toEqual(gen0.map((b) => b.html)); // still behind
+  firePatch(w, { newly_committed: [], active: [blk(0, "<p>New ans", true)] }, { appendedBytes: 7 });
+  expect(client.getSnapshot().map((b) => b.html)).toEqual(["<p>New ans"]);
+
+  client.setContent("New answer\n\nmore");
+  firePatch(w, { newly_committed: [blk(0, "<p>New answer</p>")], active: [blk(1, "<p>more", true)] }, { appendedBytes: 16 });
+  expect(client.getSnapshot().map((b) => b.html)).toEqual(["<p>New answer</p>", "<p>more"]);
+  expectUniqueIds(client.getSnapshot());
+  client.setContent("New answer\n\nmore", { done: true });
+  firePatch(w, { newly_committed: [blk(1, "<p>more</p>")], active: [] }, { final: true, appendedBytes: 16 });
+  expect(client.getSnapshot().map((b) => b.html)).toEqual(["<p>New answer</p>", "<p>more</p>"]);
+  expectUniqueIds(client.getSnapshot());
+});
+
+test("a finished replacement still swaps in one step, never through its open tail", () => {
+  const { client, created } = setup();
+  client.setContent("v1", { done: true });
+  const w = created[0];
+  const gen0 = committedGen0(client, w);
+  client.setContent("alpha", { done: true });
+  firePatch(w, { newly_committed: [], active: [blk(0, "<p>alpha", true)] }, { appendedBytes: 5 });
+  expect(client.getSnapshot().map((b) => b.html)).toEqual(gen0.map((b) => b.html));
+  firePatch(w, { newly_committed: [blk(0, "<p>alpha</p>")], active: [] }, { final: true, appendedBytes: 5 });
+  expect(client.getSnapshot()).toEqual([gen0[0]]);
 });
