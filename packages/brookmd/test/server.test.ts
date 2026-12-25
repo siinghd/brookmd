@@ -193,3 +193,60 @@ test.skipIf(!haveWasm)("ListItemData.start: per-item source offsets appear only 
   // Default-off contract: kind.data is exactly { ordered } — no start, no items.
   expect(listOf().kind.data).toEqual({ ordered: false });
 });
+
+// ── renderToString document assembly ─────────────────────────────────────────
+
+/** The straightforward join `renderToString` has to reproduce byte for byte. */
+function referenceJoin(blocks: Block[]): string {
+  let out = "";
+  for (const b of blocks) {
+    if (out.length > 0 && !out.endsWith("\n")) out += "\n";
+    out += b.html;
+  }
+  if (out.length > 0 && !out.endsWith("\n")) out += "\n";
+  return out;
+}
+
+test.skipIf(!haveWasm)("renderToString joins blocks exactly like the reference cr() rule", () => {
+  const cases: { md: string; config?: ParserConfig }[] = [
+    { md: "" },
+    { md: "\n\n" },
+    { md: "one" },
+    { md: "# T\n\npara\n\n- a\n- b\n\n```js\nx\n```\n\n> q\n\n| a |\n| - |\n| 1 |\n\n---\n" },
+    // Empty-html blocks: leading, between, consecutive, trailing, and alone.
+    { md: "<!-- a -->\n\none\n\n<!-- b -->\n\n<!-- c -->\n\ntwo\n\n<!-- d -->\n" },
+    { md: "<!-- only -->\n" },
+    // Raw HTML blocks carry their own trailing newline.
+    { md: "a\n\n<div>x</div>\n\nb\n\n<div>y</div>\n\n<div>z</div>\n", config: { unsafeHtml: true } },
+    { md: "x[^1]\n\n$$\ny\n$$\n\n[^1]: note\n", config: { gfmFootnotes: true, gfmMath: true } },
+  ];
+  let sawEmpty = false;
+  let sawNewline = false;
+  for (const { md, config } of cases) {
+    const blocks: Block[] = server.parseToBlocks(md, { config });
+    sawEmpty ||= blocks.some((b) => b.html === "");
+    sawNewline ||= blocks.some((b) => b.html.endsWith("\n"));
+    expect(server.renderToString(md, { config })).toBe(referenceJoin(blocks));
+  }
+  // Guard the guard: both awkward block shapes really occurred.
+  expect([sawEmpty, sawNewline]).toEqual([true, true]);
+});
+
+test.skipIf(!haveWasm)("renderToString stays linear on a document of many small blocks", () => {
+  const md = "word\n\n".repeat(Math.ceil(200_000 / 6)); // ~200 KB, ~33k blocks
+  const parse: number[] = [];
+  const render: number[] = [];
+  // Interleaved, so a load spike on the machine lands on both sides.
+  for (let i = 0; i < 5; i++) {
+    let t = performance.now();
+    server.parseToBlocks(md);
+    parse.push(performance.now() - t);
+    t = performance.now();
+    server.renderToString(md);
+    render.push(performance.now() - t);
+  }
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+  // Rendering is a parse plus a join. (The quadratic join this replaced only
+  // showed under V8; the consumer smoke test repeats the check there.)
+  expect(median(render)).toBeLessThan(median(parse) * 3);
+}, 60_000);

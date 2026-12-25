@@ -158,10 +158,20 @@ export function parseToBlocks(markdown: string, opts?: { config?: ParserConfig }
  */
 export function renderToString(markdown: string, opts?: { config?: ParserConfig }): string {
   let out = "";
-  for (const b of parseToBlocks(markdown, opts)) {
-    if (out.length > 0 && !out.endsWith("\n")) out += "\n";
-    out += b.html;
+  // Whether `out` ends with a newline (vacuously true while it is empty). Tracked
+  // from each block instead of asked of `out`: V8 has to flatten a string being
+  // built by `+=` before it can read the tail, so an `endsWith` per block is
+  // quadratic in the document.
+  let endsNl = true;
+  for (const { html } of parseToBlocks(markdown, opts)) {
+    if (!endsNl) {
+      out += "\n";
+      endsNl = true;
+    }
+    if (html.length > 0) {
+      out += html;
+      endsNl = html.endsWith("\n");
+    }
   }
-  if (out.length > 0 && !out.endsWith("\n")) out += "\n";
-  return out;
+  return endsNl ? out : out + "\n";
 }
