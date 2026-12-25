@@ -1039,17 +1039,22 @@ function languageOf(code: HTMLElement, header: Element | null | undefined): stri
 /** Read by the theme, for the width of the line numbers. */
 const DIGITS = "--brook-digits";
 
-/** How many rows each line of `code` takes up on screen. */
-function rowsPerLine(code: HTMLElement): number[] {
+/** How many rows each line of `code` takes up on screen. Yields after each line:
+ *  measuring thousands of them takes many frames' worth of time. */
+function* rowsPerLine(code: HTMLElement): Generator<void, number[]> {
   const doc = code.ownerDocument;
   const style = doc.defaultView!.getComputedStyle(code);
-  const rowHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+  // The box of a line reaches from the top of the text in its first row to the bottom
+  // of that in its last, without the spacing around it. So one row is as high as the
+  // text, about 1.2em in any font, and only each further one as high as the rows are.
+  const textHeight = parseFloat(style.fontSize) * 1.2;
+  const rowHeight = parseFloat(style.lineHeight) || textHeight;
   const rows: number[] = [];
   const range = doc.createRange();
   let started = false;
   const endLine = (): void => {
-    // The box of a line is a little lower or higher than its rows, by less than half.
-    rows.push(started ? Math.max(1, Math.round(range.getBoundingClientRect().height / rowHeight)) : 1);
+    const height = started ? range.getBoundingClientRect().height : 0;
+    rows.push(1 + Math.max(0, Math.round((height - textHeight) / rowHeight)));
     started = false;
   };
   const walker = doc.createTreeWalker(code, 4 /* text nodes */);
@@ -1063,7 +1068,10 @@ function rowsPerLine(code: HTMLElement): number[] {
         range.setEnd(node, to);
         started = true;
       }
-      if (newline >= 0) endLine();
+      if (newline >= 0) {
+        endLine();
+        yield;
+      }
       from = to + 1;
     }
   }
@@ -1107,18 +1115,35 @@ export function codeToolbar({
       let expandButton: HTMLButtonElement | undefined;
       let limit: (() => void) | undefined;
 
-      /** What depends on how the browser laid the code out. */
-      const measure = (): void => {
-        if (lineNumbers) {
-          const lines = ctx.source.replace(/\n$/, "").split("\n").length;
-          const rows = wrapped ? rowsPerLine(el) : [];
-          let numbers = "";
-          for (let i = 0; i < lines; i++) numbers += i + 1 + "\n".repeat(rows[i] ?? 1);
-          el.setAttribute("data-brook-lines", numbers);
-        }
+      const updateExpand = (): void => {
         if (expandButton && limit) {
           expandButton.style.display = pre.scrollHeight > pre.clientHeight + 1 ? "" : "none";
         }
+      };
+
+      const drawNumbers = (rows: readonly number[]): void => {
+        const lines = ctx.source.replace(/\n$/, "").split("\n").length;
+        let numbers = "";
+        for (let i = 0; i < lines; i++) numbers += i + 1 + "\n".repeat(rows[i] ?? 1);
+        el.setAttribute("data-brook-lines", numbers);
+      };
+
+      let frame = 0;
+      /** Most code is done at once; very long code over several frames, so that the
+       *  page stays responsive. Starting again drops an unfinished count. */
+      const updateNumbers = (): void => {
+        if (!lineNumbers) return;
+        cancelAnimationFrame(frame);
+        if (!wrapped) return drawNumbers([]);
+        const counting = rowsPerLine(el);
+        const count = (): void => {
+          const start = performance.now();
+          let step = counting.next();
+          while (!step.done && performance.now() - start <= FRAME_BUDGET_MS) step = counting.next();
+          if (step.done) drawNumbers(step.value);
+          else frame = requestAnimationFrame(count);
+        };
+        count();
       };
 
       const setWrapped = (on: boolean): void => {
@@ -1150,7 +1175,8 @@ export function codeToolbar({
         const toggle = button(labels.wrap ?? "Wrap", () => {
           setWrapped(!wrapped);
           toggle.setAttribute("aria-pressed", String(wrapped));
-          measure();
+          updateNumbers();
+          updateExpand();
         });
         toggle.setAttribute("aria-pressed", String(wrapped));
       }
@@ -1160,7 +1186,7 @@ export function codeToolbar({
           setLimited(!limit);
           setLabel(limit ? (labels.expand ?? "Expand") : (labels.collapse ?? "Collapse"));
           toggle.setAttribute("aria-expanded", String(!limit));
-          measure();
+          updateExpand();
         }));
         toggle.setAttribute("aria-expanded", "false");
       }
@@ -1186,6 +1212,9 @@ export function codeToolbar({
       if (lineNumbers) {
         const digits = String(ctx.source.split("\n").length).length;
         undo.push(setStyle(el, DIGITS, String(digits)), () => el.removeAttribute("data-brook-lines"));
+        // Before anything is measured, wrapped or not: the theme makes room for the
+        // numbers only where the attribute is, and that decides where lines wrap.
+        drawNumbers([]);
       }
       if (bar.hasChildNodes()) {
         if (builtInCopy) builtInCopy.before(bar);
@@ -1198,16 +1227,28 @@ export function codeToolbar({
         // Reports the first size too, also of a block that starts out hidden, and
         // after the browser has laid it out: measuring here would make it do so again
         // for every block.
-        let width = -1;
+        let size = "";
         const resized = new ResizeObserver(() => {
-          if (pre.clientWidth === width) return;
-          width = pre.clientWidth;
-          measure();
+          updateExpand();
+          // The height too: another font or text size moves the line breaks.
+          const now = `${pre.clientWidth} ${el.offsetHeight}`;
+          if (!wrapped || !pre.clientWidth || now === size) return;
+          // Before the first paint. Later on a frame later: fewer numbers can make the
+          // block lower, which the browser reports as an error from inside an observer.
+          if (!size) updateNumbers();
+          else {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(updateNumbers);
+          }
+          size = now;
         });
         resized.observe(pre);
-        undo.push(() => resized.disconnect());
+        resized.observe(el);
+        undo.push(() => {
+          resized.disconnect();
+          cancelAnimationFrame(frame);
+        });
       }
-      if (lineNumbers && !startWrapped) measure();
       return () => {
         for (const fn of undo.reverse()) fn();
       };
@@ -1230,7 +1271,8 @@ export interface ConfirmLinksLabels {
 
 export interface ConfirmLinksOptions {
   /** Return true to follow a link without asking. Only called for links that leave
-   *  the page's origin. Compare `url.origin` or `url.host`, not a part of the text. */
+   *  the page's origin. Compare `url.origin` or `url.host`, not a part of the text.
+   *  If it throws, the link is asked about. */
   allow?: (url: URL) => boolean;
   labels?: ConfirmLinksLabels;
 }
@@ -1248,8 +1290,12 @@ export interface LinkConfirmation {
   /** Pass it to any renderer's `onLinkClick`. */
   onLinkClick: (event: LinkClickEvent, link: { href: string; element: HTMLAnchorElement }) => void;
   /** For middle clicks, which browsers do not report as clicks: pass it to
-   *  `enhance` or `<Enhance>`. */
+   *  `enhance` or `<Enhance>`. When that stops, as on unmount, a dialog about one of
+   *  its links closes. */
   middleClick: Enhancer;
+  /** Close the dialog, if one is open, without following the link. For a view that
+   *  goes away while `middleClick` is not in use. */
+  close: () => void;
 }
 
 /** The dialog sits outside the message, so it takes these along. */
@@ -1267,9 +1313,9 @@ let dialogCount = 0;
  * tab", "Copy link"), a link dragged to the tab bar, or a page where no script runs.
  */
 export function confirmLinks({ allow, labels = {} }: ConfirmLinksOptions = {}): LinkConfirmation {
-  let shown: HTMLDialogElement | undefined;
+  let shown: { dialog: HTMLDialogElement; message: Element } | undefined;
 
-  function ask(url: URL, link: Element, newTab: boolean): void {
+  function ask(url: URL, link: HTMLElement, newTab: boolean): void {
     const doc = link.ownerDocument;
     const add = <K extends keyof HTMLElementTagNameMap>(parent: Element, tag: K, className: string, text = "") => {
       const el = doc.createElement(tag);
@@ -1282,9 +1328,14 @@ export function confirmLinks({ allow, labels = {} }: ConfirmLinksOptions = {}): 
     dialog.className = "brook-link-dialog";
     const title = labels.title ?? "Open this link?";
     dialog.setAttribute("aria-label", title);
-    const root = link.closest(".brook-md");
-    if (root) {
-      const theme = doc.defaultView!.getComputedStyle(root);
+    const message = link.closest(".brook-md");
+    // A message that is still streaming may replace the link while the dialog is open.
+    const href = link.getAttribute("href");
+    const sameLinks = (): HTMLElement[] =>
+      [...(message?.querySelectorAll<HTMLElement>("a[href]") ?? [])].filter((a) => a.getAttribute("href") === href);
+    const position = sameLinks().indexOf(link);
+    if (message) {
+      const theme = doc.defaultView!.getComputedStyle(message);
       for (const name of DIALOG_COLORS) {
         dialog.style.setProperty(`--brook-${name}`, theme.getPropertyValue(`--brook-${name}`));
       }
@@ -1315,18 +1366,19 @@ export function confirmLinks({ allow, labels = {} }: ConfirmLinksOptions = {}): 
     open.target = newTab ? "_blank" : (link.getAttribute("target") ?? "");
     open.rel = "noopener noreferrer";
     open.addEventListener("click", () => dialog.close());
+    open.addEventListener("auxclick", (event) => event.button === 1 && dialog.close());
 
     dialog.addEventListener("close", () => {
       dialog.remove();
       // Safari does not focus a clicked link, so the browser has nothing to go back to.
-      if (link.isConnected) (link as HTMLElement).focus({ preventScroll: true });
+      (link.isConnected ? link : sameLinks()[position])?.focus({ preventScroll: true });
     });
     doc.body.append(dialog);
-    shown = dialog;
+    shown = { dialog, message: message ?? link };
     dialog.showModal();
   }
 
-  function guard(event: Pick<LinkClickEvent, "defaultPrevented" | "preventDefault">, link: Element, href: string, newTab: boolean): void {
+  function guard(event: Pick<LinkClickEvent, "defaultPrevented" | "preventDefault">, link: HTMLElement, href: string, newTab: boolean): void {
     if (event.defaultPrevented) return;
     const doc = link.ownerDocument;
     let url: URL;
@@ -1345,12 +1397,23 @@ export function confirmLinks({ allow, labels = {} }: ConfirmLinksOptions = {}): 
     // "null" is every origin that is not a host's, so it says nothing.
     if (origin !== "null" && url.origin === origin) return;
     if (url.href.split("#")[0] === doc.URL.split("#")[0]) return;
-    if (allow?.(url)) return;
+    try {
+      if (allow?.(url)) return;
+    } catch (err) {
+      // It must not let the link through: ask, as if it had said no.
+      // eslint-disable-next-line no-console
+      console.error("brookmd/enhance: confirmLinks allow threw", err);
+    }
     event.preventDefault();
-    if (!shown?.isConnected) ask(url, link, newTab);
+    if (!shown?.dialog.isConnected) ask(url, link, newTab);
   }
 
+  const close = (): void => {
+    if (shown?.dialog.open) shown.dialog.close();
+  };
+
   return {
+    close,
     onLinkClick: (event, { href, element }) =>
       guard(event, element, href, event.ctrlKey || event.metaKey || event.shiftKey),
     middleClick: {
@@ -1362,13 +1425,16 @@ export function confirmLinks({ allow, labels = {} }: ConfirmLinksOptions = {}): 
         const onAuxClick = (event: MouseEvent): void => {
           // The right button is an `auxclick` too.
           if (event.button !== 1) return;
-          const link = (event.target as Element | null)?.closest?.("a[href]");
+          const link = (event.target as Element | null)?.closest?.<HTMLElement>("a[href]");
           if (link && root.contains(link) && link.closest(".brook-md")) {
             guard(event, link, link.getAttribute("href")!, true);
           }
         };
         root.addEventListener("auxclick", onAuxClick);
-        return () => root.removeEventListener("auxclick", onAuxClick);
+        return () => {
+          root.removeEventListener("auxclick", onAuxClick);
+          if (shown && (root.contains(shown.message) || !shown.message.isConnected)) close();
+        };
       },
     },
   };

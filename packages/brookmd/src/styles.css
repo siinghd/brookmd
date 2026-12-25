@@ -523,7 +523,8 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  flex: none;
+  /* The room the language leaves; with too little for all buttons, they wrap. */
+  flex: 1 1 0;
   gap: 2px;
   margin-left: auto;
   user-select: none;
