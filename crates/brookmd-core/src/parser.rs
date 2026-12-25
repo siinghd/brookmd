@@ -20,8 +20,8 @@ use crate::blocks::{BlockKind, ContainerData, ListItemData, NestedBlock, TableCe
 use crate::scanner::{
     close_tag_len, component_inner_range, count_table_columns, detect_html_block_open,
     html_block_line_closes, indent_cols, is_blank_line, is_setext_underline,
-    is_table_delimiter_row, line_end, line_slice, parse_link_ref_def, scan_from, scan_marker,
-    strip_indent, would_start_other_block, ComponentLines, MarkerScan, OpenDollars, RawBlock, RawBlockKind, ScanCtx,
+    is_table_delimiter_row, line_end, line_slice, opens_too_many_components, parse_link_ref_def, scan_from, scan_marker,
+    would_start_other_block, ComponentLines, MarkerScan, OpenDollars, RawBlock, RawBlockKind, ScanCtx,
 };
 
 /// True when a *stripped* container (blockquote/alert) inner line is NOT plain
@@ -1609,7 +1609,8 @@ struct ComponentBlockCache {
     /// `sanitize_attrs` + `escape_attr` as `render_component`).
     body: WrappedBodyCache,
     /// Absolute outer-buffer offset already fed to `inner` (everything past the
-    /// open tag's `>` feeds raw — the body IS the inner markdown).
+    /// open tag's `>` feeds raw — the body IS the inner markdown). It stops short of
+    /// the buffer end while a close tag may be arriving there.
     fed_upto: usize,
     /// Absolute offset of the first not-yet-classified line. The close/fence/
     /// nesting scan is line-based; complete lines classify exactly once.
@@ -2321,6 +2322,7 @@ impl StreamParser {
             component_tags: &self.component_tags,
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
+            open_tail: !finalizing,
         };
         let raw_blocks = scan_from(tail, ctx, mid_line);
 
@@ -3083,7 +3085,7 @@ impl StreamParser {
                         self.html_cache =
                             build_html_cache(&self.buffer, start, new_active[0].id, &opts);
                     }
-                    RawBlockKind::ComponentBlock { tag, terminated: false } => {
+                    RawBlockKind::ComponentBlock { tag, terminated: false, .. } => {
                         // Recursive nested-parser cache, mirroring the
                         // structured-container arm (incl. its depth bound).
                         if self.container_depth < MAX_CONTAINER_DEPTH {
@@ -3574,13 +3576,14 @@ impl StreamParser {
         Some(Patch { newly_committed: Vec::new(), active: vec![block], active_deltas: Vec::new() })
     }
 
-    /// The feature flags the block scanner needs, from this parser's configuration.
+    /// What the block scanner needs to know, for text that is still streaming.
     fn scan_ctx(&self) -> ScanCtx<'_> {
         ScanCtx {
             math: self.gfm_math,
             component_tags: &self.component_tags,
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
+            open_tail: true,
         }
     }
 
@@ -3640,12 +3643,7 @@ impl StreamParser {
     /// is no longer the sole tail block — the full reparse then handles it.
     fn try_incremental_paragraph(&mut self) -> Option<Patch> {
         let mut cache = self.para_cache.take()?;
-        let ctx = ScanCtx {
-            math: self.gfm_math,
-            component_tags: &self.component_tags,
-            inline_component_tags: &self.inline_component_tags,
-            lenient_lists: self.lenient_lists,
-        };
+        let ctx = self.scan_ctx();
         let bytes = self.buffer.as_bytes();
         let len = bytes.len();
         // The paragraph must still be the tail (only whitespace before it).
@@ -4019,12 +4017,7 @@ impl StreamParser {
         {
             return None;
         }
-        let ctx = ScanCtx {
-            math: self.gfm_math,
-            component_tags: &self.component_tags,
-            inline_component_tags: &self.inline_component_tags,
-            lenient_lists: self.lenient_lists,
-        };
+        let ctx = self.scan_ctx();
         // Build inline opts once for the whole append: the same shared RenderOpts
         // backs cached-row rendering and the speculative partial-row render. The
         // open table's OWN cells may carry the first reference to a footnote
@@ -5170,19 +5163,19 @@ impl StreamParser {
         // is what made an open component block quadratic in its body length.
         let ends_blank = self.buffer.ends_with("\n\n") || self.buffer.ends_with("\r\n\r\n");
         let delta_start = cache.fed_upto;
-        if component_delta_bails(&bytes[delta_start..end], cache.last_fed, cache.footnotes) {
-            return None;
-        }
         // Classify the newly-complete lines (and the trailing partial) for the
         // outer close — bails at the exact line `scan_component_block` would
         // terminate the block on.
-        component_track_lines(bytes, end, &mut cache, ctx)?;
+        let feed_to = component_track_lines(bytes, end, &mut cache, ctx, false)?;
+        if component_delta_bails(&bytes[delta_start..feed_to], cache.last_fed, cache.footnotes) {
+            return None;
+        }
         // Feed the delta (the nested parser owns partial-trailing-line
         // speculation). An empty delta still re-renders the open inner tail.
-        cache.inner.append(&self.buffer[delta_start..end]);
-        cache.fed_upto = end;
-        if end > delta_start {
-            cache.last_fed = Some(bytes[end - 1]);
+        cache.inner.append(&self.buffer[delta_start..feed_to]);
+        cache.fed_upto = feed_to;
+        if feed_to > delta_start {
+            cache.last_fed = Some(bytes[feed_to - 1]);
         }
 
         // Catch the settled twin up — creating it on first need — only on the
@@ -5311,16 +5304,16 @@ impl StreamParser {
             settled_fed: body_start,
         };
         let delta_start = cache.fed_upto;
-        if component_delta_bails(&bytes[delta_start..end], None, cache.footnotes) {
-            return None;
-        }
         // The scan said `terminated: false`, so this can't hit the close; it
         // establishes the fence/nesting state over the body already present.
-        component_track_lines(bytes, end, &mut cache, self.scan_ctx())?;
-        cache.inner.append(&self.buffer[delta_start..end]);
-        cache.fed_upto = end;
-        if end > delta_start {
-            cache.last_fed = Some(bytes[end - 1]);
+        let feed_to = component_track_lines(bytes, end, &mut cache, self.scan_ctx(), true)?;
+        if component_delta_bails(&bytes[delta_start..feed_to], None, cache.footnotes) {
+            return None;
+        }
+        cache.inner.append(&self.buffer[delta_start..feed_to]);
+        cache.fed_upto = feed_to;
+        if feed_to > delta_start {
+            cache.last_fed = Some(bytes[feed_to - 1]);
         }
         Some(cache)
     }
@@ -5954,12 +5947,7 @@ impl StreamParser {
         // A complete first line settles the marker + content byte.
         let nl = bytes[start..end].iter().position(|&b| b == b'\n')?;
         let first_line_end = start + nl + 1;
-        let ctx = ScanCtx {
-            math: self.gfm_math,
-            component_tags: &self.component_tags,
-            inline_component_tags: &self.inline_component_tags,
-            lenient_lists: self.lenient_lists,
-        };
+        let ctx = self.scan_ctx();
         let m = scan_marker(&bytes[start..first_line_end], ctx)?;
         if m.content_indent != cache.cur_ci {
             return None;
@@ -6312,48 +6300,48 @@ fn component_delta_bails(delta: &[u8], last_fed: Option<u8>, footnotes: bool) ->
 
 /// Advance a [`ComponentBlockCache`]'s close-tag search over the newly complete
 /// body lines, with the same [`ComponentLines`] the scanner uses. Returns `None`
-/// (the caller BAILS to the full reparse, which terminates the block) when the
-/// OUTER close lands, including on the trailing partial line, since the scan
-/// terminates on a close tag even without its newline.
+/// (the caller BAILS to the full reparse) when the OUTER close lands, or when the
+/// open tag's line stops being one. Otherwise returns the end of the text that may
+/// be fed to the nested parser: the buffer end, less a close tag that may still be
+/// arriving (see [`ComponentLines::held_len`]).
 ///
-/// `cache.fed_upto` must still be the end of the previously tracked bytes.
+/// `cache.fed_upto` must still be the end of the previously fed bytes. `arming`
+/// says that the full scan has just judged these very bytes.
 fn component_track_lines(
     bytes: &[u8],
     end: usize,
     cache: &mut ComponentBlockCache,
     ctx: ScanCtx<'_>,
-) -> Option<()> {
+    arming: bool,
+) -> Option<usize> {
     let name = cache.tag.as_bytes();
-    if cache.lines_upto == cache.body_start {
+    if cache.lines_upto == cache.body_start && !arming {
         // On the open tag's own line any close tag may end the block or dissolve
         // it into a paragraph, so leave every one of them to the full reparse. The
-        // overlap catches a tag split across two appends. Arming on a line that is
-        // already complete is the exception: the scan has judged all of it.
+        // overlap catches a tag split across two appends.
         let from = cache.fed_upto.saturating_sub(close_tag_len(name)).max(cache.body_start);
         let line_stop = bytes[from..end].iter().position(|&b| b == b'\n').map_or(end, |r| from + r);
-        let judged = cache.fed_upto == cache.body_start && line_stop < end;
-        if !judged && line_contains(&bytes[from..line_stop], cache.wrapper_close.as_bytes()) {
+        if line_contains(&bytes[from..line_stop], cache.wrapper_close.as_bytes())
+            || opens_too_many_components(&bytes[cache.body_start..line_stop], ctx)
+        {
             return None;
         }
     }
-    while let Some(r) = bytes[cache.lines_upto..end].iter().position(|&b| b == b'\n') {
-        let next = cache.lines_upto + r + 1;
+    // Everything fed before was searched for newlines then.
+    let mut search = cache.fed_upto.max(cache.lines_upto);
+    while let Some(r) = bytes[search..end].iter().position(|&b| b == b'\n') {
+        let next = search + r + 1;
+        search = next;
         if cache.lines.step(&bytes[cache.lines_upto..next], name, ctx).is_some() {
             return None;
         }
         cache.lines_upto = next;
     }
-    // A close can only sit at the start or the end of the partial line, so most
-    // appends need no walk over it.
     let partial = &bytes[cache.lines_upto..end];
-    let (_, body) = strip_indent(partial, 3);
-    let close = cache.wrapper_close.as_bytes();
-    if (body.starts_with(close) || body.trim_ascii_end().ends_with(close))
-        && { cache.lines }.step(partial, name, ctx).is_some()
-    {
+    if cache.lines.closes_at_start(partial, name) {
         return None;
     }
-    Some(())
+    Some(end - cache.lines.held_len(partial, name, ctx))
 }
 
 /// The end of an open (single-line) ATX heading's content window: strip

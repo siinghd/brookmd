@@ -162,20 +162,73 @@ fn text_right_after_a_close_tag_is_kept() {
     ] {
         assert_eq!(check(md), format!("{block}{rest}"), "{md:?}");
     }
-    // Settled only: a half-typed `</th` is a raw HTML line for a moment, which a component inside a quote shows without its trailing newline.
-    for chunk in [1, 3, usize::MAX] {
-        let md = "> <think>\n> r\n> </think>Answer\n";
-        let mut p = parser();
-        for part in md.as_bytes().chunks(chunk) {
-            p.append(std::str::from_utf8(part).unwrap());
-        }
-        p.finalize();
-        assert_eq!(
-            collect(&p),
-            format!("<blockquote>\n{block}\n<p>Answer</p>\n</blockquote>"),
-            "chunk {chunk}"
-        );
+    assert_eq!(
+        check("> <think>\n> r\n> </think>Answer\n"),
+        format!("<blockquote>\n{block}\n<p>Answer</p>\n</blockquote>")
+    );
+}
+
+#[test]
+fn close_after_deeply_indented_text() {
+    let answer = "</think><p>Answer</p>";
+    for md in [
+        "<think>\nPlan:\n- a\n    - so 4.</think>\n\nAnswer\n",
+        "<think>\n1. step\n   1. sub\n      so 4.</think>\n\nAnswer\n",
+        "<think>\n- a\n\t\t- so 4.</think>\nAnswer\n",
+        // A fence of the nested item does not outlive the item.
+        "<think>\n- a\n    ```\n    x\n\nso 4.</think>\n\nAnswer\n",
+    ] {
+        let html = check(md);
+        assert!(html.ends_with(answer) && html.contains("so 4.<"), "{md:?}: {html}");
     }
+    // Alone behind the indent, or in a nested item's fence, the tag is content.
+    for md in [
+        "<think>\nx\n\n    </think>\n</think>\nAnswer\n",
+        "<think>\n- a\n    - b\n\n      ```\n      x</think>\n\n      y</think>\n      ```\n</think>\nAnswer\n",
+    ] {
+        let html = check(md);
+        assert!(html.ends_with(&format!("\n{answer}")) && html.contains("&lt;/think&gt;"), "{md:?}: {html}");
+    }
+}
+
+/// Mid-line, a close tag after text may still turn out to be prose. It is hidden
+/// while it arrives, the block stays open, and it shows up as text if more follows.
+#[test]
+fn a_close_tag_after_text_waits_for_the_end_of_its_line() {
+    let mut p = parser();
+    p.append("<think>\nuse ");
+    let quiet = "<think>\n<p>use</p>\n</think>";
+    for part in ["<", "/thi", "nk", ">", " "] {
+        p.append(part);
+        assert_eq!(collect(&p), quiet, "after {part:?}");
+        assert!(p.all_blocks().all(|b| b.open));
+    }
+    let mut goes_on = parser();
+    goes_on.append("<think>\nuse </think>");
+    goes_on.append(" to");
+    assert_eq!(collect(&goes_on), "<think>\n<p>use &lt;/think&gt; to</p>\n</think>");
+    // The newline makes it the end of the block, and so does the end of the input.
+    p.append("\nAnswer");
+    assert_eq!(collect(&p), format!("{quiet}<p>Answer</p>"));
+    let mut ends = parser();
+    ends.append("<think>\nuse </think>");
+    ends.finalize();
+    assert_eq!(collect(&ends), quiet);
+    // Something that only resembles the tag is never lost.
+    for (md, text) in [("a <", "a &lt;"), ("a </thin", "a &lt;/thin"), ("a </b", "a &lt;/b")] {
+        assert_eq!(check(&format!("<think>\n{md}")), format!("<think>\n<p>{text}</p>\n</think>"));
+    }
+}
+
+/// Stacked open tags nest a few levels; past that the line is plain text, so a run
+/// of them cannot make every level parse the rest of the line again.
+#[test]
+fn a_long_run_of_open_tags_is_text() {
+    let depth = |n: usize| check(&format!("{}x\n", "<think>".repeat(n))).matches("</think>").count();
+    assert_eq!((depth(2), depth(5), depth(6), depth(40)), (2, 5, 0, 0));
+    assert_eq!(check(&"<think>- ".repeat(9)).matches("</think>").count(), 0);
+    let html = check("<think>- <Card>\n  c\n");
+    assert!(html.contains("<li>\n<Card>"), "{html}");
 }
 
 /// Every split and every prefix of random tag soup agrees with a one-shot parse.
@@ -186,7 +239,7 @@ fn random_component_streaming_matches_oneshot() {
         "the </think> tag", "`</think>` q", "```", "~~~", "text **b**", "- item", "- x</think>", "> q",
         "# H", "", "", "<Card>", "</Card>", "<Card>c</Card>", "c</Card>", "<think/>", "    </think>", "| a | b |",
         "|---|---|",
-        "</think>Answer", "</think># A", "</Card> - x",
+        "</think>Answer", "</think># A", "</Card> - x", "    - y</think>", "    ```", "a </th", "<think><Card>z",
     ];
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = |n: usize| {
@@ -213,6 +266,17 @@ fn random_component_streaming_matches_oneshot() {
             collect(&p)
         };
         let want = run(&[]);
+        // The open view, too, except in tables, whose cells do not guess at unclosed
+        // constructs.
+        if !md.contains('|') {
+            let mut live = parser();
+            for at in 0..md.len() {
+                live.append(&md[at..at + 1]);
+                let mut once = parser();
+                once.append(&md[..=at]);
+                assert_eq!(collect(&live), collect(&once), "open view at {:?}", &md[..=at]);
+            }
+        }
         let every: Vec<usize> = (1..md.len()).collect();
         assert_eq!(run(&every), want, "per-char feed diverged for {md:?}");
         for at in 1..md.len() {
