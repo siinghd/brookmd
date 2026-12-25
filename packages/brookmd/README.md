@@ -484,7 +484,7 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 | `brookmd/vue` | 23.8 kB | 21.4 kB |
 | `brookmd/svelte` | 23.2 kB | 20.9 kB |
 | `brookmd/solid` | 23.7 kB | 21.3 kB |
-| `brookmd/standalone` | 167.2 kB | 141.7 kB |
+| `brookmd/standalone` | 170.4 kB | 144.8 kB |
 | `brookmd/in-process` | 5.4 kB | 4.9 kB |
 | `brookmd/highlight` | 4.9 kB | 4.2 kB |
 | `brookmd/languages` | 7.0 kB | 6.2 kB |
@@ -497,7 +497,7 @@ worker file and the WASM; the `brookmd/server` figures leave out the WASM. Produ
 | worker file | 3.6 kB | 3.3 kB |
 | WASM parser | 102.8 kB | 86.8 kB |
 | event-stream decoder, on demand | 2.7 kB | 2.5 kB |
-| `reveal` animation, on demand | 2.2 kB | 2.0 kB |
+| `reveal` animation, on demand | 2.4 kB | 2.2 kB |
 | embedded copy, only if the worker file cannot start | 137.0 kB | 115.2 kB |
 <!-- sizes:end -->
 
@@ -773,9 +773,14 @@ export default function Doc({ md }: { md: string }) {
   React dependency** (imports cleanly with no `react` installed). `urlTransform` (since
   0.32.0) works as it does on `<BrookMarkdownStatic>`, so
   [`createUrlPolicy`](#images-and-links-can-leak-data--createurlpolicy) does too. It needs
-  no DOM: the markup is written out again with every URL checked, and is otherwise the
-  same string. With `unsafeHtml` on, comments, event handlers and a `style` that could
-  load something are dropped on the way.
+  no DOM: the markup is written out again with the URL attributes checked, and is
+  otherwise the same string. **It does not make `unsafeHtml` safe.** With that on, URLs in
+  a `<style>` element, in `srcdoc` and in `<meta http-equiv="refresh">` pass through
+  unchecked. Comments, event handlers and a `style` attribute that could load something
+  are dropped on the way, and a named entity in a URL is kept as literal text unless it is
+  a common one such as `&amp;`. The checking adds about 1.9 kB (gzip) to
+  `brookmd/server`, used or not: rendering is synchronous, so it cannot be loaded on
+  demand.
 - **`parseToBlocks(md, { config })`** — the block array, for custom rendering.
 
 **Document assembly.** A `Block.html` never ends with a newline — the terminator
@@ -966,7 +971,8 @@ It needs no stylesheet.
 
 - **Only new text fades.** Text that was on screen stays as it is when its block is
   rendered again or closes. So does text that was there when the component mounted, and a
-  document that arrives whole.
+  finished document that arrives whole. When one update rearranges a block and adds to it,
+  what it adds appears at once.
 - **The document is the same with it on or off.** The fade is painted with the CSS Custom
   Highlight API, over ranges of text, so there are no extra elements, nothing moves, and
   copying and screen readers are unaffected. Each word fades to its own color, links and
@@ -978,7 +984,8 @@ It needs no stylesheet.
   hidden tab, and in a browser without the API (it is in Chrome and Edge 105, Safari 17.2
   and Firefox 140, and `color-mix()`, which it also needs, in Chrome and Edge 111). Text
   just appears.
-- **Cost.** The code is a separate file that is loaded only when the option is on. With
+- **Cost.** The code is a separate file that is loaded only when the option is on
+  (`brookmd/standalone` is one file, so it always carries it, about 3 kB). With
   it on, each update costs roughly 2 to 3 ms more of main-thread time while text is
   streaming (measured in desktop Chromium on a 30 KB answer arriving in 750 updates).
   With it off there is no extra work.

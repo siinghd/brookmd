@@ -20,8 +20,8 @@
     "brotli": 1276
   },
   "brookmd/server": {
-    "gzip": 5987,
-    "brotli": 5420
+    "gzip": 6011,
+    "brotli": 5447
   },
   "brookmd/server/react": {
     "gzip": 11535,
@@ -48,8 +48,8 @@
     "brotli": 21263
   },
   "brookmd/standalone": {
-    "gzip": 167189,
-    "brotli": 141689
+    "gzip": 170386,
+    "brotli": 144767
   },
   "brookmd/in-process": {
     "gzip": 5393,
@@ -100,8 +100,8 @@
     "brotli": 2499
   },
   "`reveal` animation, on demand": {
-    "gzip": 2189,
-    "brotli": 1979
+    "gzip": 2440,
+    "brotli": 2213
   },
   "embedded copy, only if the worker file cannot start": {
     "gzip": 137019,
