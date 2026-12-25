@@ -220,6 +220,12 @@ assert(/\bfrom\s*["']react["']/.test(read("server-react.js")), "dist/server-reac
 // directive as its FIRST statement a framework loads it into the server graph.
 assert(/^["']use client["'];/.test(read("react.js")), 'dist/react.js must start with "use client"');
 
+// The event-stream decoder is only for apps that receive one: client.js must load it
+// on demand, and it must bring nothing but the warning helper along.
+assert(/\bimport\(\s*["']\.\/sse\.js["']\s*\)/.test(read("client.js")), "client.js must import ./sse.js dynamically");
+assert(!/\bfrom\s*["']\.\/(sse|stream)\.js["']/.test(read("client.js") + read("index.js") + read("react.js")),
+  "a main entry statically imports the event-stream decoder");
+
 // brookmd/server/react must load under React's `react-server` condition, whose
 // build has no hooks and no Component. Importing one of those fails at module
 // load even if it is never called, so walk everything the entry reaches.

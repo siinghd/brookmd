@@ -84,7 +84,8 @@ interface BrookMarkdownProps {
    */
   client?: BrookClient;
   /**
-   * A stream to render directly. Pass a `Response`, a
+   * A stream to render directly. Pass a `Response` (an LLM event stream is decoded
+   * to its text), a
    * `ReadableStream<Uint8Array>`, or an `AsyncIterable<string>` (e.g. SSE
    * deltas) and the component owns an internal client, pipes the stream, and
    * destroys it on unmount. A new `stream` identity supersedes the old, so keep
@@ -558,8 +559,8 @@ function warnUnusableResponse(stream: object): void {
     if (ok === false) {
       warnOnce(
         `stream-status-${status}`,
-        `brookmd: the \`stream\` Response has status ${status}, and its body will be rendered as ` +
-          `markdown. Check \`response.ok\` before passing it.`,
+        `brookmd: the \`stream\` Response has status ${status}, so its body is an error, not the ` +
+          `answer, and may be rendered as markdown. Check \`response.ok\` before passing it.`,
       );
     }
     if (bodyUsed) {

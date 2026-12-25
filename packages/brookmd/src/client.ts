@@ -10,6 +10,10 @@ export { chatDefaults } from "./presets";
 export { createUrlPolicy } from "./url-policy";
 export type { UrlPolicyOptions } from "./url-policy";
 
+function isEventStream(response: Response): boolean {
+  return /^\s*text\/event-stream\b/i.test(response.headers?.get("content-type") ?? "");
+}
+
 /**
  * The ordered-block store backing a stream, extracted as a pure function so
  * its reference-stability contract is testable without a Worker.
@@ -927,14 +931,18 @@ export class BrookClient {
    * `await client.pipeFrom(await fetch("/api/chat"))`. Accepts:
    *   - a `Response` or its `ReadableStream<Uint8Array>` body (bytes; decoded
    *     with `TextDecoder({ stream: true })` so a multibyte sequence straddling
-   *     a chunk boundary carries into the next read), or
+   *     a chunk boundary carries into the next read). A `Response` whose content
+   *     type is `text/event-stream` is read as an LLM event stream: its text is
+   *     appended, and an error event or a status that is not ok rejects. The
+   *     decoder is loaded on demand; `textDeltas` in brookmd/stream has its
+   *     options. Pass `response.body` to append the raw bytes instead. Or
    *   - an `AsyncIterable<string>` (e.g. an SSE delta generator) — string chunks
    *     appended verbatim.
    *
    * Pass `opts.signal` to supersede/cancel: the signal is checked on every
    * iteration, so once aborted no further chunk is appended and **finalize is
-   * skipped** (a superseded stream must not finalize). For a byte source the
-   * reader is also `cancel()`'d to tear down the upstream. Resolves once
+   * skipped** (a superseded stream must not finalize). The upstream is torn down
+   * too: the reader is `cancel()`'d, or the iterator's `return()` called. Resolves once
    * finalized (or cleanly on abort); rejects if the source itself errors.
    * Browser-only for byte sources (uses `TextDecoder`).
    */
@@ -946,12 +954,35 @@ export class BrookClient {
 
     if (signal?.aborted) return; // already superseded before we started
 
+    // Raw `data: {…}` frames are never what a reader should see.
+    if ("body" in source && source.body && isEventStream(source)) {
+      const { body } = source;
+      const { decodeTextDeltas } = await import("./sse");
+      if (signal?.aborted) {
+        body.cancel().catch(() => {}); // nothing has read it yet, so nothing else will
+        return;
+      }
+      source = decodeTextDeltas(source);
+    }
+
     // AsyncIterable<string> (SSE deltas, generators). Detected by elimination:
     // a ReadableStream has `getReader`, a Response has `body` — neither here.
     if (!("getReader" in source) && !("body" in source)) {
-      for await (const chunk of source as AsyncIterable<string>) {
-        if (signal?.aborted) return; // superseded/unmounted: drop late chunks, no finalize
-        this.append(chunk);
+      // An iterator can be closed while it waits for its next chunk. Without this
+      // an abort would leave the request open until that chunk arrives. (A plain
+      // iterable makes its iterator below, and is closed there.)
+      const iterator = source as Partial<AsyncIterator<string>>;
+      const onAbort = () => {
+        if (typeof iterator.next === "function") Promise.resolve(iterator.return?.()).catch(() => {});
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        for await (const chunk of source as AsyncIterable<string>) {
+          if (signal?.aborted) return; // superseded/unmounted: drop late chunks, no finalize
+          this.append(chunk);
+        }
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
       }
       if (!signal?.aborted) this.finalize();
       return;
