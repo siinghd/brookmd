@@ -83,6 +83,9 @@ fn emphasis_next_to_cjk_text() {
         ("**x”**a", "<p>**x”**a</p>"),
         // An intraword `_` stays literal.
         ("变量_名_字", "<p>变量_名_字</p>"),
+        // `_` keeps its rule that it is literal inside a word.
+        ("_注意：_请", "<p>_注意：_请</p>"),
+        ("__注意：__请", "<p>__注意：__请</p>"),
         // Spaces inside the markers still mean "not emphasis".
         ("请** 注意 **看", "<p>请** 注意 **看</p>"),
         ("请**\u{3000}注意\u{3000}**看", "<p>请**\u{3000}注意\u{3000}**看</p>"),
@@ -120,6 +123,11 @@ fn bare_urls_next_to_cjk_text() {
             "<a href=\"https://example.com/路径/甲\" target=\"_blank\" \
              rel=\"noopener noreferrer nofollow\">https://example.com/路径/甲</a>"
         })),
+        // A variation selector belongs to the character before it.
+        ("葛\u{E0100}https://example.com。", format!("葛\u{E0100}{com}。")),
+        ("。\u{FE00}https://example.com", format!("。\u{FE00}{com}")),
+        ("“\u{FE01}https://example.com”", format!("“\u{FE01}{com}”")),
+        ("é\u{FE00}https://example.com", "é\u{FE00}https://example.com".into()),
         // Not a URL: no dot, or a word that only starts like one.
         ("访问https://localhost。", "访问https://localhost。".into()),
         ("访问http和www，好", "访问http和www，好".into()),
@@ -294,5 +302,47 @@ fn long_paragraphs_stream_to_the_same_bytes() {
         }
         live.finalize();
         assert_eq!(collect(&live), collect(&whole), "doc {i}");
+    }
+}
+
+/// A paragraph may also settle before clause punctuation with ASCII in front of it.
+/// Whatever comes right before or after such a cut, the bytes stay the same.
+#[test]
+fn text_cut_at_clause_punctuation_streams_to_the_same_bytes() {
+    const BEFORE: &[&str] = &[
+        "https://a.co/b", "www.a.co", "https://a.co/b?", "https://a.co.", "https://a.co/&amp;", "https://a", "a@b.co",
+        "a", "5", "$", "$5", "$x$", "$$x$$", "(", ")", "?", "&amp;", "&amp", "&#32;", "&", ";", "\\", "!", "`c`", "[t](u)",
+        "![a](u)", "[^1]", "]", "**b**", "*c*", "~~d~~", "_e_", "*", "**", "~~", " ", "  ", "\t", "<https://a.co>", "",
+    ];
+    const PUNCT: &[&str] = &["、", "“", "”", "（", "）", "。", "，", "”\u{FE01}", "、\u{FE00}", "中", "“ ", "。  \n", "、\n "];
+    let mut rng = Rng(0x0bad_5eed_1234_5678);
+    for i in 0..600 {
+        // (A quote that starts with `&#32;` has a different open view with or
+        // without the flag, hence the `始`.)
+        let lead = ["", "- ", "> 始", "# ", "<Card>\n"][i % 5];
+        // Few different pieces in each document: an opener that never pairs keeps the
+        // rest from settling, and most documents should settle.
+        let before: Vec<&str> = (0..1 + rng.below(4)).map(|_| BEFORE[rng.below(BEFORE.len())]).collect();
+        let mut md = String::from(lead);
+        while md.len() < 400 {
+            md.push_str(before[rng.below(before.len())]);
+            let punct = PUNCT[rng.below(PUNCT.len())];
+            md.push_str(if lead == "# " { punct.trim_end_matches([' ', '\n']) } else { punct });
+        }
+        let mut whole = parser(true);
+        whole.append(&md);
+        whole.finalize();
+        let mut live = parser(true);
+        for (at, ch) in md.char_indices() {
+            let next = at + ch.len_utf8();
+            live.append(&md[at..next]);
+            // Open math at the end of a line may show differently, with or without the
+            // flag. The settled bytes are still compared.
+            if !md.contains('$') {
+                assert_eq!(collect(&live), open_view(&md[..next]), "doc {i}, open view at {:?}", &md[..next]);
+            }
+        }
+        live.finalize();
+        assert_eq!(collect(&live), collect(&whole), "doc {i}: {md:?}");
     }
 }

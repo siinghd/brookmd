@@ -2441,6 +2441,12 @@ fn cjk_paragraphs_are_linear() {
         "**注意：**请先备份，再打开「设置」页面。",
         "访问https://example.com/a。谢谢，（www.example.com）也可以。",
         "这是**“重点”**的内容，*强調。*次",
+        // Links with one CJK mark or curly quote between them, so that no two
+        // non-ASCII characters meet.
+        "、https://example.com/page/1",
+        "“www.a",
+        "(https://a.com)、",
+        "https://a.com/x?。",
     ] {
         let work = |n: usize| measure(&repeat_to(unit, n), CHUNK, cjk);
         let (small, large) = (work(4 * 1024), work(64 * 1024));

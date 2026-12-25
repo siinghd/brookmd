@@ -228,18 +228,26 @@ fn indent_led_boundary(bytes: &[u8], pos: usize) -> bool {
     i > 0 && bytes[i - 1] == b'\n'
 }
 
-/// With `cjk_friendly`, a cut may also fall between two non-ASCII characters. CJK
-/// text has no spaces for [`is_boundary`] to find, and emphasis keeps
-/// [`synth_boundary`]'s runs too short, so a long paragraph would settle nowhere.
-/// Both neighbours are plain text that renders as itself, and neither side looks
+/// With `cjk_friendly`, a cut may also fall between two non-ASCII characters, or
+/// before clause punctuation such as `、` or `“`. CJK text has no spaces for
+/// [`is_boundary`] to find, and links and emphasis keep [`synth_boundary`]'s runs too
+/// short, so a long paragraph would settle nowhere.
+///
+/// What follows the cut is plain text that renders as itself, and neither side looks
 /// across: emphasis asks only for the character next to it (plus a variation
-/// selector's base, so those two stay together), and an autolink that got this far
-/// would have swallowed the cut.
+/// selector's base, so those two stay together), and a bare URL ends at clause
+/// punctuation just as it does at the end of the text. A delimiter run right before
+/// the cut would see the end of the text instead of the punctuation, and a hard break
+/// counts the spaces before it, so neither may come first.
 fn unspaced_boundary(bytes: &[u8], pos: usize) -> bool {
-    pos > 0
-        && bytes[pos] >= 0x80
-        && bytes[pos - 1] >= 0x80
-        && !cjk::is_variation_selector_at(bytes, pos)
+    if pos == 0 || bytes[pos] < 0x80 {
+        return false;
+    }
+    match bytes[pos - 1] {
+        0x80.. => !cjk::is_variation_selector_at(bytes, pos),
+        b'*' | b'_' | b'~' | b' ' | b'\t' | b'\n' | b'\r' => false,
+        _ => cjk::is_clause_punct_at(bytes, pos),
+    }
 }
 
 /// Byte distance between synthetic boundary candidates in space-free text.

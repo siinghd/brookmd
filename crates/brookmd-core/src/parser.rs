@@ -1989,7 +1989,8 @@ impl StreamParser {
     /// their writers mean them. CommonMark leaves `**注意：**请` literal, because it
     /// expects a space after a closing `**` that follows punctuation. With this on:
     ///
-    /// - `**`, `*`, `_` and `~~` also work when the CJK text around them has no spaces.
+    /// - `**`, `*` and `~~` also work when the CJK text around them has no spaces. `_`
+    ///   and `__` still need them, because `_` inside a word is literal.
     /// - With `gfm_autolinks`, a bare URL ends at punctuation like `。` and `）`, and
     ///   may start right after a CJK character.
     ///

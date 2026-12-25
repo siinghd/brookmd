@@ -473,9 +473,10 @@ export interface ParserConfig {
   /**
    * Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
    * their writers mean them. CommonMark expects spaces that such text does not
-   * have, so `**注意：**请` shows its asterisks. With this on, `**`, `*`, `_` and
-   * `~~` work there, and a bare URL (`gfmAutolinks`) ends at punctuation like `。`
-   * and may start right after a CJK character. Default false (strict CommonMark).
+   * have, so `**注意：**请` shows its asterisks. With this on, `**`, `*` and `~~`
+   * work there (`_` and `__` do not: inside a word they stay literal), and a bare URL
+   * (`gfmAutolinks`) ends at punctuation like `。` and may start right after a CJK
+   * character. Default false (strict CommonMark).
    * Text without CJK characters or curly quotes renders the same either way.
    * The native bindings (React Native, Swift, Kotlin, Flutter) do not have it yet.
    */

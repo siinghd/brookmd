@@ -78,7 +78,8 @@ pub(crate) fn is_variation_selector_at(bytes: &[u8], at: usize) -> bool {
 
 /// May a bare URL start right after the text `before`?
 pub(crate) fn url_may_follow(before: &str) -> bool {
-    before.chars().next_back().is_some_and(|c| is_cjk(c) || is_curly_quote(c))
+    let (last, last_is_cjk) = last_char(before);
+    last_is_cjk || last.is_some_and(is_curly_quote)
 }
 
 /// Punctuation that ends a clause or a quotation, and so ends a bare URL too:
