@@ -12,30 +12,18 @@
  *
  *     node web/delivery.smoke.mjs
  */
-import { chromium } from "playwright";
 import { createServer as createVite } from "vite";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchChromium } from "./scripts/chromium.mjs";
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/brookmd");
 const DIST = path.join(PKG, "dist");
 const MIME = { ".js": "text/javascript", ".wasm": "application/wasm" };
-
-/** Playwright's own browser, or any chromium already in its cache. */
-function chromiumPath() {
-  if (existsSync(chromium.executablePath())) return undefined;
-  const cache = path.join(homedir(), ".cache", "ms-playwright");
-  for (const dir of existsSync(cache) ? readdirSync(cache).sort().reverse() : []) {
-    for (const bin of ["chrome-linux/chrome", "chrome-linux64/chrome", "chrome-linux/headless_shell", "chrome-headless-shell-linux64/chrome-headless-shell"]) {
-      if (dir.startsWith("chromium") && existsSync(path.join(cache, dir, bin))) return path.join(cache, dir, bin);
-    }
-  }
-  throw new Error("no chromium found; run `npx playwright install chromium`");
-}
 
 const listen = (handler) =>
   new Promise((resolve) => {
@@ -87,7 +75,7 @@ const cdn = await listen((req, res) =>
   serveDist(res, new URL(req.url, "http://x").pathname, { "access-control-allow-origin": "*" }),
 );
 
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+const browser = await launchChromium();
 const EMBEDDED = "/embedded.js";
 
 /** Load the page and return the first thing that settles: markup or an error. */

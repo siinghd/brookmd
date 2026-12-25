@@ -12,28 +12,15 @@
  *     node web/url-policy.smoke.mjs
  */
 import { build } from "esbuild";
-import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchChromium } from "./scripts/chromium.mjs";
 
 const DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/brookmd/dist");
 const MIME = { ".js": "text/javascript", ".wasm": "application/wasm", ".html": "text/html" };
-
-/** Playwright's own browser, or any chromium already in its cache. */
-function chromiumPath() {
-  if (existsSync(chromium.executablePath())) return undefined;
-  const cache = path.join(homedir(), ".cache", "ms-playwright");
-  for (const dir of existsSync(cache) ? readdirSync(cache).sort().reverse() : []) {
-    for (const bin of ["chrome-linux/chrome", "chrome-linux64/chrome", "chrome-linux/headless_shell", "chrome-headless-shell-linux64/chrome-headless-shell"]) {
-      if (dir.startsWith("chromium") && existsSync(path.join(cache, dir, bin))) return path.join(cache, dir, bin);
-    }
-  }
-  throw new Error("no chromium found; run `npx playwright install chromium`");
-}
 
 const listen = (handler) =>
   new Promise((resolve) => {
@@ -92,7 +79,7 @@ const CASES = {
 /** Dropped by the sanitizer, so the control has to run without it. */
 const SANITIZED = /<(source|video)|attributionsrc/;
 
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+const browser = await launchChromium();
 try {
   const page = await browser.newPage();
   await page.goto(app.origin);

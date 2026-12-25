@@ -1,0 +1,4 @@
+@import "tailwindcss";
+
+/* `dark:` follows a class on <html>. brookmd's theme follows the same class. */
+@custom-variant dark (&:where(.dark, .dark *));

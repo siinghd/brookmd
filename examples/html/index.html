@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>brookmd in plain HTML</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/brookmd/dist/styles.css" />
+    <style>
+      body { max-width: 42rem; margin: 2rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; }
+      button { margin-bottom: 1.5rem; }
+    </style>
+  </head>
+  <body>
+    <button id="ask">Stream an answer</button>
+
+    <brook-markdown id="answer" soft-breaks gfm-math></brook-markdown>
+
+    <script type="module">
+      // Loading this file registers <brook-markdown>.
+      import { createUrlPolicy } from "https://cdn.jsdelivr.net/npm/brookmd/dist/standalone.js";
+
+      const answer = document.querySelector("#answer");
+      const ask = document.querySelector("#ask");
+
+      // Images may only load from this page's origin. See the README's Security section.
+      answer.urlTransform = createUrlPolicy();
+
+      // Stands in for a model. With a real endpoint, set `src` to its URL, or
+      // read the response yourself and call `append` with each piece of text.
+      async function* mockAnswer() {
+        const text = [
+          "# Hello from a stream",
+          "This page has **no build step**. The script registers `<brook-markdown>`, and text is added as it arrives:",
+          "```js\nfor await (const delta of deltas) answer.append(delta);\nanswer.finalize();\n```",
+          "| Step | What happens |\n| --- | --- |\n| `append` | the open block is updated |\n| `finalize` | the last block closes |",
+          "- finished blocks stay put\n- only the last one changes",
+        ].join("\n\n");
+        for (const word of text.match(/\s*\S+/g)) {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          yield word;
+        }
+      }
+
+      ask.addEventListener("click", async () => {
+        ask.disabled = true;
+        answer.reset();
+        for await (const delta of mockAnswer()) answer.append(delta);
+        answer.finalize();
+        ask.disabled = false;
+      });
+    </script>
+  </body>
+</html>

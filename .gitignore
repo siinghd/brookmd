@@ -23,6 +23,9 @@ web/dist-brook/
 # src/wasm/.gitignore so no nested ignore can drop the WASM from the tarball.
 /packages/brookmd/src/wasm/
 
+# npm pack output
+*.tgz
+
 # Editor / OS / local tooling state
 .DS_Store
 *.local
