@@ -1707,6 +1707,7 @@ registerLanguage(["ini", "conf"], {
 registerLanguage(names: string | string[], def: {
   pats: Array<[token: string, re: RegExp]>;
   kw?: Iterable<string>;
+  lineSafe?: boolean;
 }): void
 ```
 
@@ -1720,6 +1721,31 @@ registerLanguage(names: string | string[], def: {
   `ident` pattern.
 - Registering an existing name **replaces** it, built-ins included. Names are
   lowercased; register at module scope, before the first fence renders.
+
+A streaming block in a registered language is re-highlighted as it grows, and shows
+plain text past 8 KB until it closes. If a finished line of your language keeps its
+colours whatever follows, add `lineSafe: true` to stream it like a built-in one; the
+option's doc comment lists what that requires.
+
+#### More languages: `brookmd/languages`
+
+Ready-made tables, all `lineSafe`. Importing registers nothing, and a bundler keeps
+only the ones you use (all of them are about 3.3 KB gzipped).
+
+```ts
+import { registerAllLanguages } from "brookmd/languages";
+registerAllLanguages(); // once, before the first render; keeps any name already registered
+
+// or pick
+import { registerLanguage } from "brookmd/highlight";
+import { hcl, lua } from "brookmd/languages";
+registerLanguage("lua", lua);
+registerLanguage(["hcl", "tf"], hcl);
+```
+
+Exports: `dart`, `elixir`, `graphql`, `haskell`, `hcl`, `ini`, `lua`, `makefile`,
+`nix`, `perl`, `powershell`, `protobuf`, `r`, `scala`, `scss`, `svelte`, `vue`, `zig`.
+`vue` and `svelte` are coloured as markup, without script or style rules.
 
 ### Streaming syntax highlighting
 

@@ -4,6 +4,16 @@ Notable changes to brookmd (formerly `flux-md`). Format based on
 [Keep a Changelog](https://keepachangelog.com/); this project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **`brookmd/languages`**: 18 more languages for the highlighter (Dart, Elixir,
+  GraphQL, Haskell, HCL, INI, Lua, Makefile, Nix, Perl, PowerShell, Protobuf, R,
+  Scala, SCSS, Svelte, Vue, Zig), one by one or with `registerAllLanguages()`. A
+  table passed to `registerLanguage` can now set `lineSafe: true` to stream like a
+  built-in language.
+
 ## 0.30.2 — 2026-09-15
 
 **NUL bytes in markdown no longer reach rendered HTML.** Requires
