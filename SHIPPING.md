@@ -25,14 +25,13 @@ registry item all need the package to be on npm first.
 - [ ] `crates/brookmd-core/Cargo.toml` when the core changed, then `cargo update -p brookmd-core`
       in `crates/brookmd-core`, `crates/brookmd-ffi` and `crates/brookmd-cabi` for their lock files.
 - [ ] `packages/brookmd-react-native/package.json`: its version, and its `brookmd` range.
-      `^0.30.0` does not accept 0.31.0. Then `bun install` for `bun.lock`.
+      `^0.31.0` does not accept 0.32.0. Then `bun install` for `bun.lock`.
 - [ ] `version` in `.claude-plugin/marketplace.json` (twice) and `skills/.claude-plugin/plugin.json`.
 - [ ] "Covered releases" in `crates/brookmd-core/WIRE.md`.
 - [ ] `packages/brookmd/CHANGELOG.md`: rename "Unreleased" to `X.Y.Z — date`. The first
       bold phrase becomes the title of the GitHub Release.
-- [ ] Remove the "after 0.30.2" notes, and the **New** labels in the agent skill that they
-      explain: `rg -i '0\.30\.2|\*\*new\b' -g '!CHANGELOG.md' -g '!web/public'`. When it finds
-      only the version fields, nothing is left.
+- [ ] Replace notes such as "after 0.31.0", and the **New** labels in the agent skill that
+      they explain, with "since X.Y.Z": `rg -i 'release after|\*\*new\b' -g '!CHANGELOG.md' -g '!web/public' .`
 - [ ] `node web/scripts/build-llms.mjs`.
 
 ### 3. Check
@@ -45,7 +44,8 @@ registry item all need the package to be on npm first.
 
 - [ ] `git tag vX.Y.Z && git push origin vX.Y.Z`
 - [ ] `git tag rn-vX.Y.Z && git push origin rn-vX.Y.Z`, after `brookmd` is on npm.
-- [ ] `npm view brookmd version`, and open
+- [ ] `npm view brookmd version`; npm can take several minutes after the workflow is green.
+      Then open
       `https://cdn.jsdelivr.net/npm/brookmd/dist/standalone.js`. jsDelivr can keep the old
       "latest" for some hours; a URL with the version works at once.
 - [ ] Try `examples/html/index.html` and a fresh `npm install` in the other two examples.
@@ -62,10 +62,9 @@ registry item all need the package to be on npm first.
 
 ### 6. The shadcn registry item
 
-- [ ] After the deploy, in a scratch app:
-      `npx shadcn@latest add https://md.hsingh.app/r/message-response.json`.
-- [ ] Only then put that command in the README. It is not documented there yet, because
-      it does not work before the deploy.
+- [ ] When `web/registry` changed, after the deploy, in a scratch app:
+      `npx shadcn@latest add https://md.hsingh.app/r/message-response.json`. The README
+      documents this command.
 - [ ] Listing it in a public directory of registries is your call; nothing was submitted.
 
 ## Distribution notes

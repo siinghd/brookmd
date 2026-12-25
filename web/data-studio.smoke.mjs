@@ -21,11 +21,11 @@ import { chromium } from "playwright";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 
 const WEB_DIR = dirname(fileURLToPath(import.meta.url));
-const PORT = 4173;
+const PORT = Number(process.env.PORT ?? 4173); // set PORT when another server has 4173
 const BASE = `http://127.0.0.1:${PORT}/`;
 
 function findChromium() {
@@ -71,7 +71,10 @@ function assert(cond, msg) {
   console.log("  ✓ " + msg);
 }
 
-const preview = spawn("npx", ["vite", "preview", "--host", "127.0.0.1", "--port", String(PORT)], {
+// Vite itself, not through npx: killing npx would leave the server running.
+// --strictPort: without it, a busy port means testing whatever else is there.
+const VITE = resolve(WEB_DIR, "node_modules/vite/bin/vite.js");
+const preview = spawn(process.execPath, [VITE, "preview", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
   cwd: WEB_DIR,
   stdio: "ignore",
 });

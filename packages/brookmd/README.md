@@ -229,6 +229,21 @@ message its own prefix, or the links of every message jump to the first one:
 const [config] = useState(() => ({ ...chatDefaults, gfmFootnotes: true, footnoteIdPrefix: message.id }));
 ```
 
+### With shadcn/ui
+
+In a project that uses [shadcn/ui](https://ui.shadcn.com), this adds a `MessageResponse`
+component to your own source and installs `brookmd`:
+
+```bash
+npx shadcn@latest add https://md.hsingh.app/r/message-response.json
+```
+
+```tsx
+<MessageResponse streaming={isStreaming}>{text}</MessageResponse>
+```
+
+It loads images only from your own origin until you list others in its `createUrlPolicy()`.
+
 ### `useChat` from the AI SDK
 
 `useChat` holds each message as `parts`. Join the text parts and pass the string:
