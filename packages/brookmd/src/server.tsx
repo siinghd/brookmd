@@ -1,7 +1,9 @@
 import initWasmAsync, { BrookParser, initSync } from "./wasm/brook_md_core.js";
 import { configureParser } from "./configure-parser";
 import { decodeBase64 } from "./decode-base64";
+import { transformHtmlUrls } from "./html-urls";
 import type { Block, ParserConfig } from "./types";
+import type { UrlTransform } from "./types-core";
 import { inWasmTurn } from "./wasm-turn";
 
 // Here as well as in brookmd/react: that is a client module, so a Server
@@ -191,21 +193,26 @@ export function parseToBlocks(markdown: string, opts?: { config?: ParserConfig }
  * with a final newline. This is exactly what a reference CommonMark/GFM renderer
  * emits, and what the spec harnesses measure byte-for-byte against.
  *
- * The string is the parser's own output: there is no `urlTransform` here, so a
- * `createUrlPolicy` does not apply to it. Render through `BrookMarkdownStatic`
- * for that, or limit image origins with a Content-Security-Policy `img-src`.
+ * `urlTransform` (since 0.32.0) rewrites or blocks URLs, as on `BrookMarkdownStatic`,
+ * so `createUrlPolicy` works here too. Without it the string is the parser's own
+ * output, and its images load from anywhere.
  *
  * If you assemble `Block.html` yourself (rather than calling this), use the same
  * rule.
  */
-export function renderToString(markdown: string, opts?: { config?: ParserConfig }): string {
+export function renderToString(
+  markdown: string,
+  opts?: { config?: ParserConfig; urlTransform?: UrlTransform },
+): string {
+  const urlTransform = opts?.urlTransform;
   let out = "";
   // Whether `out` ends with a newline (vacuously true while it is empty). Tracked
   // from each block instead of asked of `out`: V8 has to flatten a string being
   // built by `+=` before it can read the tail, so an `endsWith` per block is
   // quadratic in the document.
   let endsNl = true;
-  for (const { html } of parseToBlocks(markdown, opts)) {
+  for (const block of parseToBlocks(markdown, opts)) {
+    const html = urlTransform ? transformHtmlUrls(block.html, urlTransform) : block.html;
     if (!endsNl) {
       out += "\n";
       endsNl = true;

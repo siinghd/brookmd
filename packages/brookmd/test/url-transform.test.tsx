@@ -1,17 +1,20 @@
 import { test, expect, beforeAll } from "bun:test";
+import { readFileSync } from "node:fs";
 import { GlobalWindow } from "happy-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { BrookClient } from "../src/client";
 import { mountBrookMarkdown, type MountOptions } from "../src/dom";
 import { htmlToReact } from "../src/html-to-react";
+import { transformHtmlUrls } from "../src/html-urls";
 import { BrookMarkdown } from "../src/react";
-import { initBrook, parseToBlocks } from "../src/server";
+import { initBrook, parseToBlocks, renderToString } from "../src/server";
+import { createUrlPolicy } from "../src/url-policy";
 import { BrookMarkdownStatic } from "../src/server-react";
 import type { Block, UrlTransform } from "../src/types";
 
 // Which attributes `urlTransform` reaches, and where. Every case runs through the
-// DOM renderer and the React walker, because a URL that only one of them covers
-// is a hole in the other.
+// DOM renderer, the React walker and the string rewriter, because a URL that only one
+// of them covers is a hole in the others.
 
 beforeAll(() => {
   const win = new GlobalWindow();
@@ -55,7 +58,7 @@ const viaDom = (html: string, urlTransform: UrlTransform) =>
   dom([block(html)], { urlTransform }).querySelector(".brook-block")!.innerHTML;
 const viaReact = (html: string, urlTransform: UrlTransform) =>
   renderToStaticMarkup(<>{htmlToReact(html, {}, undefined, { urlTransform })}</>);
-const walkers = [["DOM", viaDom], ["React", viaReact]] as const;
+const walkers = [["DOM", viaDom], ["React", viaReact], ["String", transformHtmlUrls]] as const;
 
 const blockEvil: UrlTransform = (url) => (url.includes("evil") ? "" : url);
 
@@ -125,6 +128,107 @@ for (const [name, render] of walkers) {
     expect(plain).toContain('srcset="https://evil.test/a 1x"');
   });
 }
+
+// ── renderToString ───────────────────────────────────────────────────────────
+
+const EVERYTHING = `# A "quoted" & <escaped> heading's
+
+Text with [a link](https://a.test/x?a=1&b=2 "it's a \\"title\\"") and ![an "image"](/i.png 'a > b'),
+<https://auto.test/?q='x'>, \`<code> & "more"\`, **bold**, ~~gone~~, 1 < 2 > 0, &copy; &amp;amp; a  
+break and \\<not a tag> $x < y & z$ <b title="t">b</b> <kbd>K</kbd> <br> <img src='/raw.png' alt='q"q'>[^n].
+
+- [x] done
+- [ ] open
+
+  loose
+
+3. three
+
+| a | b |
+|:-:|--:|
+| ![c](/c.png) | \`x\` |
+
+> [!NOTE]
+> note
+
+\`\`\`js title="a.js"
+const a = "<b>" + 'c' && d;
+\`\`\`
+
+$$
+a < b
+$$
+
+<card image="https://a.test/c.png" label="a &amp; b">
+
+inner
+
+</card>
+
+---
+
+[^n]: A note.
+`;
+
+const SPEC: { markdown: string }[] = JSON.parse(
+  readFileSync(new URL("../../../crates/brookmd-core/tests/cmark-spec.json", import.meta.url), "utf8"),
+);
+
+test("renderToString: a transform that changes nothing changes nothing", async () => {
+  await initBrook();
+  const all = {
+    softBreaks: true, dirAuto: true, a11y: true, gfmMath: true, gfmFootnotes: true, gfmAlerts: true, blockData: true,
+    blockHtml: true, componentTags: ["card"],
+  };
+  for (const config of [{}, all, { ...all, htmlAllowlist: ["b", "kbd", "br", "img"] }]) {
+    const plain = renderToString(EVERYTHING, { config });
+    expect(plain).toContain('href="https://a.test/x?a=1&amp;b=2"');
+    expect(renderToString(EVERYTHING, { config, urlTransform: (url) => url })).toBe(plain);
+    for (const { markdown } of SPEC) {
+      expect(renderToString(markdown, { config, urlTransform: (url) => url })).toBe(renderToString(markdown, { config }));
+    }
+  }
+});
+
+test("renderToString: createUrlPolicy blocks other origins", async () => {
+  await initBrook();
+  const markdown = "![chart](https://evil.test/q?d=secret) ![own](https://app.test/a.png) [link](https://evil.test/)";
+  const html = renderToString(markdown, { urlTransform: createUrlPolicy({ baseUrl: "https://app.test/" }) });
+  expect(html).not.toContain("evil.test/q");
+  expect(html).toContain('alt="chart"');
+  expect(html).toContain('src="https://app.test/a.png"');
+  expect(html).toContain('href="https://evil.test/"');
+});
+
+test("String: a transform's result is scheme-checked and cannot leave its attribute", () => {
+  const at = (url: string) => transformHtmlUrls('<a href="/x">l</a>', () => url);
+  expect(at("javascript:alert(1)")).toBe('<a href="#">l</a>');
+  expect(at('"><img src=x onerror=alert(1)>')).toBe('<a href="&quot;&gt;&lt;img src=x onerror=alert(1)&gt;">l</a>');
+  // An entity this file does not know must not come back to life in the browser.
+  expect(transformHtmlUrls('<a href="java&Tab;script:alert(1)">l</a>', (url) => url)).toBe(
+    '<a href="java&amp;Tab;script:alert(1)">l</a>',
+  );
+});
+
+test("String: markup that could hide a tag from the tokenizer is written out again, escaped", () => {
+  const E = '<img src="https://evil.test/a">';
+  for (const [html, out] of [
+    [`<!-->${E}-->x`, "x"],
+    [`<!doctype ">${E}`, "<img>"],
+    [`<textarea><p title="</textarea>${E.replace(/"/g, "'")}">`, "<textarea><p title=\"&lt;/textarea&gt;&lt;img src=&#39;https://evil.test/a&#39;&gt;\">"],
+    [`<p title='${E}'>`, "<p title=\"&lt;img src=&quot;https://evil.test/a&quot;&gt;\">"],
+    [`<img/src="https://evil.test/a"/onerror=alert(1)>`, "<img>"],
+    [`<img src="https://evil.test/a`, "<img>"],
+    [`<p style="background:url(https://evil.test/a);background:red">`, "<p>"],
+    [`<p style="background:u\\72l(https://evil.test/a)">`, "<p>"],
+    [`<p style="position:/**/fixed">`, "<p>"],
+    [`<p style="text-align:left">`, '<p style="text-align:left">'],
+    [`<form action="javascript:alert(1)" onsubmit="x()">`, '<form action="#">'],
+    [`a < b </ c> <3`, "a &lt; b  &lt;3"],
+  ]) {
+    expect(transformHtmlUrls(html, blockEvil)).toBe(out);
+  }
+});
 
 test("a hostile srcset is parsed in linear time", () => {
   const n = 200_000;
