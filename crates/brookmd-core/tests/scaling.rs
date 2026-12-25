@@ -70,6 +70,8 @@ struct Opts {
     html_sanitize: bool,
     /// Block-level raw HTML (`set_block_html`) — only bites with `html_sanitize`.
     block_html: bool,
+    /// CJK-friendly emphasis and bare URLs (`set_cjk_friendly`).
+    cjk_friendly: bool,
 }
 
 struct Shape {
@@ -104,7 +106,8 @@ fn measure(md: &str, chunk: usize, o: Opts) -> Work {
         .with_block_data(o.block_data)
         .with_unsafe_html(o.unsafe_html)
         .with_wire_delta(o.wire_delta)
-        .with_block_html(o.block_html);
+        .with_block_html(o.block_html)
+        .with_cjk_friendly(o.cjk_friendly);
     if o.html_sanitize {
         p = p.with_html_sanitize(true, Vec::new(), Vec::new());
     }
@@ -2425,6 +2428,80 @@ fn stacked_component_opens_are_linear() {
     let md = component_stacked_opens(16 * 1024);
     let per_byte = measure(&md, md.len(), opts).rendered as f64 / md.len() as f64;
     assert!(per_byte < 4.0, "the line is parsed {per_byte:.1} times over");
+}
+
+/// Chinese prose in one paragraph without a single space or newline, streamed.
+/// [`is_boundary`] finds no place to settle such text, and with emphasis in it the
+/// space-free fallback finds none either.
+#[test]
+fn cjk_paragraphs_are_linear() {
+    let cjk = Opts { cjk_friendly: true, ..Opts::default() };
+    for unit in [
+        "请先备份数据，然后再继续操作。",
+        "**注意：**请先备份，再打开「设置」页面。",
+        "访问https://example.com/a。谢谢，（www.example.com）也可以。",
+        "这是**“重点”**的内容，*强調。*次",
+        // Links with one CJK mark or curly quote between them, so that no two
+        // non-ASCII characters meet.
+        "、https://example.com/page/1",
+        "“www.a",
+        "(https://a.com)、",
+        "https://a.com/x?。",
+    ] {
+        let work = |n: usize| measure(&repeat_to(unit, n), CHUNK, cjk);
+        let (small, large) = (work(4 * 1024), work(64 * 1024));
+        let scanned = large.scanned as f64 / small.scanned as f64;
+        let rendered = large.rendered as f64 / small.rendered as f64;
+        println!("cjk {unit}: scanned x{scanned:.1} rendered x{rendered:.1} wall {:.0} ms", large.wall_ms);
+        assert!(scanned < linear_limit(16.0), "{unit}: scanned {scanned:.1}x for 16x input");
+        assert!(rendered < linear_limit(16.0), "{unit}: rendered {rendered:.1}x for 16x input");
+    }
+}
+
+/// URL prefixes that are never links, back to back. With `cjk_friendly` each one is
+/// probed, and none may read on to the end of the text. No counter sees the probe,
+/// so this compares one render with the same bytes of plain text.
+#[test]
+fn cjk_url_probes_are_wall_linear() {
+    let cjk = Opts { cjk_friendly: true, ..Opts::default() };
+    let best = |unit: &str| {
+        let md = repeat_to(unit, 512 * 1024);
+        (0..3).map(|_| measure(&md, md.len(), cjk).wall_ms).fold(f64::INFINITY, f64::min)
+    };
+    let control = best("中文ab://中文字");
+    for unit in ["中http://", "中https://a", "中www.", "中http://a:"] {
+        let ms = best(unit);
+        println!("cjk url probe {unit}: {ms:.1} ms vs plain {control:.1} ms");
+        assert!(ms < control * 25.0, "{unit}: {ms:.0} ms vs {control:.0} ms for plain text");
+    }
+}
+
+/// An open tag on every line, never closed. Each one nests a block that renders,
+/// and streams, its whole body again, so depth must be bounded. The variants with
+/// blank lines used to double the work at every level: 300 bytes hung the parser.
+#[test]
+fn nested_unclosed_components_are_linear() {
+    let opts = Opts { component_tags: &["Chart", "Card"], ..Opts::default() };
+    for unit in [
+        "<Chart>a\n",
+        "<Chart>\n",
+        "<Chart>a\n\n",
+        "<Chart>\n\n",
+        "<Chart>\na\n\n",
+        "<Chart>a\n<Card>b\n",
+        "> <Chart>a\n",
+    ] {
+        for (feed, chunk) in [("streamed", CHUNK), ("one append", usize::MAX / 2)] {
+            let work = |n: usize| {
+                let w = measure(&repeat_to(unit, n), chunk, opts);
+                (w.scanned + w.rendered) as f64
+            };
+            let (small, large) = (work(4 * 1024), work(64 * 1024));
+            println!("nested {unit:?} {feed}: small={small} large={large} ratio={:.1}", large / small);
+            assert!(large / small < linear_limit(16.0), "{unit:?} {feed}: {:.1}x work for 16x input", large / small);
+            assert!(small / 4096.0 < 64.0, "{unit:?} {feed}: {:.0} bytes of work per byte", small / 4096.0);
+        }
+    }
 }
 
 /// A run of link openers whose destination or title never closes. Each opener

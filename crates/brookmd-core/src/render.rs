@@ -2,7 +2,7 @@
 //! slice and emits sanitized HTML for it. Inline content is delegated to
 //! `inline::render_inline`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -92,6 +92,9 @@ pub struct RenderOpts {
     /// emit single newlines expecting a visible break. Hard breaks (two trailing
     /// spaces, or a trailing `\`) are unaffected — they are already `<br>`.
     pub soft_breaks: bool,
+    /// Emphasis and bare URLs next to Chinese, Japanese and Korean text, which has
+    /// no spaces around them (see [`crate::cjk`]). Off by default (strict CommonMark).
+    pub cjk_friendly: bool,
     /// Emit extra accessibility markup that deviates from strict GFM byte-output:
     /// wrap a task-list checkbox + its inline text in a `<label>` (programmatic
     /// association), and add `scope="col"` to table header cells. Off by default
@@ -117,6 +120,10 @@ pub struct RenderOpts {
     /// empty unless `gfm_footnotes` is on.
     pub footnotes: Rc<HashMap<String, usize>>,
     pub tail_footnotes: Rc<HashMap<String, usize>>,
+    /// Goes between `fn-`/`fnref-` and the number in every footnote id and link, so
+    /// that several documents can share a page. Empty by default. Written into the
+    /// HTML unescaped: only ever set it to the result of [`footnote_id_prefix`].
+    pub footnote_id_prefix: Rc<str>,
     /// Per-label occurrence counter, mutated as `[^label]` references render
     /// (in document order) so the Kth reference to a label gets a unique id
     /// (`fnref-N`, `fnref-N-2`, …). Interior-mutable because emitting unique
@@ -124,11 +131,15 @@ pub struct RenderOpts {
     /// through every render_inline caller) is far more invasive. Seeded from
     /// the committed occurrence counts so ids stay unique across the stream.
     pub footnote_occ: RefCell<HashMap<String, usize>>,
+    /// Component blocks around the content being rendered (see
+    /// [`ScanCtx::component_depth`]). Interior-mutable so that rendering a nested
+    /// one need not clone the options.
+    pub(crate) component_depth: Cell<usize>,
     /// Footnote-ref PLACEHOLDER mode (streaming caches). When on, an inline
     /// `[^label]` whose label is numbered emits the `href="#fn-N"` + visible `N`
     /// exactly as normal, but the occurrence-dependent `id="fnref-…"` value is
     /// emitted as an opaque sentinel token carrying both `N` and the raw label
-    /// (`\u{0}F\u{1}{N}\u{1}{label}\u{0}`) and the `footnote_occ` counter is NOT
+    /// (`\u{0}F\u{1}{sep}{N}\u{1}{label}\u{0}`) and the `footnote_occ` counter is NOT
     /// advanced. A later [`resolve_footnote_ids`] pass replaces every token with
     /// the real `fnref-N`/`fnref-N-K` suffix in document order. This lets the
     /// tail caches freeze occurrence-INDEPENDENT html once (the only per-stream
@@ -200,6 +211,13 @@ impl RenderOpts {
         self.footnotes.get(label).or_else(|| self.tail_footnotes.get(label)).copied()
     }
 
+    /// What goes before the K in the id of the Kth reference to a note, `fnref-N-K`.
+    /// With a prefix it is `_`, or the second reference to note 1 under prefix `m`
+    /// and the first to note 2 under prefix `m-1` would both be `fnref-m-1-2`.
+    pub(crate) fn footnote_occ_sep(&self) -> char {
+        if self.footnote_id_prefix.is_empty() { '-' } else { '_' }
+    }
+
     /// Scanner feature flags derived from these render options, so sub-blocks
     /// (inside lists, block quotes, alerts, components) scan with the same
     /// feature set as the top level.
@@ -210,6 +228,7 @@ impl RenderOpts {
             inline_component_tags: &self.inline_component_tags,
             lenient_lists: self.lenient_lists,
             open_tail: self.open_tail,
+            component_depth: self.component_depth.get(),
         }
     }
 
@@ -1418,7 +1437,8 @@ pub(crate) fn collect_footnote_defs(
 //
 // A footnote ref's only occurrence-dependent slot is `id="fnref-{suffix}"`.
 // In placeholder mode `try_footnote_ref` emits, in place of the suffix, the
-// token `\u{0}F\u{1}{N}\u{1}{label}\u{0}`. A token can't be forged from markdown
+// token `\u{0}F\u{1}{sep}{N}\u{1}{label}\u{0}` (`sep` is
+// [`RenderOpts::footnote_occ_sep`]). A token can't be forged from markdown
 // source because no source NUL reaches rendered HTML: every output path (the
 // escapers, the inline bulk-text run, raw-HTML pass-through) replaces U+0000
 // with U+FFFD per CommonMark §2.3 (pinned by `tests/nul_replacement.rs`,
@@ -1464,6 +1484,16 @@ pub(crate) fn resolve_footnote_ids_overlay(
     });
 }
 
+/// The part of a reference id after `fnref-<prefix>`: `N`, or `N<sep>K` for the Kth
+/// reference to a note (`occurrence` is 0-based).
+pub(crate) fn push_fnref_suffix(n: &str, occurrence: usize, sep: char, out: &mut String) {
+    out.push_str(n);
+    if occurrence != 0 {
+        out.push(sep);
+        out.push_str(&(occurrence + 1).to_string());
+    }
+}
+
 /// Shared token walk for the `resolve_footnote_ids*` variants. `occurrence_of`
 /// returns the 0-based occurrence index for a label and advances its counter.
 fn resolve_footnote_tokens(
@@ -1480,8 +1510,8 @@ fn resolve_footnote_tokens(
             && bytes.get(i + 1) == Some(&FN_TOK_TAG)
             && bytes.get(i + 2) == Some(&FN_TOK_SEP)
         {
-            // Parse `{N}` up to the next SOH.
-            let n_start = i + 3;
+            // Parse `{N}`, after the one-byte `{sep}`, up to the next SOH.
+            let n_start = i + 4;
             let mut j = n_start;
             while j < bytes.len() && bytes[j] != FN_TOK_SEP {
                 j += 1;
@@ -1498,11 +1528,7 @@ fn resolve_footnote_tokens(
                 let occurrence = occurrence_of(label);
                 // The token sits inside `id="fnref-<token>"`, so emit ONLY the
                 // occurrence suffix (`N` or `N-K`), not the `fnref-` prefix.
-                out.push_str(n);
-                if occurrence != 0 {
-                    out.push('-');
-                    out.push_str(&(occurrence + 1).to_string());
-                }
+                push_fnref_suffix(n, occurrence, bytes[i + 3] as char, out);
                 i = k + 1; // skip past the closing NUL
                 continue;
             }
@@ -1546,15 +1572,42 @@ fn utf8_char_len(b: u8) -> usize {
     }
 }
 
+/// A caller's footnote id prefix, made safe to write into an `id` or `href`: only
+/// `[A-Za-z0-9_-]` survives, at most 64 of them.
+///
+/// Ids of documents with different results never meet. A prefix ends in `-`, so what
+/// follows the last `-` of an id is the note, and [`RenderOpts::footnote_occ_sep`]
+/// keeps the reference number inside that part. A prefix of digits only gets a second
+/// `-`, because without a prefix `fnref-1-2` is the second reference to note 1.
+pub(crate) fn footnote_id_prefix(raw: &str) -> Rc<str> {
+    const MAX_LEN: usize = 64;
+    let mut prefix: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .take(MAX_LEN)
+        .collect();
+    if prefix.is_empty() {
+        return prefix.into();
+    }
+    if !prefix.ends_with('-') {
+        prefix.push('-');
+    }
+    let name = &prefix[..prefix.len() - 1];
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        prefix.push('-');
+    }
+    prefix.into()
+}
+
 /// The footnote section, emitted once at finalize, in reference-number order.
 /// `occ` gives the number of references per label so each gets its own backref
-/// (`fnref-N`, `fnref-N-2`, …). Referenced-but-undefined labels render an empty
+/// (`fnref-N`, `fnref-N-2`, …; see [`push_fnref_suffix`]). Referenced-but-undefined labels render an empty
 /// item (dangling — honest).
 pub(crate) fn render_footnote_section(
     nums: &HashMap<String, usize>,
     defs: &HashMap<String, String>,
     occ: &HashMap<String, usize>,
-    dir: &str,
+    opts: &RenderOpts,
 ) -> String {
     if nums.is_empty() {
         return String::new();
@@ -1564,12 +1617,15 @@ pub(crate) fn render_footnote_section(
     // std's driftsort out of the WASM binary.
     let order = crate::sort::stable_order(&ordered, |a, b| *a.1 <= *b.1);
     let mut out = String::from("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol");
+    let dir = opts.dir();
+    let prefix = &*opts.footnote_id_prefix;
     out.push_str(dir);
     out.push_str(">\n");
     for &oi in &order {
         let (label, num) = ordered[oi];
         let n = num.to_string();
         out.push_str("<li id=\"fn-");
+        out.push_str(prefix);
         out.push_str(&n);
         out.push('"');
         out.push_str(dir);
@@ -1582,9 +1638,9 @@ pub(crate) fn render_footnote_section(
         // ordinal so the arrows are distinguishable.
         let count = (*occ.get(label).unwrap_or(&0)).max(1);
         for k in 0..count {
-            let target = if k == 0 { n.clone() } else { format!("{n}-{}", k + 1) };
             out.push_str(" <a href=\"#fnref-");
-            out.push_str(&target);
+            out.push_str(prefix);
+            push_fnref_suffix(&n, k, opts.footnote_occ_sep(), &mut out);
             out.push_str("\" class=\"footnote-backref\" aria-label=\"Back to reference ");
             out.push_str(&n);
             if k > 0 {
@@ -2468,6 +2524,8 @@ fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts:
     }
     out.push('>');
 
+    let depth = opts.component_depth.get();
+    opts.component_depth.set(depth + 1);
     let sub: Vec<_> = scan(inner, opts.scan_ctx())
         .into_iter()
         .filter(|b| !matches!(b.kind, RawBlockKind::LinkRefDefinition))
@@ -2484,6 +2542,7 @@ fn render_component(slice: &str, tag: &str, terminated: bool, held: usize, opts:
         // stays `<Tag></Tag>`.
         cr(out);
     }
+    opts.component_depth.set(depth);
     out.push_str("</");
     out.push_str(tag);
     out.push('>');

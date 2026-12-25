@@ -5,6 +5,7 @@ import type { ParserConfig } from "./types-core";
  * CommonMark; models write something looser:
  *
  * - `softBreaks`: a single newline is a visible line break.
+ * - `cjkFriendly`: `**注意：**请` is bold, and a URL ends at `。`.
  * - `dirAuto`: each block picks its own text direction.
  * - `a11y`: labelled task checkboxes and `scope` on table headers.
  * - `blockData`: typed data (table rows, code text) for component overrides.
@@ -21,6 +22,7 @@ import type { ParserConfig } from "./types-core";
  */
 export const chatDefaults: Readonly<ParserConfig> = Object.freeze({
   softBreaks: true,
+  cjkFriendly: true,
   dirAuto: true,
   a11y: true,
   blockData: true,

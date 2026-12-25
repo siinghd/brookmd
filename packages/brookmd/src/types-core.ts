@@ -426,6 +426,21 @@ export interface ParserConfig {
   /** GFM footnotes (`[^1]` + `[^1]:` → footnote section). Default false. */
   gfmFootnotes?: boolean;
   /**
+   * Put this in every footnote id and link (`fn-<prefix>-1`, `fnref-<prefix>-1`).
+   * Several documents on one page all number their notes from 1, so without a
+   * prefix each footnote link jumps to the first document. Give each its own, such
+   * as the message id: `{ ...chatDefaults, footnoteIdPrefix: message.id }`. Like
+   * the rest of the config it is read once, when the client is created.
+   *
+   * Only `[A-Za-z0-9_-]` is kept, up to 64 characters, and a `-` is added unless
+   * the prefix ends in one (two after a prefix of digits only: `fn-7--1`). Later
+   * references to the same note end in `_2`, `_3`, … (`fnref-<prefix>-1_2`).
+   * Prefixes that still differ after this share no id. Default `""` (plain `fn-1` /
+   * `fnref-1` / `fnref-1-2`).
+   * The native bindings (React Native, Swift, Kotlin, Flutter) do not have it yet.
+   */
+  footnoteIdPrefix?: string;
+  /**
    * Math: `$…$` / `\(…\)` inline and `$$…$$` / `\[…\]` display. Default false
    * (so `$` in prose / currency stays literal). Emits KaTeX-ready markup
    * (`<span class="math math-inline">` / `<div class="math math-display">`)
@@ -462,6 +477,17 @@ export interface ParserConfig {
    * newlines expecting a visible break.
    */
   softBreaks?: boolean;
+  /**
+   * Read emphasis and bare URLs in Chinese, Japanese and Korean text the way
+   * their writers mean them. CommonMark expects spaces that such text does not
+   * have, so `**注意：**请` shows its asterisks. With this on, `**`, `*` and `~~`
+   * work there (`_` and `__` do not: inside a word they stay literal), and a bare URL
+   * (`gfmAutolinks`) ends at punctuation like `。` and may start right after a CJK
+   * character. Default false (strict CommonMark).
+   * Text without CJK characters or curly quotes renders the same either way.
+   * The native bindings (React Native, Swift, Kotlin, Flutter) do not have it yet.
+   */
+  cjkFriendly?: boolean;
   /**
    * Opt-in accessibility markup that deviates from strict GFM byte-output:
    * wraps a task-list checkbox + its text in a `<label>` (programmatic

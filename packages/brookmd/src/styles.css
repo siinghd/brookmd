@@ -438,6 +438,75 @@
 .brook-md .brook-math-body > .math.math-display { margin: 0; }
 .brook-md .math.math-inline { display: inline; }
 
+/* ---- enhancers (`brookmd/enhance`) ------------------------------------------ */
+/* Typeset math and drawn diagrams sit next to the source element, which is hidden
+   inline. `brook-enhanced` is on every such output, so it is the hook for styling
+   them all. The font, sizes and colors belong to KaTeX and Mermaid. */
+.brook-md .brook-enhanced { max-width: 100%; }
+/* As set inline: a box, so that it can clip and scroll, that sits on the baseline. */
+.brook-md .brook-math-output { display: inline-flex; }
+.brook-md .brook-math-output-display {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* Room for limits and tall delimiters that reach past the line box. */
+  padding: 0.25em 0;
+  text-align: center;
+  margin: var(--brook-gap) 0;
+}
+.brook-md .brook-math-body > .brook-math-output-display { margin: 0; }
+/* KaTeX's own margin would stack on the one above. */
+.brook-md .brook-math-output-display > .katex-display { margin: 0; }
+.brook-md .brook-mermaid-output { padding: 14px 16px; overflow-x: auto; text-align: center; }
+.brook-md .brook-mermaid-output > svg { max-width: 100%; height: auto; }
+/* A diagram Mermaid could not draw: the source stays, marked at the edge. */
+.brook-md pre.brook-mermaid-error { box-shadow: inset 3px 0 0 var(--brook-alert-caution); }
+
+/* Table buttons: over the table's top corner while it is pointed at or focused.
+   Where there is no hover they sit below the table, always visible. */
+.brook-md .brook-table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.brook-md .brook-table-toolbar > button {
+  margin: 0;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 0.75em;
+  line-height: 1.5;
+  color: var(--brook-fg-muted);
+  background: var(--brook-bg-code);
+  border: 1px solid var(--brook-border);
+  border-radius: var(--brook-radius);
+  cursor: pointer;
+}
+.brook-md .brook-table-toolbar > button:hover { color: var(--brook-fg); }
+.brook-md .brook-table-toolbar > button:focus-visible {
+  outline: 2px solid var(--brook-accent);
+  outline-offset: 1px;
+}
+@media (hover: hover) {
+  .brook-md .brook-block-table { position: relative; }
+  .brook-md .brook-table-toolbar {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    margin: 0;
+    opacity: 0;
+    /* Hidden from the pointer too, or it would swallow clicks on the header. */
+    pointer-events: none;
+  }
+  .brook-md .brook-block-table:hover > .brook-table-toolbar,
+  .brook-md .brook-table-toolbar:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 /* ---- footnotes ------------------------------------------------------------- */
 .brook-md .footnotes {
   padding-top: var(--brook-gap);

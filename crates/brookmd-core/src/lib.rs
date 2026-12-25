@@ -9,6 +9,7 @@
 //! monotonic ID so a UI layer can reconcile in place.
 
 pub mod blocks;
+mod cjk;
 mod entities;
 mod inline;
 mod parser;
@@ -238,6 +239,26 @@ impl BrookParser {
     #[wasm_bindgen(js_name = setSoftBreaks)]
     pub fn set_soft_breaks(&mut self, on: bool) {
         self.inner.set_soft_breaks(on);
+    }
+
+    /// Read emphasis and bare URLs in Chinese, Japanese and Korean text without
+    /// spaces around them: `**注意：**请` is bold, and a URL ends at `。`. Off by
+    /// default (strict CommonMark). Text without CJK characters or curly quotes
+    /// renders the same either way.
+    #[wasm_bindgen(js_name = setCjkFriendly)]
+    pub fn set_cjk_friendly(&mut self, on: bool) {
+        self.inner.set_cjk_friendly(on);
+    }
+
+    /// Put `prefix` in every footnote id and link (`fn-<prefix>-1`,
+    /// `fnref-<prefix>-1`), so that documents on one page do not link into each
+    /// other. Empty (the default) keeps the plain ids. Only `[A-Za-z0-9_-]` is
+    /// kept, up to 64 characters, and a `-` is added unless it ends in one (two
+    /// after a prefix of digits only). Later references to the same note end in
+    /// `_2`, `_3`, … (`fnref-<prefix>-1_2`).
+    #[wasm_bindgen(js_name = setFootnoteIdPrefix)]
+    pub fn set_footnote_id_prefix(&mut self, prefix: &str) {
+        self.inner.set_footnote_id_prefix(prefix);
     }
 
     /// Opt-in accessibility markup that deviates from strict GFM byte-output:

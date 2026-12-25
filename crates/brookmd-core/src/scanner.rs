@@ -40,7 +40,20 @@ pub struct ScanCtx<'a> {
     /// Only the close of a component block at the end of a text line asks (see
     /// [`ComponentLines::step`]).
     pub open_tail: bool,
+    /// How many component blocks enclose the text being scanned. At
+    /// [`MAX_COMPONENT_DEPTH`] a further open tag no longer opens a block.
+    pub component_depth: usize,
 }
+
+/// Deepest nesting of component blocks. Every level renders, and streams, its
+/// whole body again, so output that opens a tag on each line and never closes one
+/// (`<think>a\n<think>b\n…`) would otherwise cost more with every line. Real
+/// documents nest a handful; a deeper open tag is ordinary text.
+///
+/// Only *opening* a block asks. The search for a close tag ([`ComponentLines`])
+/// still counts the deeper tags, so a balanced document ends its outer blocks in
+/// the same places whatever this is.
+const MAX_COMPONENT_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawBlockKind {
@@ -145,7 +158,7 @@ pub(crate) fn scan_from(input: &str, ctx: ScanCtx<'_>, mut mid_line: bool) -> Ve
         // Opt-in component tags take priority over generic HTML-block handling,
         // so a `<Thinking>` in the allowlist becomes a markdown container rather
         // than a raw type-7 HTML block.
-        if !ctx.component_tags.is_empty() {
+        if !ctx.component_tags.is_empty() && ctx.component_depth < MAX_COMPONENT_DEPTH {
             if let Some(b) = scan_component_block(bytes, pos, ctx) {
                 pos = b.range.end;
                 mid_line = bytes[pos - 1] != b'\n';
@@ -1346,7 +1359,7 @@ fn reads_as_display_math(rest: &[u8]) -> bool {
 /// so `text` followed by `<Thinking>` splits cleanly into a paragraph and a
 /// component (rather than the tag being absorbed as paragraph text).
 fn line_starts_component(bytes: &[u8], start: usize, ctx: ScanCtx<'_>) -> bool {
-    if ctx.component_tags.is_empty() {
+    if ctx.component_tags.is_empty() || ctx.component_depth >= MAX_COMPONENT_DEPTH {
         return false;
     }
     let line = line_slice(bytes, start);
