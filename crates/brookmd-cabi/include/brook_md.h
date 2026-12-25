@@ -44,9 +44,35 @@ BrookSession *brook_session_new(void);
 /*
  * Create a session from a NUL-terminated UTF-8 JSON object whose keys are
  * BrookConfig's snake_case names (e.g. {"gfm_math":true,"block_data":true,"wire_delta":true}).
- * Unknown keys are ignored; missing keys take defaults (autolinks/alerts ON, the
- * rest off). Returns NULL if config_json is NULL, is not valid UTF-8, or is not a
- * valid JSON object. Free with brook_session_free.
+ * Unknown keys are ignored. Returns NULL if config_json is NULL, is not valid UTF-8,
+ * is not a valid JSON object, or gives a key below a value of another type. Free with
+ * brook_session_free.
+ *
+ * Keys, with the default a missing key takes:
+ *   gfm_autolinks          true
+ *   gfm_alerts             true
+ *   gfm_tagfilter          false
+ *   gfm_footnotes          false
+ *   gfm_math               false
+ *   dir_auto               false
+ *   a11y                   false
+ *   unsafe_html            false   never enable for untrusted input
+ *   component_tags         null    array of strings
+ *   inline_component_tags  null    array of strings
+ *   html_allowlist         null    array of strings; [] also engages the sanitizer
+ *   drop_html_tags         null    array of strings; [] also engages the sanitizer
+ *   block_data             false
+ *   wire_delta             false
+ *   soft_breaks            false
+ *   allow_schemes          null    array of strings
+ *   lenient_lists          false
+ *   block_html             false   needs html_allowlist or drop_html_tags
+ * Since 0.32.0:
+ *   cjk_friendly           false   emphasis and bare URLs in Chinese, Japanese, Korean
+ *   footnote_id_prefix     null    string for footnote ids, e.g. "m1" gives fn-m1-1
+ *   html_attributes        true    false: sanitized raw HTML tags lose their attributes
+ *   retain_committed_html  true    false: less memory, but brook_session_all_blocks
+ *                                  returns committed blocks with an empty html
  */
 BrookSession *brook_session_new_with_config(const char *config_json);
 

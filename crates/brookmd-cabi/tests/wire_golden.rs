@@ -21,6 +21,8 @@ use brook_md_cabi::{
     brook_session_free, brook_session_new, brook_session_new_with_config, brook_session_reset,
     brook_session_retained_bytes, brook_string_free, brook_wire_version, BrookSession,
 };
+use brook_md_core::wire::{blocks_to_json, patch_to_json, WirePatch};
+use brook_md_core::{Block, StreamParser};
 
 /// Fixed document, streamed in fixed chunks (verbatim from the core golden test).
 const CHUNKS: [&str; 3] = [
@@ -49,7 +51,7 @@ const ON_FINALIZE: &str = r#"{"newly_committed":[{"id":3,"kind":{"type":"Table",
 /// byte-exact too.)
 fn lib_default_config_json(block_data: bool) -> CString {
     CString::new(format!(
-        r#"{{"gfm_autolinks":false,"gfm_alerts":false,"gfm_tagfilter":false,"gfm_footnotes":false,"gfm_math":false,"dir_auto":false,"a11y":false,"unsafe_html":false,"block_data":{block_data},"soft_breaks":false,"lenient_lists":false,"block_html":false}}"#
+        r#"{{"gfm_autolinks":false,"gfm_alerts":false,"gfm_tagfilter":false,"gfm_footnotes":false,"gfm_math":false,"dir_auto":false,"a11y":false,"unsafe_html":false,"block_data":{block_data},"soft_breaks":false,"lenient_lists":false,"block_html":false,"cjk_friendly":false,"footnote_id_prefix":null,"html_attributes":true,"retain_committed_html":true}}"#
     ))
     .expect("config JSON has no interior NUL")
 }
@@ -195,6 +197,78 @@ fn unknown_config_keys_are_ignored() {
     let s = brook_session_new_with_config(cfg.as_ptr());
     assert!(!s.is_null(), "unknown keys must be ignored, not rejected");
     brook_session_free(s);
+}
+
+/// Stream two chunks through a session made from `config`: the append patches, the
+/// finalize patch, then the whole document.
+fn run_config(config: &str, chunks: [&str; 2]) -> Vec<String> {
+    let cfg = CString::new(config).unwrap();
+    let s = brook_session_new_with_config(cfg.as_ptr());
+    assert!(!s.is_null(), "config rejected: {config}");
+    let mut out: Vec<String> = chunks.iter().map(|c| append(s, c)).collect();
+    out.push(take_string(brook_session_finalize(s)));
+    out.push(take_string(brook_session_all_blocks(s)));
+    brook_session_free(s);
+    out
+}
+
+/// The same stream through a core parser, with this layer's defaults applied first.
+fn run_core(p: StreamParser, chunks: [&str; 2]) -> Vec<String> {
+    let mut p = p.with_gfm_autolinks(true).with_gfm_alerts(true);
+    let mut out: Vec<String> =
+        chunks.iter().map(|c| patch_to_json(&WirePatch::from(p.append(c)))).collect();
+    out.push(patch_to_json(&WirePatch::from(p.finalize())));
+    let blocks: Vec<&Block> = p.all_blocks().collect();
+    out.push(blocks_to_json(&blocks));
+    out
+}
+
+/// The keys added in 0.32.0 reach the parser: `on` gives the bytes of a core parser
+/// configured directly, `off` (the key omitted) those of one that is not.
+#[test]
+fn new_config_keys_reach_the_parser() {
+    let sup = || vec!["sup".to_string()];
+    let cases = [
+        (
+            "cjk_friendly",
+            ["**注意：**请看 ", "https://a.co。好\n"],
+            r#"{"cjk_friendly":true}"#,
+            StreamParser::new().with_cjk_friendly(true),
+            "{}",
+            StreamParser::new(),
+        ),
+        (
+            "footnote_id_prefix",
+            ["x[^1] y[^1]\n\n", "[^1]: n\n"],
+            r#"{"gfm_footnotes":true,"footnote_id_prefix":"m1"}"#,
+            StreamParser::new().with_gfm_footnotes(true).with_footnote_id_prefix("m1"),
+            r#"{"gfm_footnotes":true}"#,
+            StreamParser::new().with_gfm_footnotes(true),
+        ),
+        (
+            "html_attributes",
+            ["a <sup class=\"fixed\">b</sup> ", "c\n"],
+            r#"{"html_allowlist":["sup"],"html_attributes":false}"#,
+            StreamParser::new().with_html_sanitize(true, sup(), vec![]).with_html_attributes(false),
+            r#"{"html_allowlist":["sup"]}"#,
+            StreamParser::new().with_html_sanitize(true, sup(), vec![]),
+        ),
+        (
+            "retain_committed_html",
+            ["# a\n\n", "b\n"],
+            r#"{"retain_committed_html":false}"#,
+            StreamParser::new().with_retain_committed_html(false),
+            "{}",
+            StreamParser::new(),
+        ),
+    ];
+    for (key, chunks, on, on_core, off, off_core) in cases {
+        let got_on = run_config(on, chunks);
+        let got_off = run_config(off, chunks);
+        assert_eq!(got_on, run_core(on_core, chunks), "{key}: differs from the core parser");
+        assert_eq!(got_off, run_core(off_core, chunks), "{key}: wrong default");
+        assert_ne!(got_on, got_off, "{key}: has no effect");
+    }
 }
 
 /// Invalid inputs to the config constructor return NULL (never crash): NULL

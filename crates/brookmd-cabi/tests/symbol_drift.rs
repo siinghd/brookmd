@@ -125,6 +125,43 @@ fn header_declares_exactly_the_exports() {
     );
 }
 
+fn read_repo_file(path: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
+/// The field names of `struct BrookConfig` in Rust source, in declaration order.
+fn config_fields(src: &str) -> Vec<String> {
+    let body = src.split_once("struct BrookConfig {").expect("struct BrookConfig").1;
+    let body = body.split_once("\n}").expect("end of BrookConfig").0;
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("//") && !l.starts_with('#'))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(name, _)| name.trim_start_matches("pub ").to_string())
+        .collect()
+}
+
+/// The keys the header documents: the ` *   key   default` lines.
+fn header_config_keys(src: &str) -> Vec<String> {
+    src.lines()
+        .filter_map(|l| l.strip_prefix(" *   "))
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
+        .filter_map(|l| l.split_once("  "))
+        .map(|(key, _)| key.to_string())
+        .collect()
+}
+
+/// A config key the C caller cannot see, or one that only one native layer has, is
+/// silently ignored at run time (unknown keys are allowed), so catch it here.
+#[test]
+fn config_keys_match_the_header_and_the_ffi_crate() {
+    let keys = config_fields(&read_repo_file("src/lib.rs"));
+    assert!(keys.iter().any(|k| k == "gfm_autolinks"), "the scan found no fields: {keys:?}");
+    assert_eq!(header_config_keys(&read_repo_file("include/brook_md.h")), keys);
+    assert_eq!(config_fields(&read_repo_file("../brookmd-ffi/src/lib.rs")), keys);
+}
+
 /// Locate a built cdylib to nm, if one exists. Honors `CARGO_TARGET_DIR`, else
 /// `<manifest>/target`, checking both `release/` and `debug/`.
 fn find_cdylib() -> Option<PathBuf> {
