@@ -182,6 +182,39 @@ export interface MountOptions {
   __fullRebuild?: boolean;
 }
 
+// `satisfies` makes this exhaustive both ways: a new MountOptions field that is not
+// listed here, or a stale name, fails to compile. The framework bindings are
+// driven by it, so an option added above reaches all of them.
+const MOUNT_OPTIONS = {
+  components: true,
+  sanitize: true,
+  virtualize: true,
+  stickToBottom: true,
+  highlightCode: true,
+  streamingHighlight: true,
+  batch: true,
+  morphOpenBlocks: true,
+  decorators: true,
+  urlTransform: true,
+  onLinkClick: true,
+  className: true,
+  id: true,
+  role: true,
+  ariaLive: true,
+  ariaAtomic: true,
+  onRenderMetrics: true,
+} satisfies Record<Exclude<keyof MountOptions, "__fullRebuild">, true>;
+
+/** Every public {@link MountOptions} key. */
+export const MOUNT_OPTION_KEYS = Object.freeze(Object.keys(MOUNT_OPTIONS)) as readonly (keyof typeof MOUNT_OPTIONS)[];
+
+/** Copy just the mount options out of a wider props object, e.g. a component's. */
+export function pickMountOptions(props: MountOptions): MountOptions {
+  const out: Record<string, unknown> = {};
+  for (const key of MOUNT_OPTION_KEYS) out[key] = props[key];
+  return out as MountOptions;
+}
+
 // How often the keyed list / container syncs were tried and how often they
 // proved out. Same pattern (and same negligible cost) as splice.ts's
 // `__spliceStats`: the parity fuzz asserts the fast path actually FIRES, so a

@@ -390,7 +390,7 @@ test("string action: empty content + streaming omitted touches no Worker (setCon
 const LINK_HTML =
   '<p>See the <a href="https://example.com/q3" target="_blank" rel="noopener noreferrer nofollow">Earnings Call</a> today.</p>';
 
-test("action spreads onLinkClick into the mount, and a changed handler remounts", () => {
+test("action spreads onLinkClick into the mount, and a changed handler takes over without a remount", () => {
   const { client, worker } = makeClient();
   client.append("");
   const node = document.createElement("div");
@@ -411,10 +411,11 @@ test("action spreads onLinkClick into the mount, and a changed handler remounts"
   action.update!({ client, onLinkClick: first });
   expect(node.firstChild).toBe(root);
 
-  // A NEW handler identity remounts against it.
+  // A NEW handler identity is used from then on, but does not remount: an inline
+  // arrow is a new function per update, and would rebuild the document per token.
   const later: LinkClickInfo[] = [];
   action.update!({ client, onLinkClick: (_e, link) => later.push(link) });
-  expect(node.firstChild).not.toBe(root);
+  expect(node.firstChild).toBe(root);
   node
     .querySelector("a[href]")!
     .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));

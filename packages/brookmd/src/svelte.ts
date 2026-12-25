@@ -1,14 +1,8 @@
 import type { ActionReturn } from "svelte/action";
 import { readable, type Readable } from "svelte/store";
-import { BrookClient } from "./client";
-import type { ParserConfig } from "./types-core";
-import {
-  mountBrookMarkdown,
-  tailOpenBlockId,
-  type DomComponents,
-  type LinkClickInfo,
-  type MountOptions,
-} from "./dom";
+import type { BrookClient } from "./client";
+import { tailOpenBlockId, type MountOptions } from "./dom";
+import { createMounter, createOwnedClient, type StringOptions } from "./mount-binding";
 
 /**
  * Svelte action that mounts a streaming {@link BrookClient} into the host node.
@@ -20,49 +14,27 @@ import {
  * ```svelte
  * <div use:brookMarkdown={{ client, stickToBottom: true }} />
  * ```
+ *
+ * Every {@link MountOptions} field is accepted. One that changes identity remounts,
+ * except `onLinkClick` and `onRenderMetrics`, which may be written inline.
  */
-export interface BrookMarkdownParams {
+export interface BrookMarkdownParams extends MountOptions {
   client: BrookClient;
-  components?: DomComponents;
-  sanitize?: (h: string) => string;
-  virtualize?: boolean;
-  stickToBottom?: boolean;
-  /** Delegated link-click hook — ONE listener on the renderer root, never per
-   *  anchor (see `MountOptions.onLinkClick`). */
-  onLinkClick?: (event: MouseEvent, link: LinkClickInfo) => void;
 }
 
 export function brookMarkdown(
   node: HTMLElement,
   params: BrookMarkdownParams,
 ): ActionReturn<BrookMarkdownParams> {
-  let { client, ...options } = params;
-  let handle = mountBrookMarkdown(client, node, options as MountOptions);
+  const mounter = createMounter(node);
+  mounter.update(params.client, params);
 
   return {
-    update(next: BrookMarkdownParams) {
-      // Svelte fires update on every params change, even when nothing the mount
-      // depends on moved (a fresh object literal with identical field values).
-      // Remount only when an input the renderer reads actually changed identity;
-      // otherwise the live mount keeps streaming untouched.
-      if (
-        next.client === client &&
-        next.components === options.components &&
-        next.sanitize === options.sanitize &&
-        next.virtualize === options.virtualize &&
-        next.stickToBottom === options.stickToBottom &&
-        next.onLinkClick === options.onLinkClick
-      ) {
-        return;
-      }
-      handle.destroy();
-      ({ client, ...options } = next);
-      handle = mountBrookMarkdown(client, node, options as MountOptions);
-    },
-    destroy() {
-      // Only the mount is torn down. The caller owns the client.
-      handle.destroy();
-    },
+    // Svelte fires update on every params change, even for a fresh object literal
+    // with identical field values; the mounter remounts only for a real change.
+    update: (next) => mounter.update(next.client, next),
+    // Only the mount is torn down. The caller owns the client.
+    destroy: () => mounter.destroy(),
   };
 }
 
@@ -117,74 +89,38 @@ export function tailBlockId(client: BrookClient): Readable<number | null> {
  *
  * Lifecycle differs from {@link brookMarkdown}: this action constructs the client
  * once (a later `config` change is ignored, like a created-once instance) and
- * `destroy()`s it on teardown — it OWNS the client. The mount-option reconcile
- * (`components`/`sanitize`/`virtualize`/`stickToBottom`/`onLinkClick`) matches
- * `brookMarkdown`,
- * but the remount reuses the SAME client so its `setContent` diff baseline
- * survives.
+ * `destroy()`s it on teardown — it OWNS the client. A changed mount option
+ * remounts as in `brookMarkdown`, but reuses the SAME client so its `setContent`
+ * diff baseline survives.
  */
-export interface BrookMarkdownStringParams extends Omit<BrookMarkdownParams, "client"> {
+export interface BrookMarkdownStringParams extends MountOptions, StringOptions {
   /** The full document-so-far. Diffed against the prior value on every update. */
   content: string;
-  /** Leave the stream open while true/omitted; `false` finalizes (commits the tail). */
-  streaming?: boolean;
-  /** Per-stream parser flags. Applied once at construction; later changes are ignored. */
-  config?: ParserConfig;
-}
-
-/** Strip the action-only inputs (`content`/`streaming`/`config`), leaving the
- *  fields {@link mountBrookMarkdown} reads — so they never leak into the mount. */
-function mountOptionsOf(p: BrookMarkdownStringParams): Omit<BrookMarkdownParams, "client"> {
-  const { content: _c, streaming: _s, config: _cfg, ...rest } = p;
-  void _c;
-  void _s;
-  void _cfg;
-  return rest;
 }
 
 export function brookMarkdownString(
   node: HTMLElement,
   params: BrookMarkdownStringParams,
 ): ActionReturn<BrookMarkdownStringParams> {
-  // This action OWNS the client — construct it once from `config` (a later
-  // `config` change is ignored, mirroring the created-once React hook). The
-  // content/streaming diff baseline lives INSIDE the client (setContent), so we
-  // keep no outer copy; only the mount-option fields are tracked for the remount
-  // comparison.
-  let options = mountOptionsOf(params);
-  const client = new BrookClient({ config: params.config });
-  let handle = mountBrookMarkdown(client, node, options as MountOptions);
-  // First worker-bound op: spawns the lazy Worker — browser-only, never SSR.
-  client.setContent(params.content, { done: params.streaming === false });
+  let latest = params;
+  const client = createOwnedClient(params.config, () => latest.onError);
+  const mounter = createMounter(node);
+
+  function apply(next: BrookMarkdownStringParams): void {
+    latest = next;
+    mounter.update(client, next);
+    // Every time, whatever changed: setContent does nothing for an unchanged
+    // string. The first call spawns the lazy Worker — browser-only, never SSR.
+    client.setContent(next.content, { done: next.streaming === false });
+  }
+  apply(params);
 
   return {
-    update(next: BrookMarkdownStringParams) {
-      // Content/streaming are the primary changing inputs, so reconcile them on
-      // EVERY update — setContent self-no-ops when the string is unchanged, so
-      // this is cheap. (Unlike brookMarkdown, we cannot early-return: that would
-      // swallow content updates.)
-      client.setContent(next.content, { done: next.streaming === false });
-
-      // Then reconcile mount options exactly like brookMarkdown: remount only when
-      // a field the renderer reads actually changed identity, and reuse the SAME
-      // client so its setContent diff baseline (lastContent) survives the remount.
-      if (
-        next.components === options.components &&
-        next.sanitize === options.sanitize &&
-        next.virtualize === options.virtualize &&
-        next.stickToBottom === options.stickToBottom &&
-        next.onLinkClick === options.onLinkClick
-      ) {
-        return;
-      }
-      handle.destroy();
-      options = mountOptionsOf(next);
-      handle = mountBrookMarkdown(client, node, options as MountOptions);
-    },
+    update: apply,
     destroy() {
       // This action OWNS the client (unlike brookMarkdown) — tear down the mount
       // AND destroy the client so its pool slot is freed.
-      handle.destroy();
+      mounter.destroy();
       client.destroy();
     },
   };

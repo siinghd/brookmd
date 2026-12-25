@@ -1,15 +1,24 @@
-import { defineComponent, h, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { defineComponent, getCurrentInstance, h, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { DefineComponent, PropType, Ref } from "vue";
-import { BrookClient } from "./client";
-import type { ParserConfig } from "./types-core";
+import type { BrookClient } from "./client";
 import {
-  mountBrookMarkdown,
+  MOUNT_OPTION_KEYS,
+  pickMountOptions,
   tailOpenBlockId,
   type DomComponents,
   type LinkClickInfo,
-  type MountHandle,
   type MountOptions,
 } from "./dom";
+import {
+  createClientSource,
+  createMounter,
+  createOwnedClient,
+  type ClientOrContentProps,
+  type Mounter,
+  type StringErrorHandler,
+  type StringOptions,
+} from "./mount-binding";
+import type { Decorator, ParserConfig, RenderMetricsHook, UrlTransform } from "./types-core";
 
 /**
  * Vue 3 bindings for {@link mountBrookMarkdown}. Thin lifecycle glue: mount the
@@ -29,54 +38,35 @@ export type UseBrookMarkdownOptions = { client: BrookClient } & MountOptions;
  * `{ container }` — bind it as the `ref` of the element you want filled.
  *
  * `getOpts` must read its fields lazily (e.g. `() => ({ client: props.client,
- * ... })`) so the watcher sees live prop identities. We watch the six
- * identities individually — `[client, components, sanitize, virtualize,
- * stickToBottom, onLinkClick]` — rather than a freshly-composed object, which
- * would change identity every call and remount on every patch. On any of those
- * changing we destroy and remount; `batch`/`highlightCode` still flow through to
- * the mount but are intentionally not remount triggers.
+ * ... })`) so the watcher sees live prop identities. The renderer is remounted
+ * when the client or any option changes identity, except `onLinkClick` and
+ * `onRenderMetrics`, which are always called through the latest value.
  */
 export function useBrookMarkdown(getOpts: () => UseBrookMarkdownOptions): {
   container: Ref<HTMLElement | null>;
 } {
   const container = ref<HTMLElement | null>(null);
-  let handle: MountHandle | null = null;
+  let mounter: Mounter | null = null;
 
-  function mount(): void {
+  function sync(): void {
     if (!container.value) return;
-    const { client, ...mountOptions } = getOpts();
-    handle = mountBrookMarkdown(client, container.value, mountOptions);
+    mounter ??= createMounter(container.value);
+    const opts = getOpts();
+    mounter.update(opts.client, opts);
   }
 
-  function teardown(): void {
-    // handle.destroy() is the ONLY teardown — it unsubscribes and removes the
-    // renderer root. The caller owns client.destroy(); we never call it.
-    handle?.destroy();
-    handle = null;
-  }
+  onMounted(sync);
 
-  onMounted(mount);
+  // The array is new on every run, so this fires whenever anything it read does.
+  // That is fine: `update` is what decides whether to remount.
+  watch(() => {
+    const opts = getOpts();
+    return [opts.client, ...MOUNT_OPTION_KEYS.map((key) => opts[key])];
+  }, sync);
 
-  watch(
-    [
-      () => getOpts().client,
-      () => getOpts().components,
-      () => getOpts().sanitize,
-      () => getOpts().virtualize,
-      () => getOpts().stickToBottom,
-      () => getOpts().onLinkClick,
-    ],
-    () => {
-      // Only after the initial onMounted has run does `handle` exist; before
-      // that the watcher firing (it won't, being lazy) would no-op anyway.
-      teardown();
-      mount();
-    },
-  );
-
-  // Vue auto-stops this watcher when the owning component unmounts, so a manual
-  // stop is unnecessary; we only need to drop the renderer.
-  onUnmounted(teardown);
+  // Vue auto-stops the watcher with the owning component. Only the mount is torn
+  // down: the caller owns client.destroy(); we never call it.
+  onUnmounted(() => mounter?.destroy());
 
   return { container };
 }
@@ -102,20 +92,61 @@ export function useTailBlockId(client: BrookClient): Ref<number | null> {
   return tail;
 }
 
-/** Public props of the {@link BrookMarkdown} Vue component. */
-export interface BrookMarkdownVueProps {
-  client: BrookClient;
-  components?: DomComponents;
-  sanitize?: (html: string) => string;
-  virtualize?: boolean;
-  stickToBottom?: boolean;
-  /** Delegated link-click hook (one listener on the root; see `MountOptions`). */
-  onLinkClick?: (event: MouseEvent, link: LinkClickInfo) => void;
-}
+/**
+ * Mount options the component leaves alone, because Vue already puts them on its
+ * wrapper `<div>` as attributes, where existing apps expect them. (Vue matches
+ * `aria-live` to a declared `ariaLive` prop, so declaring them would move them.)
+ */
+type WrapperAttr = "id" | "role" | "ariaLive" | "ariaAtomic";
+type VueMountOptions = Omit<MountOptions, WrapperAttr | "__fullRebuild">;
+
+/**
+ * Public props of the {@link BrookMarkdown} Vue component: a `client` you drive,
+ * or a `content` string it diffs for you, plus the mount options.
+ *
+ * `class`, `id`, `role` and `aria-*` go to the wrapper `<div>`, as with any Vue
+ * component. `className` goes to the renderer's own `.brook-md` root inside it.
+ */
+export interface BrookMarkdownVueProps extends VueMountOptions, ClientOrContentProps {}
+
+// `default: undefined` throughout: Vue turns an absent Boolean prop into `false`,
+// which would switch off the options that are on by default. `satisfies` keeps the
+// list complete, since an undeclared option ends up as an attribute on the wrapper.
+const MOUNT_PROPS = {
+  components: { type: Object as PropType<DomComponents>, default: undefined },
+  sanitize: { type: Function as PropType<(html: string) => string>, default: undefined },
+  virtualize: { type: Boolean, default: undefined },
+  stickToBottom: { type: Boolean, default: undefined },
+  highlightCode: { type: Boolean, default: undefined },
+  streamingHighlight: {
+    type: [Boolean, String] as PropType<boolean | "wavefront" | "eager">,
+    default: undefined,
+  },
+  batch: { type: Boolean, default: undefined },
+  morphOpenBlocks: { type: Boolean, default: undefined },
+  decorators: { type: Array as PropType<Decorator[]>, default: undefined },
+  urlTransform: { type: Function as PropType<UrlTransform>, default: undefined },
+  className: { type: String, default: undefined },
+  // Declared as real props (not emit listeners): Vue resolves a declared `onX`
+  // prop from `props` before it ever reaches `attrs`.
+  onLinkClick: {
+    type: Function as PropType<(event: MouseEvent, link: LinkClickInfo) => void>,
+    default: undefined,
+  },
+  onRenderMetrics: { type: Function as PropType<RenderMetricsHook>, default: undefined },
+} satisfies Record<keyof VueMountOptions, unknown>;
 
 /**
  * Component wrapper around {@link useBrookMarkdown}. Renders a single `<div>`
  * whose ref is the mount container.
+ *
+ * ```vue
+ * <BrookMarkdown :content="message.text" :streaming="!message.done" />
+ * <BrookMarkdown :client="client" />
+ * ```
+ *
+ * With `content` the component owns a client and destroys it on unmount. Pass
+ * `:streaming="false"` once the text is final; it is never inferred.
  *
  * The return type is annotated with an explicit, single-type-argument
  * `DefineComponent<BrookMarkdownVueProps>` instead of letting `tsc` inline
@@ -127,29 +158,27 @@ export interface BrookMarkdownVueProps {
 export const BrookMarkdown: DefineComponent<BrookMarkdownVueProps> = defineComponent({
   name: "BrookMarkdown",
   props: {
-    client: { type: Object as PropType<BrookClient>, required: true },
-    components: { type: Object as PropType<DomComponents>, default: undefined },
-    sanitize: { type: Function as PropType<(html: string) => string>, default: undefined },
-    virtualize: { type: Boolean, default: undefined },
-    stickToBottom: { type: Boolean, default: undefined },
-    // Declared as a real prop (not an emit listener): Vue resolves a declared
-    // `onX` prop from `props` before it ever reaches `attrs`.
-    onLinkClick: {
-      type: Function as PropType<(event: MouseEvent, link: LinkClickInfo) => void>,
-      default: undefined,
-    },
+    ...MOUNT_PROPS,
+    client: { type: Object as PropType<BrookClient | null>, default: undefined },
+    content: { type: String as PropType<string | null>, default: undefined },
+    streaming: { type: Boolean, default: undefined },
+    config: { type: Object as PropType<ParserConfig>, default: undefined },
+    onError: { type: Function as PropType<StringErrorHandler>, default: undefined },
   },
   setup(props) {
-    // Read props inside the getter so the watch tracks their live identities;
-    // destructuring here would snapshot them and the watcher would never fire.
-    const { container } = useBrookMarkdown(() => ({
-      client: props.client,
-      components: props.components,
-      sanitize: props.sanitize,
-      virtualize: props.virtualize,
-      stickToBottom: props.stickToBottom,
-      onLinkClick: props.onLinkClick,
-    }));
+    const instance = getCurrentInstance();
+    // `props` cannot tell `:content="undefined"` (text that has not arrived) from
+    // no `content` at all (a mistake); what the parent passed can.
+    const source = createClientSource(
+      () => props,
+      () => "content" in (instance?.vnode.props ?? {}),
+    );
+    source.current(); // report a missing client/content from setup, not from a hook
+    const { container } = useBrookMarkdown(() => ({ client: source.current(), ...pickMountOptions(props) }));
+    // Feeding is what starts a worker, so it happens only in the browser.
+    onMounted(source.feed);
+    watch([() => props.client, () => props.content, () => props.streaming], source.feed);
+    onUnmounted(source.destroy);
     return () => h("div", { ref: container });
   },
 });
@@ -168,7 +197,7 @@ export const BrookMarkdown: DefineComponent<BrookMarkdownVueProps> = defineCompo
  * deliberately avoided (it would re-finalize on every token for callers that
  * grow the string without the flag — an O(n²) reparse trap). `config` is read
  * once at construction and is immutable thereafter, so it is not a change
- * trigger.
+ * trigger. `onError` hears about parse errors and worker failures.
  *
  * **Returns the owned client** — a deliberate divergence from {@link useBrookMarkdown}
  * (which returns `{ container }`). Mirroring React's hook, this composes with the
@@ -183,11 +212,11 @@ export const BrookMarkdown: DefineComponent<BrookMarkdownVueProps> = defineCompo
  */
 export function useBrookMarkdownString(
   getContent: () => string,
-  getOptions?: () => { config?: ParserConfig; streaming?: boolean },
+  getOptions?: () => StringOptions,
 ): BrookClient {
   // One client per composable instance. Constructor is worker-free, so this is
   // safe to run in setup() during SSR; config is read once and is immutable.
-  const client = new BrookClient({ config: getOptions?.()?.config });
+  const client = createOwnedClient(getOptions?.()?.config, () => getOptions?.()?.onError);
 
   // Reconcile the parser to the controlled string. setContent diffs internally,
   // so this is correct whether `content` grows by a token or is swapped wholesale.

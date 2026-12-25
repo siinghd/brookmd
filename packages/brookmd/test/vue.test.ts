@@ -312,3 +312,15 @@ test("forwards onLinkClick: a link click in the rendered document reaches the pr
 
   app.unmount();
 });
+
+test("the component with content server-renders its wrapper and starts no worker", async () => {
+  const setContentSpy = spyOn(BrookClient.prototype, "setContent").mockImplementation(() => {});
+  const { renderToString } = await import("vue/server-renderer");
+  const app = vue.createSSRApp({
+    render: () => vue.h(adapter.BrookMarkdown, { content: "# hi", streaming: false, id: "doc", className: "mine" } as never),
+  });
+  // `id` stays on the wrapper, where Vue puts it; `className` is the renderer's.
+  expect(await renderToString(app)).toBe('<div id="doc"></div>');
+  expect(setContentSpy).not.toHaveBeenCalled();
+  setContentSpy.mockRestore();
+});

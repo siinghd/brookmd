@@ -1,52 +1,61 @@
-import { createEffect, createSignal, onCleanup, onMount, type Accessor, type JSX } from "solid-js";
-import { BrookClient } from "./client";
-import type { ParserConfig } from "./types-core";
-import { mountBrookMarkdown, tailOpenBlockId, type MountHandle, type MountOptions } from "./dom";
+import { createEffect, createSignal, onCleanup, untrack, type Accessor, type JSX } from "solid-js";
+import type { BrookClient } from "./client";
+import { pickMountOptions, tailOpenBlockId, type MountHandle, type MountOptions } from "./dom";
+import {
+  createClientSource,
+  createMounter,
+  createOwnedClient,
+  type ClientOrContentProps,
+  type StringOptions,
+} from "./mount-binding";
 
 /**
  * Solid binding for the framework-neutral DOM renderer ({@link mountBrookMarkdown}).
  *
- * Deliberately thin lifecycle glue: it mounts the renderer once on `onMount` and
- * tears it down on `onCleanup`. There is **no** `createEffect` — the DOM renderer
- * owns its own `client.subscribe` loop and patches the container directly, so
- * re-running mount on signal changes would thrash (double-subscribe, rebuild the
- * tree). Props are read once as a non-reactive snapshot at mount time.
+ * Deliberately thin lifecycle glue: an effect mounts the renderer and `onCleanup`
+ * tears it down. The effect tracks only which client and options the props hold,
+ * and remounts when one of them changes. Streaming never re-runs it: the DOM
+ * renderer has its own `client.subscribe` loop and patches the container directly.
  *
- * Ownership: unmount calls `handle.destroy()` (unsubscribe + remove the renderer
- * root) and never `client.destroy()`. The caller owns the worker/stream.
+ * Ownership: unmount never destroys a `client` you passed in. With `content` the
+ * component owns the client, and does.
  */
 
-export interface BrookMarkdownProps extends MountOptions {
-  client: BrookClient;
+/** Pass a `client` you drive, or a `content` string the component diffs for you. */
+export interface BrookMarkdownProps extends MountOptions, ClientOrContentProps {
   class?: string;
   style?: JSX.CSSProperties | string;
 }
 
 /**
  * Mount the DOM renderer and register its teardown — the testable core, free of
- * JSX so it runs under any toolchain. `getProps` is read once (snapshot), the
- * handle is returned so callers/tests can observe `destroy`, and the teardown is
- * handed to `registerCleanup` (Solid's `onCleanup` at the call site).
+ * JSX and of Solid's runtime so it runs under any toolchain. The registrars are
+ * injected: `registerCleanup` is Solid's `onCleanup`, and `registerEffect` its
+ * `createEffect`. Without `registerEffect` later changes to the props are ignored.
  */
 export function mountSolid(
   getProps: () => BrookMarkdownProps,
   container: HTMLElement,
   registerCleanup: (fn: () => void) => void,
+  registerEffect: (fn: () => void) => void = (fn) => fn(),
 ): MountHandle {
-  const p = getProps();
-  // Explicit field copy (not rest-spread): keeps `client`/`class`/`style` out of
-  // MountOptions and threads `batch`/`highlightCode` straight through.
-  const handle = mountBrookMarkdown(p.client, container, {
-    components: p.components,
-    sanitize: p.sanitize,
-    virtualize: p.virtualize,
-    stickToBottom: p.stickToBottom,
-    onLinkClick: p.onLinkClick,
-    highlightCode: p.highlightCode,
-    batch: p.batch,
+  // One read is enough: Solid's props are a single object with live fields.
+  const props = getProps();
+  const source = createClientSource(() => props, () => "content" in props);
+  const mounter = createMounter(container);
+  registerEffect(() => {
+    const client = source.current();
+    const options = pickMountOptions(props);
+    // Mounting renders, which runs the app's overrides. A signal read in there
+    // must not become a reason to run this again.
+    untrack(() => mounter.update(client, options));
   });
-  registerCleanup(() => handle.destroy());
-  return handle;
+  registerEffect(source.feed);
+  registerCleanup(() => {
+    mounter.destroy();
+    source.destroy();
+  });
+  return mounter;
 }
 
 /**
@@ -99,15 +108,14 @@ export function BrookMarkdown(props: BrookMarkdownProps): JSX.Element {
   // SSR: this renderer is client-only and imperative (creates/owns its own DOM
   // node, no hydration expected). Solid runs component bodies on the server, so
   // guard the document access; the browser path is byte-identical (document is
-  // always defined there). onMount never fires on the server anyway.
+  // always defined there). Effects never run on the server anyway.
   if (typeof document === "undefined") return undefined as unknown as JSX.Element;
   const container = document.createElement("div");
   if (props.class) container.className = props.class;
   if (typeof props.style === "string") container.setAttribute("style", props.style);
   else if (props.style)
     for (const [k, v] of Object.entries(props.style)) container.style.setProperty(k, String(v));
-  // Snapshot props once on mount; the renderer drives itself from here on.
-  onMount(() => mountSolid(() => props, container, onCleanup));
+  mountSolid(() => props, container, onCleanup, createEffect);
   return container;
 }
 
@@ -125,14 +133,14 @@ export function BrookMarkdown(props: BrookMarkdownProps): JSX.Element {
  */
 export function setupBrookMarkdownString(
   getContent: () => string,
-  getOptions: (() => { config?: ParserConfig; streaming?: boolean }) | undefined,
+  getOptions: (() => StringOptions) | undefined,
   registerEffect: (fn: () => void) => void,
   registerCleanup: (fn: () => void) => void,
 ): BrookClient {
   // One client per helper instance. Constructor is worker-free → SSR-safe; the
   // worker is spawned lazily by the first setContent → append, which only runs
   // inside the effect below. config is read once and is immutable thereafter.
-  const client = new BrookClient({ config: getOptions?.()?.config });
+  const client = createOwnedClient(getOptions?.()?.config, () => getOptions?.()?.onError);
 
   // Reconcile the parser to the controlled string. setContent diffs internally,
   // so this is correct whether `content` grows by a token or is swapped wholesale.
@@ -162,7 +170,8 @@ export function setupBrookMarkdownString(
  * finalize the stream and commit its last block (only then does a finished code
  * fence highlight + show its copy button). If `streaming` is omitted or `true`
  * the stream is left OPEN. `config` is read once at construction and is
- * immutable, so it is not a change trigger.
+ * immutable, so it is not a change trigger. `onError` hears about parse errors
+ * and worker failures.
  *
  * **Returns the owned client** — pass it to `<BrookMarkdown client={client} />`
  * (and read `outline()` / `getMetrics()` off it). The client is constructed in
@@ -175,7 +184,7 @@ export function setupBrookMarkdownString(
  */
 export function createBrookMarkdownString(
   getContent: () => string,
-  getOptions?: () => { config?: ParserConfig; streaming?: boolean },
+  getOptions?: () => StringOptions,
 ): BrookClient {
   return setupBrookMarkdownString(getContent, getOptions, createEffect, onCleanup);
 }

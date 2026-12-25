@@ -139,13 +139,14 @@ const client = new BrookClient();
 </template>
 ```
 
-Component props: `client` (required), `components`, `sanitize`, `virtualize`,
-`stickToBottom`, `onLinkClick` (**since 0.30.0**) — only these reach the mount.
+Component props: `client` or `content` (with `streaming`, `config`, `onError`),
+plus every mount option except `id`, `role`, `ariaLive` and `ariaAtomic`, which
+stay on the wrapper `<div>`. `className` goes to the inner `.brook-md` root.
 
 - `useBrookMarkdown(getOpts)` → `{ container }`; bind it as the `ref` of the
   element to fill. `getOpts` must read fields lazily so the watcher sees live
-  identities; the six watched identities are `client`, `components`, `sanitize`,
-  `virtualize`, `stickToBottom`, `onLinkClick`.
+  identities. A change to `client` or any option remounts, except `onLinkClick`
+  and `onRenderMetrics`, which may be inline functions.
 - `useBrookMarkdownString(getContent, getOptions?)` → the owned client
   (destroyed on unmount). `setContent` runs only in `onMounted` and a
   non-immediate `watch`, so nothing spawns a worker during SSR.
@@ -168,8 +169,8 @@ Component props: `client` (required), `components`, `sanitize`, `virtualize`,
 
 Plain `.ts` actions — no `.svelte` compile step, so `use:` works unchanged in 4
 and 5. `brookMarkdown` owns only the mount; the caller owns the client. It
-remounts only when `client` / `components` / `sanitize` / `virtualize` /
-`stickToBottom` / `onLinkClick` actually change identity.
+takes every mount option and remounts only when `client` or an option actually
+changes identity; `onLinkClick` and `onRenderMetrics` never cause one.
 
 `brookMarkdownString(node, { content, streaming?, config?, ...mountOptions })`
 OWNS its client (constructed once from `config`, destroyed on teardown) and
@@ -189,9 +190,9 @@ import { BrookMarkdown } from "brookmd/solid";
 <BrookMarkdown client={client} class="chat" stickToBottom />;
 ```
 
-`BrookMarkdownProps extends MountOptions` plus `client`, `class`, `style`, but
-only `components`, `sanitize`, `virtualize`, `stickToBottom`, `onLinkClick`
-(**since 0.30.0**), `highlightCode` and `batch` are forwarded to the mount.
+`BrookMarkdownProps extends MountOptions` plus `client` or `content` (with
+`streaming`, `config`, `onError`), `class` and `style`. Every mount option is
+forwarded, and a change to one, or to `client`, remounts.
 `BrookMarkdown` returns `undefined` when `document` is undefined, so SSR is safe.
 
 Also: `mountSolid`, `setupTailBlockId`, `createTailBlockId`,

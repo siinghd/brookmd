@@ -367,3 +367,8 @@ test("forwards onLinkClick: a link click in the rendered document reaches the pr
 
   cleanups.run();
 });
+
+test("the component on Solid's client runtime: remounts on a prop change, never on a token", () => {
+  const run = Bun.spawnSync(["bun", "--conditions=browser", new URL("./solid-client.mjs", import.meta.url).pathname]);
+  expect(run.stderr.toString() + run.stdout.toString()).toBe("ok\n");
+});

@@ -432,8 +432,9 @@ onBeforeUnmount(() => client.destroy());
 </template>
 ```
 
-Props: `client` (required), `components`, `sanitize`, `virtualize`,
-`stickToBottom`. There's also a `useBrookMarkdown` composable returning a
+Props: `client` or `content` (a markdown string, with `streaming`, `config` and
+`onError`), plus the [DOM renderer's options](#vanilla--any-framework--brookmddom). `id`,
+`role` and `aria-*` land on the wrapper `<div>`. There's also a `useBrookMarkdown` composable returning a
 `container` ref if you'd rather mount into your own element.
 
 **Already holding a growing string?** `useBrookMarkdownString` owns a client and
@@ -509,10 +510,10 @@ function Message(props: { text: string; streaming: boolean }) {
 }
 ```
 
-The Solid binding's mount/teardown logic is tested, but its JSX component shell
-has so far only been exercised through a real Solid (`vite-plugin-solid`) build
-in development, not in CI — treat it as the newest of the bindings and file an
-issue if your Solid setup trips on it. The component is a thin `ref`'d `<div>`;
+The component is tested on Solid's client runtime, but a real Solid
+(`vite-plugin-solid`) build has only been exercised in development, not in CI —
+treat it as the newest of the bindings and file an issue if your Solid setup
+trips on it. The component is a thin `ref`'d `<div>`;
 if you hit a transform edge, `mountBrookMarkdown` from `brookmd/dom` inside
 `onMount`/`onCleanup` is the zero-surprise fallback.
 
