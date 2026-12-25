@@ -1188,3 +1188,150 @@ test("warm() is always a real attempt, and a running worker is shared while othe
   created[2].fire({ type: "ready" });
   await warm;
 });
+
+// Streams that nobody will touch again: the pool has to bring them back itself.
+
+/** makeFlakyPool with a timer that runs only when the test moves the clock. */
+function makeTimedFlakyPool(cap = 4) {
+  const created: FakeWorker[] = [];
+  const state = { broken: true, now: 0 };
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let id = 0;
+  const pool = new BrookPool(
+    () => {
+      const w = new FakeWorker();
+      created.push(w);
+      queueMicrotask(() => (state.broken ? w.fireError({ message: "blocked" }) : w.fire({ type: "ready" })));
+      return w;
+    },
+    cap,
+    {
+      bootTimeoutMs: 0,
+      now: () => state.now,
+      setTimeout: (fn, ms) => (timers.set(++id, { at: state.now + ms, fn }), id),
+      clearTimeout: (h) => void timers.delete(h as number),
+    },
+  );
+  const advance = async (ms: number) => {
+    const end = state.now + ms;
+    for (;;) {
+      const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      state.now = Math.max(state.now, due[1].at);
+      due[1].fn();
+      await tick();
+    }
+    state.now = end;
+  };
+  return { pool, created, state, timers, advance };
+}
+
+/** What a worker was sent for each stream's current document, in order. */
+const documents = (workers: FakeWorker[]) =>
+  workers.flatMap((w) => w.sent.filter((m) => m.type === "append").map((m) => (m as { chunk: string }).chunk));
+
+test("finished messages from an outage render once workers start, with nobody touching them", async () => {
+  const { pool, created, state, timers, advance } = makeTimedFlakyPool();
+  const errors: string[] = [];
+  const mount = (text: string) => {
+    const c = new BrookClient({ pool, onError: (e) => errors.push(e.message) });
+    c.setContent(text, { done: true });
+    return c;
+  };
+  const a = mount("# first");
+  await tick();
+  expect(pool.waitingToRetry).toBe(true);
+  const b = mount("# history message"); // never gets an attempt of its own
+  await tick();
+  expect(created.length).toBe(2);
+  expect(errors.length).toBe(2);
+
+  await advance(999);
+  expect(created.length).toBe(2);
+  await advance(1); // still broken: one attempt for both, and no further reports
+  expect(created.length).toBe(3);
+  expect(errors.length).toBe(2);
+  expect(a.failed).not.toBeNull();
+
+  state.broken = false;
+  await advance(2000);
+  expect(a.failed).toBeNull();
+  expect(b.failed).toBeNull();
+  const healthy = created.slice(3);
+  expect(documents(healthy).sort()).toEqual(["# first", "# history message"]);
+  expect(healthy.flatMap((w) => w.sent).filter((m) => m.type === "finalize").length).toBe(2);
+  expect(timers.size).toBe(0);
+  // A re-render with the same text changes nothing.
+  a.setContent("# first", { done: true });
+  expect(documents(healthy).length).toBe(2);
+});
+
+test("any worker that starts renders the waiting messages at once", async () => {
+  const { pool, created, state } = makeTimedFlakyPool();
+  const c = new BrookClient({ pool, onError: () => {} });
+  c.setContent("doc", { done: true });
+  await tick();
+  state.broken = false;
+  await pool.warm();
+  expect(c.failed).toBeNull();
+  expect(documents(created.slice(2))).toEqual(["doc"]);
+});
+
+test("a message whose own worker fails beside a running one moves to the running one", async () => {
+  const { pool, created, state } = makeTimedFlakyPool();
+  state.broken = false;
+  const first = new BrookClient({ pool });
+  first.append("a");
+  await tick();
+  state.broken = true;
+  const c = new BrookClient({ pool, onError: () => {} });
+  c.setContent("b", { done: true });
+  await tick();
+  expect(created.length).toBe(3); // two failures, then the running worker
+  expect(c.failed).toBeNull();
+  expect(documents([created[0]])).toEqual(["a", "b"]);
+});
+
+test("unprompted attempts stop: when nobody is waiting, and after about 3 minutes", async () => {
+  const gone = makeTimedFlakyPool();
+  const c = new BrookClient({ pool: gone.pool, onError: () => {} });
+  c.setContent("x", { done: true });
+  await tick();
+  expect(gone.timers.size).toBe(1);
+  c.destroy();
+  expect(gone.timers.size).toBe(0);
+  c.reattach();
+  expect(gone.timers.size).toBe(1);
+  gone.pool.disposeAll();
+  expect(gone.timers.size).toBe(0);
+
+  const { pool, created, state, timers, advance } = makeTimedFlakyPool();
+  const stuck = new BrookClient({ pool, onError: () => {} });
+  stuck.setContent("x", { done: true });
+  await tick();
+  await advance(3_600_000);
+  expect(created.length).toBe(12);
+  expect(timers.size).toBe(0);
+  // Not terminal: use still makes a real attempt, and that brings everyone back.
+  state.broken = false;
+  new BrookClient({ pool }).append("y");
+  await tick();
+  expect(stuck.failed).toBeNull();
+});
+
+test("a remount during an outage does not render the document twice", async () => {
+  const { pool, created, state, advance } = makeTimedFlakyPool();
+  const c = new BrookClient({ pool, onError: () => {} });
+  c.setContent("# doc", { done: true });
+  c.destroy();
+  c.reattach(); // React StrictMode's double mount
+  c.setContent("# doc", { done: true });
+  await tick();
+  c.destroy();
+  c.reattach();
+  c.setContent("# doc", { done: true });
+  state.broken = false;
+  await advance(1000);
+  expect(documents(created.slice(2))).toEqual(["# doc"]);
+});

@@ -242,6 +242,10 @@ interface PoolWorker {
 const FREE_BOOT_ROUNDS = 2;
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
+/** Failed rounds after which the pool stops trying by itself for waiting clients
+ *  (about 3 minutes). A page that forbids workers will not change its mind, and
+ *  each attempt is a console error and perhaps a CSP report. */
+const MAX_UNPROMPTED_ROUNDS = 12;
 
 /** Stands in for a worker that was never started, until its failure is reported. */
 const NO_WORKER: WorkerLike = { postMessage() {}, addEventListener() {}, terminate() {} };
@@ -283,6 +287,12 @@ export class BrookPool {
   private failedRounds = 0;
   private retryAt = 0;
   private lastBootError: Error | null = null;
+  // Clients holding a document no worker ever took. Nothing else would bring them
+  // back: a finished message is never appended to again. While there are any, one
+  // worker is tried at each `retryAt`, on nobody's behalf so nobody is told about
+  // another failure, and whichever worker answers first calls them all.
+  private waiting = new Set<() => void>();
+  private retryTimer: unknown = null;
 
   constructor(
     private factory: () => WorkerLike,
@@ -375,13 +385,65 @@ export class BrookPool {
     }
     this.workers = [];
     this.handlers.clear();
+    this.waiting.clear();
+    this.clearRetryTimer();
     this.clearBackoff();
+  }
+
+  /** @internal Call `retry` once, when a worker is known to run. */
+  awaitWorker(retry: () => void): void {
+    this.waiting.add(retry);
+    // One already does: this caller's own worker failed beside it. Later, because
+    // the caller may still be inside the failure's fan-out.
+    if (this.workers.some((w) => !w.failed && w.bootRound === null)) queueMicrotask(() => this.wakeWaiting());
+    else this.scheduleRetry();
+  }
+
+  /** @internal Undo {@link awaitWorker}. */
+  stopAwaiting(retry: () => void): void {
+    this.waiting.delete(retry);
+    if (this.waiting.size === 0) this.clearRetryTimer();
+  }
+
+  private wakeWaiting(): void {
+    this.clearRetryTimer();
+    const waiting = [...this.waiting];
+    this.waiting.clear();
+    for (const retry of waiting) {
+      try {
+        retry();
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("brookmd: retrying a stream threw", e);
+      }
+    }
+  }
+
+  private scheduleRetry(): void {
+    if (this.waiting.size === 0 || this.retryTimer !== null || this.failedRounds >= MAX_UNPROMPTED_ROUNDS) return;
+    this.retryTimer = this.startTimer(
+      () => {
+        this.retryTimer = null;
+        // A worker already starting settles it: it wakes them, or fails and
+        // schedules the next attempt.
+        if (!this.workers.some((w) => !w.failed)) this.create();
+      },
+      Math.max(0, this.retryAt - this.now()),
+    );
+    (this.retryTimer as { unref?: () => void } | null)?.unref?.();
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer === null) return;
+    this.cancelTimer(this.retryTimer);
+    this.retryTimer = null;
   }
 
   /** True while workers keep failing to start and the pool waits before trying
    *  again. A new stream then fails with the last error instead of creating a
    *  worker. The wait is 1 s, doubling to at most 30 s; the first use after it is
-   *  the next attempt. */
+   *  the next attempt. For streams already waiting, the pool also tries by itself
+   *  for about 3 minutes, and any worker that starts renders them. */
   get waitingToRetry(): boolean {
     return this.workers.length === 0 && this.backingOff();
   }
@@ -542,6 +604,7 @@ export class BrookPool {
     if (pw.bootRound === null) return;
     pw.bootRound = null;
     this.clearBackoff();
+    this.wakeWaiting();
   }
 
   /**
@@ -569,6 +632,7 @@ export class BrookPool {
         this.failedRounds++;
         const waits = this.failedRounds - FREE_BOOT_ROUNDS;
         this.retryAt = this.now() + Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS * 2 ** Math.max(0, waits));
+        this.clearRetryTimer(); // it was set for the previous wait
       }
     }
     const waiters = pw.readyWaiters;
@@ -595,6 +659,7 @@ export class BrookPool {
     }
     const idx = this.workers.indexOf(pw);
     if (idx !== -1) this.workers.splice(idx, 1);
+    this.scheduleRetry();
   }
 
   // Route a message to a stream's handler, isolating a throwing client callback
@@ -984,14 +1049,24 @@ export class BrookClient {
   }
 
   /** Try again on a new worker, keeping the view on screen. While the pool waits
-   *  before its next attempt this does nothing: the document is still collected. */
+   *  before its next attempt the document is only collected. */
   private retryStranded(): void {
-    if (this.pool.waitingToRetry) return;
+    if (this.pool.waitingToRetry) return this.awaitWorker();
     this.failedError = null;
     // This is the attempt; if it fails too, report it rather than repeat it.
     this.recoveryAttempted = true;
     this.recover();
   }
+
+  /** Have the pool retry this client when a worker runs, if it holds a document
+   *  that none ever took. */
+  private awaitWorker(): void {
+    if (this.stranded && (this.recoveryBuffer !== "" || this.contentDone)) this.pool.awaitWorker(this.onWorkerRuns);
+  }
+
+  private onWorkerRuns = () => {
+    if (this.stranded) this.retryStranded();
+  };
 
   append(chunk: string) {
     // First content-bearing op on a hydrated thread: rebuild the parser state
@@ -1213,6 +1288,9 @@ export class BrookClient {
           // append IS the re-parse, over the very view softReset just preserved.
           this.retireHydration();
         }
+        // With no baseline this append is the whole document. After reattach() the
+        // buffer still holds it from before, and a recovery would render it twice.
+        if (this.lastContent === "") this.recoveryBuffer = "";
         this.append(content.slice(this.lastContent.length));
       } else {
         // Diverged, or reopening a finalized stream — rebuild. When both the new
@@ -1598,6 +1676,7 @@ export class BrookClient {
     // We deliberately do NOT null this.pw here: StrictMode's destroy()→reattach()
     // on the SAME instance needs the same pw/streamId to re-register.
     if (this.pw) this.pool.release(this.streamId, this.pw);
+    this.pool.stopAwaiting(this.onWorkerRuns);
     // Drop any pending coalesced frame so it can't fire into cleared listeners.
     this.cancelFrame();
     this.finalizePending = false;
@@ -1632,6 +1711,7 @@ export class BrookClient {
     // which keeps it), so re-send it on the next message — otherwise the parser
     // would be rebuilt with library defaults (gfmMath / componentTags / … lost).
     this.configSent = false;
+    this.awaitWorker();
   }
 
   subscribe = (fn: () => void) => {
@@ -1918,6 +1998,7 @@ export class BrookClient {
         // worker also died: this is terminal. Record it (surfaces via `failed`)
         // and fire onError just as before.
         this.failedError = new Error(msg.message);
+        this.awaitWorker();
         this.reportError(msg.message, msg.fatal);
         break;
       }
