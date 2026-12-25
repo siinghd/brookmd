@@ -137,6 +137,14 @@ jobs:
           test "${size:-0}" -gt 0 || { echo "::error::WASM artifact is present but empty"; exit 1; }
           echo "OK: tarball ships WASM (${size} bytes)"
           rm -rf "$dest"
+      - name: Size budget (compressed cost of each entry point, against size-budget.json)
+        # An intended increase is accepted by committing `bun run size --write`,
+        # which also updates the table in the README.
+        working-directory: packages/brookmd
+        run: node scripts/size.mjs
+      - name: Typecheck the README examples against dist
+        working-directory: packages/brookmd
+        run: node scripts/check-readme.mjs
       - name: Typecheck the package
         working-directory: packages/brookmd
         run: bunx tsc --noEmit -p tsconfig.json
