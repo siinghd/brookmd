@@ -438,7 +438,7 @@ export interface ParserConfig {
    * references to the same note end in `_2`, `_3`, … (`fnref-<prefix>-1_2`).
    * Prefixes that still differ after this share no id. Default `""` (plain `fn-1` /
    * `fnref-1` / `fnref-1-2`).
-   * The native bindings (React Native, Swift, Kotlin, Flutter) do not have it yet.
+   * React Native, Swift and Kotlin have it since 0.32.0; Flutter does not yet.
    */
   footnoteIdPrefix?: string;
   /**
@@ -486,7 +486,7 @@ export interface ParserConfig {
    * (`gfmAutolinks`) ends at punctuation like `。` and may start right after a CJK
    * character. Default false (strict CommonMark).
    * Text without CJK characters or curly quotes renders the same either way.
-   * The native bindings (React Native, Swift, Kotlin, Flutter) do not have it yet.
+   * React Native, Swift and Kotlin have it since 0.32.0; Flutter does not yet.
    */
   cjkFriendly?: boolean;
   /**

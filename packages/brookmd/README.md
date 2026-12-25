@@ -1221,8 +1221,10 @@ When to enable each flag:
   out of the parser. The server renderers (`renderToString` / `parseToBlocks`) do
   exactly that and pin it on regardless of what you pass.
 
-`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes` exist in the web package only. The native bindings,
-React Native included, ignore them without a warning.
+The React Native, Kotlin, Swift and C bindings have `cjkFriendly`, `footnoteIdPrefix`,
+`htmlAttributes` and `retainCommittedHtml` since 0.32.0 (there, `retainCommittedHtml`
+defaults to `true`). Older native builds ignore them without a warning, and the Flutter
+scaffold does not have them yet.
 
 **Footnotes** (`gfmFootnotes`) work in streaming with one honest caveat: a
 `[^1]` reference renders speculatively the moment it's seen (committed blocks

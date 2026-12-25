@@ -77,9 +77,13 @@ Pass `config` (to `<BrookMarkdown>` when it owns the client, or to `createBrookC
 | `componentTags` | — | Block custom-tag allowlist → `components[Tag]`. |
 | `inlineComponentTags` | — | Inline custom-tag allowlist → `components[tag]`. |
 | `htmlAllowlist` / `dropHtmlTags` | — | Engage the safe raw-HTML sanitizer. |
+| `htmlAttributes` | `true` | `false`: the tags the sanitizer renders lose their attributes (since 0.32.0). |
+| `cjkFriendly` | `false` | `**注意：**请` is bold, and a bare URL ends at `。` (since 0.32.0). |
+| `footnoteIdPrefix` | — | Goes into footnote ids: `"m1"` gives `fn-m1-1` (since 0.32.0). |
+| `retainCommittedHtml` | `true` here | `false`: the parser drops each block's HTML once the client has it, so a long stream uses less memory (since 0.32.0). |
 | `blockData` | `true` here | Structured `kind.data` (table/heading/code/…) for custom renderers. |
 
-`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes`, which the web package has, are ignored here for now.
+`lenientLists`, `softBreaks`, `blockHtml` and `allowSchemes` work as in the [web package](../brookmd/README.md). "Since 0.32.0" is the `brookmd` version; older native builds ignore those options.
 
 `<BrookMarkdown>` defaults `blockData` to `true` — RN renderers commonly build UI from the structured channel.
 

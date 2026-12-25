@@ -183,8 +183,8 @@ for different flags.
 `chatDefaults` (**since 0.31.0**) is a frozen `ParserConfig`: `softBreaks`, `cjkFriendly`,
 `dirAuto`, `a11y`, `blockData`, `gfmMath`, `htmlAllowlist: ["br", "sub", "sup"]`,
 `blockHtml`, `htmlAttributes: false`. If you add a tag that needs an attribute, set
-`htmlAttributes: true`. React Native ignores `cjkFriendly`, `footnoteIdPrefix` and
-`htmlAttributes`.
+`htmlAttributes: true`. React Native applies `cjkFriendly`, `footnoteIdPrefix`,
+`htmlAttributes` and `retainCommittedHtml` **since 0.32.0** and ignores them before that.
 
 `streamingHighlight` is a **renderer** option (React prop / `MountOptions`), not
 part of `ParserConfig`.

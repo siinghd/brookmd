@@ -126,13 +126,15 @@ vendors its binaries in the npm tarball.
 **What each layer gets.** Everything in the Rust core — byte-exact
 CommonMark/GFM output, the streaming caches and O(new-bytes) guarantees, the
 sanitizers, and the `ParserConfig` features — is identical on **all**
-platforms above, with three exceptions: the native bindings do not expose
-`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes` yet. The client-layer optimizations live in the npm package's
-TS/renderer layer and are **web-path only**: streaming syntax highlighting,
-incremental DOM application, `hydrate()` instant reopen, and the
-`retainCommittedHtml` memory default (native bindings consume `allBlocks()`
-and keep full retention). Native hosts render the wire themselves, so those
-concerns — and those optimizations — belong to their renderer layer.
+platforms above, with one exception: the Flutter scaffold does not expose
+`cjkFriendly`, `footnoteIdPrefix` and `htmlAttributes` yet (the other native
+bindings do, since 0.32.0). The client-layer optimizations live in the npm
+package's TS/renderer layer and are **web-path only**: streaming syntax
+highlighting, incremental DOM application, `hydrate()` instant reopen, and the
+`retainCommittedHtml` memory default (native bindings consume `allBlocks()` and
+keep full retention unless you turn it off). Native hosts render the wire
+themselves, so those concerns — and those optimizations — belong to their
+renderer layer.
 
 ## Development
 
