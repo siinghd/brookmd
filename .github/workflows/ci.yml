@@ -142,7 +142,7 @@ jobs:
         # which also updates the table in the README.
         working-directory: packages/brookmd
         run: node scripts/size.mjs
-      - name: Typecheck the README examples against dist
+      - name: Typecheck the README examples against dist (third-party packages are stubs)
         working-directory: packages/brookmd
         run: node scripts/check-readme.mjs
       - name: Typecheck the package
