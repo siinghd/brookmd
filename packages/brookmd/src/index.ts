@@ -18,6 +18,7 @@
 export { BrookClient, BrookPool, getDefaultPool, sourceFingerprint } from "./client";
 export type { PersistableSnapshot } from "./client";
 export { BrookMarkdown, useBrookStream, useBrookMarkdownString } from "./react";
+export { chatDefaults } from "./presets";
 export { highlight, registerLanguage, supportedLangs } from "./hi";
 export type { LanguageDef } from "./hi";
 export { htmlToReact, parseTrustedHtml, safeUrl, wrapLink } from "./html-to-react";

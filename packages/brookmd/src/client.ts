@@ -6,6 +6,7 @@ import type { Block, FromWorker, ParserConfig, Patch, ToWorker, WorkerLike } fro
 // (import.meta-free, no Web Worker) for Metro. See asset-urls.ts.
 import { createWorker } from "./asset-urls";
 import { noteSplice } from "./splice";
+export { chatDefaults } from "./presets";
 
 /**
  * The ordered-block store backing a stream, extracted as a pure function so

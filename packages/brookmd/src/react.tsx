@@ -28,6 +28,7 @@ import { warnOnce } from "./warn";
 
 // Moved to a module server code can load; still exported here for existing imports.
 export { blockKindProps };
+export { chatDefaults } from "./presets";
 
 /**
  * Render a streaming markdown document from a BrookClient. Each block is its
@@ -106,7 +107,7 @@ interface BrookMarkdownProps {
   streaming?: boolean;
   /**
    * Parser config for the internally created client (`stream` and `content`
-   * modes). Read once, when the component mounts.
+   * modes). Read once, when the component mounts. See `chatDefaults`.
    */
   config?: ParserConfig;
   /** Alias of `config`, which wins if both are given. */

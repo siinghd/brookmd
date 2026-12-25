@@ -1,0 +1,30 @@
+import type { ParserConfig } from "./types-core";
+
+/**
+ * A {@link ParserConfig} for LLM chat messages. Library defaults are strict
+ * CommonMark; models write something looser:
+ *
+ * - `softBreaks`: a single newline is a visible line break.
+ * - `dirAuto`: each block picks its own text direction.
+ * - `a11y`: labelled task checkboxes and `scope` on table headers.
+ * - `blockData`: typed data (table rows, code text) for component overrides.
+ * - `gfmMath`: `$…$` and `$$…$$` markup, ready for a typesetter you supply.
+ * - `htmlAllowlist` + `blockHtml`: `<br>`, `<sub>` and `<sup>` are real elements,
+ *   in table cells and on a line of their own. Every other tag stays escaped.
+ *
+ * `<details>` is deliberately absent: a blank line ends an HTML block, so the
+ * markdown people put inside it would render outside the collapsed element.
+ *
+ * One frozen module-level object, so it is safe to pass straight to a prop.
+ * Extend it with a spread, hoisted the same way:
+ * `const config = { ...chatDefaults, gfmFootnotes: true }`.
+ */
+export const chatDefaults: Readonly<ParserConfig> = Object.freeze({
+  softBreaks: true,
+  dirAuto: true,
+  a11y: true,
+  blockData: true,
+  gfmMath: true,
+  htmlAllowlist: Object.freeze(["br", "sub", "sup"]) as string[],
+  blockHtml: true,
+});

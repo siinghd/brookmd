@@ -2,6 +2,10 @@ import initWasmAsync, { BrookParser, initSync } from "./wasm/brook_md_core.js";
 import { configureParser } from "./configure-parser";
 import type { Block, ParserConfig } from "./types";
 
+// Here as well as in brookmd/react: that is a client module, so a Server
+// Component importing from it gets a reference instead of the object.
+export { chatDefaults } from "./presets";
+
 /**
  * Synchronous, worker-free server / static rendering for brookmd.
  *

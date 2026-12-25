@@ -7,10 +7,10 @@ import type { FromWorker, ToWorker, WorkerLike } from "../src/types";
 import { WorkerCore, type ParserLike } from "../src/worker-core";
 import { configureParser } from "../src/configure-parser";
 import { BrookClient, BrookPool, __resetDefaultPool } from "../src/client";
-import { BrookMarkdown } from "../src/react";
+import { BrookMarkdown, chatDefaults } from "../src/react";
 import { __resetWarnOnce } from "../src/warn";
 
-// String mode and the fallback, driven through the real parser:
+// String mode, the fallback and the chat preset, driven through the real parser:
 // `Worker` is an in-process stand-in around the same WorkerCore the shipped
 // worker runs. src/wasm is a git-ignored build output, so without it the
 // parser-backed tests skip (as wasm-integration.test.ts does).
@@ -374,4 +374,35 @@ test("a client that already holds blocks never shows the fallback", async () => 
 
 test("`fallback={false}` counts as none", () => {
   expect(renderToString(el({ content: "a", fallback: false }))).toBe('<div class="brook-md"></div>');
+});
+
+// --------------------------------------------------------------------------
+// chatDefaults
+// --------------------------------------------------------------------------
+
+test("chatDefaults is one deeply frozen object, reachable from client and server entries", async () => {
+  expect(Object.isFrozen(chatDefaults)).toBe(true);
+  expect(Object.isFrozen(chatDefaults.htmlAllowlist)).toBe(true);
+  for (const entry of ["../src/index", "../src/client", "../src/server"]) {
+    expect((await import(entry)).chatDefaults).toBe(chatDefaults);
+  }
+});
+
+parserTest("chatDefaults renders <br>, and leaves every other tag inert", async () => {
+  const md = [
+    "| a |\n|---|\n| x<br>y |",
+    "<br>",
+    "one\ntwo",
+    '<br onclick="alert(1)">',
+    "<img src=x onerror=alert(1)>",
+    "t <script>alert(1)</script>",
+    "<details><summary>s</summary>x</details>",
+  ].join("\n\n");
+  const m = await mount(el({ content: md, streaming: false, config: chatDefaults }));
+  expect(m.host.querySelector("td")!.innerHTML).toBe("x<br>y");
+  expect(m.host.innerHTML).toContain("one<br>");
+  expect(m.host.querySelector("pre")).toBeNull(); // a lone <br> line is not a code block
+  expect(m.host.innerHTML).not.toContain("<br onclick");
+  expect(m.host.querySelector("img, script, details")).toBeNull();
+  await m.unmount();
 });

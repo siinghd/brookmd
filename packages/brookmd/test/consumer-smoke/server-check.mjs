@@ -46,6 +46,15 @@ console.log("ok  - renderToString:", JSON.stringify(html.slice(0, 60)));
   console.log(`ok  - renderToString is linear (${r.toFixed(0)} ms, parse alone ${p.toFixed(0)} ms)`);
 }
 
+// A Server Component reads the preset's fields, so it must be the object itself.
+assert.equal(m.chatDefaults?.softBreaks, true, "brookmd/server missing chatDefaults");
+assert.match(
+  m.renderToString("| a |\n|---|\n| x<br>y |", { config: m.chatDefaults }),
+  /<td>x<br>y<\/td>/,
+  "chatDefaults: <br> in a table cell is not an element",
+);
+console.log("ok  - chatDefaults from brookmd/server");
+
 const mr = await import("brookmd/server/react");
 assert.equal(typeof mr.BrookMarkdownStatic, "function", "brookmd/server/react missing BrookMarkdownStatic");
 const React = await import("react");
