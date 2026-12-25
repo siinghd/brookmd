@@ -445,3 +445,26 @@ parserTest("chatDefaults renders <br>, and leaves every other tag inert", async 
   expect(m.host.querySelector("img, script, details")).toBeNull();
   await m.unmount();
 });
+
+// --------------------------------------------------------------------------
+// no Worker (a consumer's jsdom test)
+// --------------------------------------------------------------------------
+
+parserTest("content renders where there is no Worker, exactly as with one", async () => {
+  const content = "# Hi\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nthe *end*";
+  const withWorker = await mount(el({ content, streaming: false }));
+  const g = globalThis as Record<string, unknown>;
+  g.Worker = undefined;
+  __resetDefaultPool();
+  try {
+    const without = await mount(el({ content, streaming: false }));
+    for (let i = 0; i < 20 && !without.host.querySelector("table"); i++) await settle();
+    expect(without.host.innerHTML).toBe(withWorker.host.innerHTML);
+    expect(without.host.querySelector("em")!.textContent).toBe("end");
+    await without.unmount();
+  } finally {
+    g.Worker = InProcessWorker;
+    __resetDefaultPool();
+  }
+  await withWorker.unmount();
+});

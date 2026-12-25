@@ -42,7 +42,7 @@ make_consumer() { # <dir> <react alias> <react-dom alias>
   cp -rL "$PKG/node_modules/$2" "$1/node_modules/react"
   cp -rL "$PKG/node_modules/$3" "$1/node_modules/react-dom"
   echo '{ "private": true, "type": "module" }' > "$1/package.json"
-  cp "$HERE/server-check.mjs" "$1/"
+  cp "$HERE/server-check.mjs" "$HERE/no-worker-check.mjs" "$1/"
 }
 
 echo "== 3. set up the React 18 and React 19 consumers =="
@@ -57,6 +57,10 @@ echo "-- React 19"
 # React 19 only: stable React 18 throws on load under this condition.
 echo "-- React 19, react-server condition"
 ( cd "$WORK/react19" && node --conditions=react-server server-check.mjs )
+
+# Node has no `Worker`, so this is a component test's environment.
+echo "-- no Worker: brookmd/client and /in-process parse on this thread"
+( cd "$WORK/react19" && node no-worker-check.mjs )
 
 echo "== 5. Vite-build the in-repo consumer against the built dist =="
 ( cd "$WEB" && ./node_modules/.bin/vite build --config vite.brook.config.ts >/dev/null 2>&1 )

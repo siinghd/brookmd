@@ -33,11 +33,17 @@ const base = (f) => path.basename(f);
 wasm.length >= 1 ? ok(`wasm asset emitted: ${wasm.map(base).join(", ")}`)
                  : fail("no .wasm file in output (it was inlined or dropped)");
 
-// 2) wasm is NOT base64-inlined into any JS chunk.
+// 2) wasm is NOT base64-inlined into any chunk a page loads. The package carries a
+//    copy for pages where the worker file cannot start; it must stay in a chunk of
+//    its own, reached only through dynamic imports.
+const importedBy = (name) => [...contents].filter(([, s]) => new RegExp(`from\\s*["']\\./${name}|\\bimport\\s*["']\\./${name}`).test(s));
+const lazyOnly = (f) => importedBy(base(f).replaceAll(".", "\\.")).length === 0 && base(f) !== "brookmd.js";
 let inlined = false;
 for (const s of contents.values())
   if (s.includes("application/wasm;base64") || s.includes("data:application/wasm")) inlined = true;
-inlined ? fail("wasm was base64-inlined into a JS chunk") : ok("wasm not base64-inlined");
+const embedded = [...contents.keys()].filter((f) => contents.get(f).includes("AGFzbQ")); // "\0asm" in base64
+if (embedded.length > 1 || !embedded.every(lazyOnly)) inlined = true;
+inlined ? fail("wasm was base64-inlined into a JS chunk") : ok(`wasm not base64-inlined (embedded copy on demand: ${embedded.map(base).join(", ") || "none"})`);
 
 // 3) >=2 JS chunks: the worker is its own module graph, split from the entry.
 js.length >= 2 ? ok(`${js.length} JS chunks emitted`) : fail(`expected >=2 JS chunks, got ${js.length}`);
@@ -47,16 +53,17 @@ const glue = [...contents].filter(([, s]) => s.includes("__wbindgen") || s.inclu
 glue.length >= 1 ? ok(`wasm-bindgen glue chunk: ${glue.map(([f]) => base(f)).join(", ")}`)
                  : fail("no chunk references the wasm-bindgen glue — worker graph missing");
 
-// 5) code spawns a real Worker from a URL, not an inlined Blob (a blob worker
-//    cannot fetch the sibling .wasm, which is the whole reason to stay modular).
+// 5) the entry spawns a real Worker from a URL. The Blob worker exists only in the
+//    on-demand fallback chunk: were it the default, every page would download the
+//    base64 copy instead of streaming the .wasm.
 let spawns = false, blob = false;
-for (const s of contents.values()) {
-  if (/new\s+Worker\s*\(/.test(s)) spawns = true;
-  if (s.includes("createObjectURL") && /new\s+Worker/.test(s)) blob = true;
+for (const [f, s] of contents) {
+  if (/new\s+Worker\s*\(\s*new\s+URL\s*\(/.test(s)) spawns = true;
+  if (s.includes("createObjectURL") && /new\s+Worker/.test(s) && !lazyOnly(f)) blob = true;
 }
-spawns ? ok("code spawns new Worker(...)") : fail("no `new Worker(` in output");
-blob ? fail("worker inlined as Blob/createObjectURL (breaks the wasm fetch)")
-     : ok("worker spawned from a URL, not an inlined Blob");
+spawns ? ok("code spawns new Worker(new URL(...))") : fail("no `new Worker(new URL(` in output");
+blob ? fail("worker inlined as Blob/createObjectURL outside the on-demand fallback")
+     : ok("worker spawned from a URL; Blob worker only in the on-demand fallback");
 
 if (failed) { console.error("\nconsumer dist assertions FAILED"); process.exit(1); }
 console.log("\nALL consumer Vite-output assertions passed (separate worker chunk + non-inlined wasm)");

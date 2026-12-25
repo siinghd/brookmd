@@ -16,11 +16,22 @@
 // mainFields include `react-native`) while Node, Vite, webpack and Rollup ignore
 // it and load this real module. The redirect works with the normal `.js`-
 // extensioned import client.ts emits, so Node ESM keeps resolving too.
+//
+// Where that worker cannot start (the package served from another origin or
+// rewritten by a CDN, a pre-bundled dependency, no `Worker` at all), the copy
+// embedded in the package takes over: see resilient-worker.ts. It is a dynamic
+// import, so nothing of it is downloaded unless it is needed.
+import { createResilientWorker } from "./resilient-worker";
 import type { WorkerLike } from "./types-core";
 
 /** Spawn the streaming Web Worker (`dist/worker.js`) as an ES module. */
 export function createWorker(): WorkerLike {
-  // `./worker.ts` is rewritten to `./worker.js` in dist by build.mjs; dev/Vite
-  // resolve the worker relative to this module (a sibling of worker.js in dist).
-  return new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }) as unknown as WorkerLike;
+  return createResilientWorker(
+    typeof Worker === "undefined"
+      ? null
+      : // `./worker.ts` is rewritten to `./worker.js` in dist by build.mjs; dev/Vite
+        // resolve the worker relative to this module (a sibling of worker.js in dist).
+        () => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }) as unknown as WorkerLike,
+    () => import("./worker-fallback"),
+  );
 }

@@ -399,8 +399,10 @@ test("a terminal worker fatal reaches useBrookStream's onError with the fatal fl
     await tick();
   });
   // First fatal → transparent recovery (heals, no onError yet).
+  // Both workers had started: one that never does is replaced by the embedded copy.
   const s1 = latestStream();
   await act(async () => {
+    s1.worker.fire({ type: "ready" });
     s1.worker.fire({ type: "error", streamId: s1.streamId, message: "gone 1", fatal: true });
     await Promise.resolve(); // recovery microtask acquires the replacement
   });
@@ -408,6 +410,7 @@ test("a terminal worker fatal reaches useBrookStream's onError with the fatal fl
   // The replacement ALSO dies → terminal → onError fires with the fatal bit.
   const s2 = latestStream();
   await act(async () => {
+    s2.worker.fire({ type: "ready" });
     s2.worker.fire({ type: "error", streamId: s2.streamId, message: "gone 2", fatal: true });
   });
   expect(errors.length).toBe(1); // reported exactly once (not double via pipe catch)

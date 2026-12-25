@@ -140,6 +140,16 @@ export class WorkerCore {
     this.epochs.delete(streamId);
   }
 
+  /** Free every parser and drop all buffered input: the in-process worker's
+   *  `terminate()`. (A real worker's memory goes with its thread.) */
+  disposeAll(): void {
+    for (const id of [...this.parsers.keys()]) this.dispose(id);
+    this.config.clear();
+    this.pending.clear();
+    this.finalizePending.clear();
+    this.epochs.clear();
+  }
+
   /** free() a stream's parser, swallowing a throw from a poisoned WASM instance
    *  so teardown can never escape the message loop. */
   private safeFree(streamId: number): void {
