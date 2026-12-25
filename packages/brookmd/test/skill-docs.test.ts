@@ -47,6 +47,32 @@ const PUBLIC_DOCS = [
   path.join(ROOT, "web/public/llms-full.txt"),
 ];
 
+describe("package README", () => {
+  const readme = readFileSync(path.join(ROOT, "packages/brookmd/README.md"), "utf8");
+
+  test("names every package export", () => {
+    const names = Object.keys(PKG.exports)
+      .filter((k) => k !== "./package.json")
+      .map((k) => `brookmd${k.slice(1)}`);
+    expect(names.length).toBeGreaterThan(20);
+    // Between backticks or quotes, so that `brookmd/stream/react` does not stand in
+    // for `brookmd/stream`.
+    expect(names.filter((n) => !["`", '"'].some((q) => readme.includes(q + n + q)))).toEqual([]);
+  });
+
+  test("every in-page link has a target", () => {
+    const prose = readme.replace(/^```[\s\S]*?^```$/gm, "");
+    const slugs = [...prose.matchAll(/^#{1,6} (.+)$/gm)].map((m) =>
+      // GitHub's rule: drop punctuation, then each space becomes a dash.
+      m[1].toLowerCase().replace(/[^\p{L}\p{N}\p{M}_ -]/gu, "").replace(/ /g, "-"),
+    );
+    const targets = new Set([...slugs, ...[...prose.matchAll(/<a id="([^"]+)">/g)].map((m) => m[1])]);
+    const links = [...prose.matchAll(/\]\(#([^)\s]+)\)/g)].map((m) => m[1]);
+    expect(links.length).toBeGreaterThan(20);
+    expect(links.filter((l) => !targets.has(l))).toEqual([]);
+  });
+});
+
 describe("skills/brookmd — installable agent skill", () => {
   test("SKILL.md exists with valid frontmatter (name + description)", () => {
     expect(existsSync(SKILL_MD)).toBe(true);

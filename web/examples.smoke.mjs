@@ -1,6 +1,7 @@
 /**
- * Builds and runs every app in `examples/` the way a user would: in a folder
- * outside the repo, with brookmd installed from an `npm pack` tarball.
+ * Builds and runs every app in `examples/`, and the first two examples of the package
+ * README, the way a user would: in a folder outside the repo, with brookmd installed
+ * from an `npm pack` tarball.
  *
  * It installs the examples' other dependencies from npm, so it needs a network,
  * about 700 MB of temporary disk space and a few minutes. That, and dependencies
@@ -8,12 +9,12 @@
  *
  * Run after `node packages/brookmd/scripts/build.mjs`:
  *
- *     node web/examples.smoke.mjs [html|vite|next]…
+ *     node web/examples.smoke.mjs [html|readme|vite|next]…
  *     SCREENSHOTS=/some/dir node web/examples.smoke.mjs
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -108,24 +109,35 @@ const usesOwnWorker = (requests) => {
   assert.ok(!requests.some((u) => /worker-fallback|_inline/.test(u)), "the embedded copy was used");
 };
 
+/** Open a page that names the CDN, and answer for the CDN from the tarball: the same
+ *  files, from another origin. */
+async function openWithCdn(page, html) {
+  const dir = path.join(scratch, "cdn");
+  if (!existsSync(dir)) {
+    mkdirSync(dir);
+    run(scratch, "tar", "-xzf", tarball, "-C", dir);
+  }
+  await page.route("https://cdn.jsdelivr.net/npm/brookmd/**", (route) => {
+    const file = path.join(dir, "package/dist", new URL(route.request().url()).pathname.split("/dist/")[1]);
+    const contentType = file.endsWith(".css") ? "text/css" : "text/javascript";
+    return existsSync(file)
+      ? route.fulfill({ path: file, contentType, headers: { "access-control-allow-origin": "*" } })
+      : route.abort();
+  });
+  await page.route("http://example.test/", (route) => route.fulfill({ contentType: "text/html", body: html }));
+  await page.goto("http://example.test/");
+}
+
+/** The first fenced block of a language in the package README. */
+function readmeExample(lang) {
+  const readme = readFileSync(path.join(PKG, "README.md"), "utf8");
+  return readme.match(new RegExp(`^\`\`\`${lang}\\n([\\s\\S]*?)^\`\`\`$`, "m"))[1];
+}
+
 const CASES = {
   async html() {
-    const dist = path.join(scratch, "standalone/package/dist");
-    mkdirSync(path.join(scratch, "standalone"));
-    run(scratch, "tar", "-xzf", tarball, "-C", path.join(scratch, "standalone"));
     await withPage("html", async (page) => {
-      // The page names the CDN. Answer for it from the tarball: same files, other origin.
-      await page.route("https://cdn.jsdelivr.net/npm/brookmd/**", (route) => {
-        const file = path.join(dist, new URL(route.request().url()).pathname.split("/dist/")[1]);
-        const contentType = file.endsWith(".css") ? "text/css" : "text/javascript";
-        return existsSync(file)
-          ? route.fulfill({ path: file, contentType, headers: { "access-control-allow-origin": "*" } })
-          : route.abort();
-      });
-      await page.route("http://example.test/", (route) =>
-        route.fulfill({ contentType: "text/html", body: readFileSync(path.join(REPO, "examples/html/index.html"), "utf8") }),
-      );
-      await page.goto("http://example.test/");
+      await openWithCdn(page, readFileSync(path.join(REPO, "examples/html/index.html"), "utf8"));
       for (let i = 0; i < 2; i++) {
         await page.click("#ask:enabled");
         await streams(page);
@@ -136,6 +148,31 @@ const CASES = {
       }
       assert.equal(await css(page, "brook-markdown ul", "listStyleType"), "disc");
     });
+  },
+
+  async readme() {
+    await withPage("README plain HTML", async (page) => {
+      await openWithCdn(page, readmeExample("html"));
+      await page.waitForSelector("brook-markdown h1 strong", { timeout: 20_000 });
+      assert.equal(await css(page, "brook-markdown h1", "borderBottomStyle"), "solid", "the theme did not load");
+    });
+    // The Vite example has the endpoint the README talks about.
+    const dir = install("vite-react-chat");
+    writeFileSync(path.join(dir, "src/main.tsx"), readmeExample("tsx"));
+    run(dir, "npm", "run", "build");
+    await serving(dir, "vite", ["preview"], (url) =>
+      withPage("README React", async (page, requests) => {
+        await page.goto(url);
+        await page.click("button:text-is('Ask')");
+        await streams(page);
+        await page.waitForSelector(".brook-code-copy", { timeout: 60_000 });
+        await settles(page);
+        assert.equal(await page.locator(".brook-md h2").innerText(), "Streaming markdown");
+        assert.equal(await page.locator(".brook-md tbody tr").count(), 2);
+        assert.equal(await css(page, ".brook-md h2", "borderBottomStyle"), "solid", "the theme did not load");
+        usesOwnWorker(requests);
+      }),
+    );
   },
 
   async vite() {

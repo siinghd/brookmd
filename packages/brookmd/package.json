@@ -80,12 +80,14 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "bun test",
+    "size": "node scripts/size.mjs",
     "test:ssr-cold": "bun test/ssr-cold.mjs",
     "test:consumer-smoke": "bash test/consumer-smoke/run.sh",
     "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
+    "typecheck:readme": "node scripts/check-readme.mjs",
     "prepublishOnly": "cd ../.. && bun run build:wasm && cd packages/brookmd && node scripts/build.mjs"
   },
-  "keywords": ["markdown", "streaming", "wasm", "rust", "react", "vue", "svelte", "solid", "web-component", "custom-element", "incremental", "llm", "ai", "math", "katex", "latex", "bidi", "rtl"],
+  "keywords": ["markdown", "streaming", "wasm", "rust", "react", "vue", "svelte", "solid", "web-component", "custom-element", "incremental", "llm", "ai", "math", "katex", "latex", "bidi", "rtl", "chat", "chatbot", "ai-sdk", "commonmark", "gfm", "streaming-markdown", "syntax-highlighting", "mermaid", "nextjs", "ssr"],
   "license": "MIT",
   "publishConfig": {
     "access": "public"
