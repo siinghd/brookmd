@@ -4,7 +4,7 @@ Notable changes to brookmd (formerly `flux-md`). Format based on
 [Keep a Changelog](https://keepachangelog.com/); this project aims to follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.32.0 — 2026-12-26
 
 **Text that fades in, code block buttons and link confirmation.** Everything new is off
 until you turn it on, and the wire contract is unchanged at v1.3.0.

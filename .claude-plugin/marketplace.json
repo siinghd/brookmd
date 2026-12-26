@@ -6,14 +6,14 @@
     "url": "https://github.com/siinghd"
   },
   "description": "The brookmd agent skill — streaming markdown for the browser.",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "plugins": [
     {
       "name": "brookmd",
       "source": "./skills",
       "displayName": "brookmd",
       "description": "Streaming markdown for the browser — Rust→WASM core in a Web Worker, incremental parse with speculative closure, stable block identities. Covers setup (Vite/Next.js/SSR), React/Vue/Svelte/Solid/Web Component/DOM bindings, components overrides, math and Mermaid, syntax highlighting, security, styling, performance and troubleshooting.",
-      "version": "0.31.0",
+      "version": "0.32.0",
       "author": {
         "name": "siinghd",
         "url": "https://github.com/siinghd"

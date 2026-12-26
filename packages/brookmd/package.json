@@ -1,6 +1,6 @@
 {
   "name": "brookmd",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "description": "Zero-dep streaming markdown for the browser. Rust→WASM core, pooled Web Workers, incremental parse with speculative closure.",
   "type": "module",
   "sideEffects": ["./dist/worker.js", "./dist/standalone.js", "./dist/styles.css"],

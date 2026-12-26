@@ -3,7 +3,7 @@
   "name": "brookmd",
   "displayName": "brookmd",
   "description": "Streaming markdown for the browser — Rust→WASM core in a Web Worker, incremental parse with speculative closure, stable block identities. Teaches setup, framework bindings, components/decorators, math, highlighting, security, styling, performance and troubleshooting.",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "author": {
     "name": "siinghd",
     "url": "https://github.com/siinghd"

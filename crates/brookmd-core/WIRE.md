@@ -9,7 +9,7 @@ layer in any language. The current JavaScript renderer is one consumer. Native
 consumers (for example a React Native, Swift, or Kotlin binding) can implement
 against this document alone.
 
-Covered releases: **npm `brookmd` 0.31.0** and **crate `brookmd-core` 0.28.0**.
+Covered releases: **npm `brookmd` 0.32.0** and **crate `brookmd-core` 0.28.1**.
 
 The contract version tracks the *wire shape*, not the library version, and changes
 independently of it. A library release that leaves every shape below
